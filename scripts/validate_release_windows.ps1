@@ -96,6 +96,35 @@ function Resolve-KloggRoot {
     throw "$Context is missing cilogg.exe"
 }
 
+# After a failed silent install, prints the end of setup's own log (cilogg.nsi writes it in
+# UTF-16 into the installation folder) and its report of blocking processes, so the failing step
+# shows in the job output instead of only an exit code (#221).
+function Write-InstallerLog {
+    param(
+        [string]$InstallDir,
+        [string]$Context,
+        [int]$Tail = 80
+    )
+
+    $log = Join-Path $InstallDir "cilogg-installer.log"
+    if (Test-Path -LiteralPath $log) {
+        $lines = @(Get-Content -LiteralPath $log -Encoding Unicode)
+        $shown = [Math]::Min($Tail, $lines.Count)
+        Write-Host "----- $Context installer log ($log), last $shown of $($lines.Count) lines -----"
+        $lines | Select-Object -Last $Tail | ForEach-Object { Write-Host $_ }
+        Write-Host "----- end of $Context installer log -----"
+    } else {
+        Write-Host "$Context wrote no installer log ($log): setup stopped before preparing the folder."
+    }
+
+    $report = Join-Path $InstallDir "cilogg-installer-report.txt"
+    if (Test-Path -LiteralPath $report) {
+        Write-Host "----- $Context installer report ($report) -----"
+        Get-Content -LiteralPath $report -Encoding UTF8 | ForEach-Object { Write-Host $_ }
+        Write-Host "----- end of $Context installer report -----"
+    }
+}
+
 $hostArchitecture = Get-HostArchitecture
 if ($hostArchitecture -ne $Architecture) {
     throw "The $Architecture packages run their installer: validate them on a $Architecture host, not on this $hostArchitecture one"
@@ -124,6 +153,7 @@ if ($Architecture -eq "x64") {
         }
         $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S", "/D=$refusedDir" -Wait -PassThru
         if ($process.ExitCode -ne $wrongPlatformExitCode) {
+            Write-InstallerLog -InstallDir $refusedDir -Context $installer.Name
             throw "$($installer.Name) on this x64 host should exit with $wrongPlatformExitCode (wrong platform), got $($process.ExitCode)"
         }
         if ((Test-Path -LiteralPath $refusedDir) -and @(Get-ChildItem -LiteralPath $refusedDir -Recurse -Force).Count -ne 0) {
@@ -160,6 +190,7 @@ foreach ($packageDir in $packageDirs) {
                              -Wait `
                              -PassThru
     if ($process.ExitCode -ne 0) {
+        Write-InstallerLog -InstallDir $installDir -Context $installer.Name
         throw "Silent install failed for $($installer.Name) with exit code $($process.ExitCode)"
     }
 

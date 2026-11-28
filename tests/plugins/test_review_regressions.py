@@ -236,6 +236,69 @@ class ReviewRegressions(unittest.TestCase):
         self.assertEqual(stream.plugin.pending_bytes, sdk.MAX_PENDING)
 
 
+def ps_quote(path):
+    return str(path).replace("'", "''")
+
+
+def run_release_validator_functions(workdir, command):
+    # Execute the real functions of the release validator without its installer loop.
+    script = pathlib.Path(workdir) / "validate.ps1"
+    script.write_text(f"""$ErrorActionPreference = 'Stop'
+$preinstalledValidator = '{ps_quote(ROOT / 'scripts/plugins/validate_preinstalled.py')}'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(
+    '{ps_quote(ROOT / 'scripts/validate_release_windows.ps1')}', [ref]$null, [ref]$null)
+$functions = $ast.FindAll({{
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
+}}, $false)
+foreach ($function in $functions) {{ Invoke-Expression $function.Extent.Text }}
+{command}
+""", encoding="utf-8")
+    return subprocess.run(["pwsh", "-NoProfile", "-File", str(script)],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+@unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "Windows release validator")
+class InstallerLogReporting(unittest.TestCase):
+    """A failed silent install prints setup's own log, not only its exit code (#221)."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+        self.install = self.root / "install"
+        self.install.mkdir()
+
+    def report(self, tail=5):
+        return run_release_validator_functions(
+            self.root,
+            f"Write-InstallerLog -InstallDir '{ps_quote(self.install)}' -Context 'setup.exe' -Tail {tail}")
+
+    def test_prints_the_end_of_the_utf16_log_and_the_report(self):
+        # cilogg.nsi writes its log in UTF-16LE with a byte order mark.
+        lines = [f"step {number:03}" for number in range(1, 101)]
+        lines[-1] = "Setup cancelled before replacing files: the installation folder could not be prepared (result error)"
+        (self.install / "cilogg-installer.log").write_bytes(
+            b"\xff\xfe" + ("\r\n".join(lines) + "\r\n").encode("utf-16-le"))
+        (self.install / "cilogg-installer-report.txt").write_text(
+            "blocked-file=C:\\cilogg\\README.md\nblocker=4321\tcilogg.exe\n", encoding="utf-8")
+
+        result = self.report(tail=5)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("last 5 of 100 lines", result.stdout)
+        self.assertIn("step 096", result.stdout)
+        self.assertNotIn("step 095", result.stdout)
+        self.assertIn("could not be prepared (result error)", result.stdout)
+        self.assertIn("blocked-file=C:\\cilogg\\README.md", result.stdout)
+
+    def test_says_when_setup_wrote_no_log(self):
+        result = self.report()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("wrote no installer log", result.stdout)
+
+
 @unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "Windows release validator")
 class WindowsPayloadValidation(unittest.TestCase):
     def setUp(self):
@@ -253,22 +316,8 @@ class WindowsPayloadValidation(unittest.TestCase):
             shutil.copy2(ROOT / "plugins/sdk/python/cilogg_plugin.py", destination)
 
     def validate(self):
-        # Execute the real validation functions without invoking the installer loop.
-        quote = lambda path: str(path).replace("'", "''")
-        script = self.root / "validate.ps1"
-        script.write_text(f"""$ErrorActionPreference = 'Stop'
-$preinstalledValidator = '{quote(ROOT / 'scripts/plugins/validate_preinstalled.py')}'
-$ast = [System.Management.Automation.Language.Parser]::ParseFile(
-    '{quote(ROOT / 'scripts/validate_release_windows.ps1')}', [ref]$null, [ref]$null)
-$functions = $ast.FindAll({{
-    param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst]
-}}, $false)
-foreach ($function in $functions) {{ Invoke-Expression $function.Extent.Text }}
-Assert-KloggDeployment -Root '{quote(self.root)}' -Context 'test package'
-""", encoding="utf-8")
-        return subprocess.run(["pwsh", "-NoProfile", "-File", str(script)],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return run_release_validator_functions(
+            self.root, f"Assert-KloggDeployment -Root '{ps_quote(self.root)}' -Context 'test package'")
 
     def test_complete_payload_passes(self):
         result = self.validate()
