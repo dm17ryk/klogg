@@ -519,6 +519,15 @@ class Configuration final : public Persistable<Configuration> {
     {
         filteredViewMatchedByColumn_ = visible;
     }
+    // Width of the "Matched by" column the user chose, in characters; 0 sizes it to its text.
+    int filteredViewMatchedByColumnChars() const
+    {
+        return filteredViewMatchedByColumnChars_;
+    }
+    void setFilteredViewMatchedByColumnChars( int chars )
+    {
+        filteredViewMatchedByColumnChars_ = chars;
+    }
 
     QColor mainSearchBackColor() const
     {
@@ -786,6 +795,7 @@ class Configuration final : public Persistable<Configuration> {
     bool enableMainSearchHighlight_ = false;
     bool enableMainSearchHighlightVariance_ = false;
     bool filteredViewMatchedByColumn_ = true;
+    int filteredViewMatchedByColumnChars_ = 0;
 
     bool allowFollowOnScroll_ = true;
     bool autoRunSearchOnPatternChange_ = false;

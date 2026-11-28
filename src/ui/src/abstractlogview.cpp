@@ -492,6 +492,14 @@ void AbstractLogView::changeEvent( QEvent* changeEvent )
 
 void AbstractLogView::mousePressEvent( QMouseEvent* mouseEvent )
 {
+    if ( mouseEvent->button() == Qt::LeftButton && isOnAnnotationColumnEdge( mouseEvent->pos() ) ) {
+        annotationColumnResizing_ = true;
+        updateAnnotationEdgeCursor( mouseEvent->pos() );
+        LOG_DEBUG << "Annotation column resize started at x=" << mouseEvent->pos().x();
+        Q_EMIT activity();
+        return;
+    }
+
     auto line = convertCoordToLine( mouseEvent->pos().y() );
 
     if ( mouseEvent->button() == Qt::LeftButton ) {
@@ -692,6 +700,12 @@ void AbstractLogView::mousePressEvent( QMouseEvent* mouseEvent )
 
 void AbstractLogView::mouseMoveEvent( QMouseEvent* mouseEvent )
 {
+    if ( annotationColumnResizing_ ) {
+        annotationColumnDragged_ = true;
+        resizeAnnotationColumn( annotationColumnCharsForEdgeAt( mouseEvent->pos().x() ), false );
+        return;
+    }
+
     // Selection implementation
     if ( selectionStarted_ ) {
         // Invalidate our cache
@@ -748,12 +762,24 @@ void AbstractLogView::mouseMoveEvent( QMouseEvent* mouseEvent )
             autoScrollTimer_.start( 100, this );
     }
     else {
+        updateAnnotationEdgeCursor( mouseEvent->pos() );
         considerMouseHovering( mouseEvent->pos().x(), mouseEvent->pos().y() );
     }
 }
 
 void AbstractLogView::mouseReleaseEvent( QMouseEvent* mouseEvent )
 {
+    if ( annotationColumnResizing_ ) {
+        annotationColumnResizing_ = false;
+        // A click on the edge (or the first of a double click) keeps the width as it is.
+        if ( std::exchange( annotationColumnDragged_, false ) ) {
+            const auto chars = annotationColumnCharsForEdgeAt( mouseEvent->pos().x() );
+            LOG_DEBUG << "Annotation column resized to " << chars << " characters";
+            resizeAnnotationColumn( chars, true );
+        }
+        updateAnnotationEdgeCursor( mouseEvent->pos() );
+        return;
+    }
     if ( markingClickInitiated_ ) {
         markingClickInitiated_ = false;
         const auto line = convertCoordToLine( mouseEvent->pos().y() );
@@ -794,6 +820,14 @@ void AbstractLogView::mouseReleaseEvent( QMouseEvent* mouseEvent )
 
 void AbstractLogView::mouseDoubleClickEvent( QMouseEvent* mouseEvent )
 {
+    if ( mouseEvent->button() == Qt::LeftButton && isOnAnnotationColumnEdge( mouseEvent->pos() ) ) {
+        annotationColumnResizing_ = false;
+        annotationColumnDragged_ = false;
+        LOG_DEBUG << "Annotation column width reset";
+        resetAnnotationColumnWidth();
+        Q_EMIT activity();
+        return;
+    }
     if ( mouseEvent->button() == Qt::LeftButton ) {
         // Invalidate our cache
         textAreaCache_.invalid_ = true;
@@ -2006,12 +2040,65 @@ LineLength AbstractLogView::getNbVisibleCols() const
     return LineLength{ ( textAreaWidthPx() - scrollBarWidth ) / charWidth_ + 1 };
 }
 
+namespace {
+// Same padding as the line numbers on each side of the annotation text.
+constexpr int AnnotationPaddingPx = 3;
+// Half the width of the annotation column's edge that a drag resizes.
+constexpr int AnnotationEdgeGripPx = 3;
+// Characters of text an annotation column dragged wider still leaves.
+constexpr int MinTextCharsBesideAnnotation = 8;
+} // namespace
+
 int AbstractLogView::annotationAreaWidthPx() const
 {
-    // Same padding as the line numbers on each side of the text.
-    constexpr int AnnotationPaddingPx = 3;
     const auto chars = annotationColumnChars();
     return chars > 0 ? 2 * AnnotationPaddingPx + charWidth_ * chars : 0;
+}
+
+int AbstractLogView::textWidthInChars( const QString& text ) const
+{
+    if ( text.isEmpty() || charWidth_ <= 0 ) {
+        return 0;
+    }
+    const auto width = textWidth( pixmapFontMetrics_, text );
+    return ( width + charWidth_ - 1 ) / charWidth_;
+}
+
+bool AbstractLogView::isOnAnnotationColumnEdge( const QPoint& position ) const
+{
+    if ( rightMarginPx_ <= 0 || !isAnnotationColumnResizable() ) {
+        return false;
+    }
+    const auto edgeX = viewport()->width() - rightMarginPx_;
+    return std::abs( position.x() - edgeX ) <= AnnotationEdgeGripPx;
+}
+
+int AbstractLogView::annotationColumnCharsForEdgeAt( int xPos ) const
+{
+    if ( charWidth_ <= 0 ) {
+        return 1;
+    }
+    const auto textPx = viewport()->width() - xPos - 2 * AnnotationPaddingPx;
+    const auto chars = ( textPx + charWidth_ / 2 ) / charWidth_;
+    const auto maxChars
+        = ( viewport()->width() - leftMarginPx_ - 2 * AnnotationPaddingPx ) / charWidth_
+          - MinTextCharsBesideAnnotation;
+    return std::clamp( chars, 1, std::max( 1, maxChars ) );
+}
+
+void AbstractLogView::updateAnnotationEdgeCursor( const QPoint& position )
+{
+    const auto onEdge = annotationColumnResizing_ || isOnAnnotationColumnEdge( position );
+    if ( onEdge == annotationEdgeCursorShown_ ) {
+        return;
+    }
+    annotationEdgeCursorShown_ = onEdge;
+    if ( onEdge ) {
+        viewport()->setCursor( Qt::SplitHCursor );
+    }
+    else {
+        viewport()->unsetCursor();
+    }
 }
 
 int AbstractLogView::textAreaWidthPx() const
