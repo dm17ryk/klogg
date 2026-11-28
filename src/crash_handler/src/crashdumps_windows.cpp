@@ -25,6 +25,7 @@
 #include <windows.h>
 // windows.h first
 #include <dbghelp.h>
+#include <processsnapshot.h>
 #include <shellapi.h>
 
 namespace cilogg::diagnostics::detail {
@@ -368,7 +369,15 @@ LONG WINAPI onUnhandledException( EXCEPTION_POINTERS* info )
 
 void onAbortSignal( int )
 {
-    writeCrash( "abort", nullptr );
+    // std::set_terminate is per thread in the MSVC runtime: on another thread an exception that
+    // ends the process (out of a noexcept function, say) arrives here, via the default terminate.
+    static char abortReason[ 512 ] = {};
+    abortReason[ 0 ] = 0;
+    append( abortReason, sizeof( abortReason ), "abort" );
+    if ( !crashing.load() ) {
+        appendCurrentException( abortReason, sizeof( abortReason ) );
+    }
+    writeCrash( abortReason, nullptr );
 }
 
 void onPureCall()
@@ -476,6 +485,32 @@ QStringList formatThrowFrames( const ThrowSite& site )
     return frames;
 }
 
+namespace {
+// The helper's dump file, so its watchdog can remove a dump it cut short.
+const wchar_t* helperDumpPath = nullptr;
+constexpr DWORD HelperWatchdogMs = 25 * 1000; // below the caller's 30 s wait
+
+DWORD WINAPI helperWatchdog( void* )
+{
+    Sleep( HelperWatchdogMs );
+    if ( helperDumpPath != nullptr ) {
+        DeleteFileW( helperDumpPath ); // fails while the file is open; the caller removes it then
+    }
+    ExitProcess( 6 );
+}
+
+// MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
+BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
+                                PMINIDUMP_CALLBACK_OUTPUT output )
+{
+    if ( input != nullptr && output != nullptr
+         && input->CallbackType == IsProcessSnapshotCallback ) {
+        output->Status = S_FALSE;
+    }
+    return TRUE;
+}
+} // namespace
+
 bool processAlive( long long pid )
 {
     if ( pid <= 0 ) {
@@ -513,25 +548,49 @@ int runDumpHelper( int, char** )
         return -1;
     }
     const auto pid = static_cast<DWORD>( std::wcstoul( arguments[ 2 ], nullptr, 10 ) );
-    const auto* path = arguments[ 3 ];
+    helperDumpPath = arguments[ 3 ];
     const bool full = std::wcscmp( arguments[ 4 ], L"full" ) == 0;
-    const auto process = OpenProcess(
-        PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_DUP_HANDLE, FALSE, pid );
+    // Never outlive the caller's wait: whatever stalls the dump, end before it gives up.
+    if ( const auto watchdog = CreateThread( nullptr, 0, helperWatchdog, nullptr, 0, nullptr ) ) {
+        CloseHandle( watchdog );
+    }
+    const auto process = OpenProcess( PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION
+                                          | PROCESS_VM_READ | PROCESS_DUP_HANDLE,
+                                      FALSE, pid );
     if ( process == nullptr ) {
         return 3;
     }
-    const auto file = CreateFileW( path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    const auto file = CreateFileW( helperDumpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                    FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file == INVALID_HANDLE_VALUE ) {
         CloseHandle( process );
         return 4;
     }
-    const auto written = MiniDumpWriteDump( process, pid, file, full ? FullDump : SmallDump,
-                                            nullptr, nullptr, nullptr );
+    // Dump a snapshot (a copy-on-write clone of its memory): the running CILogg is paused only for
+    // the snapshot, not for the whole dump, so its own timeout keeps working.
+    HPSS snapshot = nullptr;
+    constexpr auto SnapshotFlags = static_cast<PSS_CAPTURE_FLAGS>(
+        PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_NAME_INFORMATION
+        | PSS_CAPTURE_HANDLE_BASIC_INFORMATION | PSS_CAPTURE_HANDLE_TYPE_SPECIFIC_INFORMATION
+        | PSS_CAPTURE_HANDLE_TRACE | PSS_CAPTURE_THREADS | PSS_CAPTURE_THREAD_CONTEXT
+        | PSS_CAPTURE_THREAD_CONTEXT_EXTENDED | PSS_CREATE_BREAKAWAY_OPTIONAL
+        | PSS_CREATE_RELEASE_SECTION );
+    BOOL written = FALSE;
+    if ( PssCaptureSnapshot( process, SnapshotFlags, CONTEXT_ALL, &snapshot ) == ERROR_SUCCESS ) {
+        MINIDUMP_CALLBACK_INFORMATION callback{ snapshotCallback, nullptr };
+        written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( snapshot ), pid, file,
+                                     full ? FullDump : SmallDump, nullptr, nullptr, &callback );
+        PssFreeSnapshot( GetCurrentProcess(), snapshot );
+    }
+    else {
+        // No snapshot (an old Windows, say): dump the process itself; the watchdog still holds.
+        written = MiniDumpWriteDump( process, pid, file, full ? FullDump : SmallDump, nullptr,
+                                     nullptr, nullptr );
+    }
     CloseHandle( file );
     CloseHandle( process );
     if ( !written ) {
-        DeleteFileW( path );
+        DeleteFileW( helperDumpPath );
         return 5;
     }
     return 0;

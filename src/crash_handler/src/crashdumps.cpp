@@ -18,6 +18,8 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
 
 #include <atomic>
 #include <cstdlib>
@@ -39,7 +41,8 @@ using namespace detail;
 constexpr int MaxRecordBytes = 256 * 1024;
 constexpr qint64 MinRecordAgeMs = 10 * 1000;              // younger: maybe still being written
 constexpr qint64 MaxDumpWriteMs = 60 * 60 * 1000;         // a dump still pending after that is not
-constexpr qint64 MaxDumpBytes = 2LL * 1024 * 1024 * 1024; // all dumps but the newest
+constexpr qint64 DefaultMaxDumpBytes = 2LL * 1024 * 1024 * 1024; // all dumps but the newest
+std::atomic<qint64> maxDumpBytes{ DefaultMaxDumpBytes };
 
 std::atomic_bool installedFlag{ false };
 char terminateReason[ 512 ] = {};
@@ -83,26 +86,41 @@ QString recordField( const QString& text, const QString& name )
     if ( entered.exchange( true ) ) {
         std::abort();
     }
-    // The uncaught exception's text, when there is one; this thread's latest throw is its site.
-    // Keep that site first: on Windows the rethrow below records a throw of its own.
-    freezeThrowSite();
     terminateReason[ 0 ] = 0;
     append( terminateReason, sizeof( terminateReason ), "std::terminate" );
-    if ( const auto current = std::current_exception() ) {
-        try {
-            std::rethrow_exception( current );
-        } catch ( const std::exception& error ) {
-            append( terminateReason, sizeof( terminateReason ), ": uncaught exception: " );
-            append( terminateReason, sizeof( terminateReason ), error.what() );
-        } catch ( ... ) {
-            append( terminateReason, sizeof( terminateReason ), ": uncaught exception" );
-        }
-    }
+    appendCurrentException( terminateReason, sizeof( terminateReason ) );
     writeCrashNow( terminateReason );
     std::abort(); // the abort handler sees the record is written and writes no second one
 }
 
 } // namespace
+
+QString detail::withoutModuleFolders( const QString& text )
+{
+    static const QRegularExpression modulePath(
+        QStringLiteral( R"((^|\s)/(?:[^\s/(]+/)*([^\s/(]+)(?=\())" ),
+        QRegularExpression::MultilineOption );
+    auto result = text;
+    result.replace( modulePath, QStringLiteral( "\\1\\2" ) );
+    return result;
+}
+
+void detail::appendCurrentException( char* out, size_t capacity )
+{
+    // This thread's latest throw is the exception's site. Keep it first: on Windows the rethrow
+    // below records a throw of its own.
+    freezeThrowSite();
+    if ( const auto current = std::current_exception() ) {
+        try {
+            std::rethrow_exception( current );
+        } catch ( const std::exception& error ) {
+            append( out, capacity, ": uncaught exception: " );
+            append( out, capacity, error.what() );
+        } catch ( ... ) {
+            append( out, capacity, ": uncaught exception" );
+        }
+    }
+}
 
 bool CrashDumps::install( const QString& folder )
 {
@@ -243,6 +261,11 @@ void CrashDumps::setProcessDumpTimeoutForTest( int milliseconds )
     processDumpWaitMs = milliseconds < 0 ? DefaultProcessDumpWaitMs : milliseconds;
 }
 
+void CrashDumps::setDumpSizeCapForTest( qint64 bytes )
+{
+    maxDumpBytes = bytes < 0 ? DefaultMaxDumpBytes : bytes;
+}
+
 QVariantList CrashDumps::pendingCrashes()
 {
     QVariantList crashes;
@@ -287,12 +310,22 @@ QVariantList CrashDumps::pendingCrashes()
         else if ( !QFileInfo::exists( dump ) ) {
             dump.clear(); // pruned to keep the dumps within their size cap
         }
+        // The record is attached to a report (and its zip): module folders (Linux) go first.
+        const auto clean = withoutModuleFolders( text );
+        if ( clean != text ) {
+            file.close(); // Windows cannot replace a file that is still open
+            QSaveFile rewritten( record );
+            if ( rewritten.open( QIODevice::WriteOnly ) ) {
+                rewritten.write( clean.toUtf8() );
+                rewritten.commit();
+            }
+        }
         crashes.push_back( QVariantMap{
             { QStringLiteral( "record" ), record },
             { QStringLiteral( "dump" ), dump },
-            { QStringLiteral( "time" ), recordField( text, QStringLiteral( "time" ) ) },
-            { QStringLiteral( "summary" ), recordField( text, QStringLiteral( "reason" ) ) },
-            { QStringLiteral( "text" ), text } } );
+            { QStringLiteral( "time" ), recordField( clean, QStringLiteral( "time" ) ) },
+            { QStringLiteral( "summary" ), recordField( clean, QStringLiteral( "reason" ) ) },
+            { QStringLiteral( "text" ), clean } } );
     }
     return crashes;
 }
@@ -330,7 +363,7 @@ void CrashDumps::prune( int keep )
     qint64 total = 0;
     for ( auto index = dumps.size() - 1; index >= 0; --index ) {
         total += dumps.at( index ).size();
-        if ( index < dumps.size() - 1 && total > MaxDumpBytes ) {
+        if ( index < dumps.size() - 1 && total > maxDumpBytes.load() ) {
             QFile::remove( dumps.at( index ).absoluteFilePath() );
         }
     }

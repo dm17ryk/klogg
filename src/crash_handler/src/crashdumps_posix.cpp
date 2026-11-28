@@ -238,7 +238,7 @@ QStringList formatThrowFrames( const ThrowSite& site )
         return frames;
     }
     for ( int index = 0; index < site.count - 1; ++index ) {
-        frames.push_back( demangledFrame( symbols[ index ] ) );
+        frames.push_back( withoutModuleFolders( demangledFrame( symbols[ index ] ) ) );
     }
     std::free( symbols );
     return frames;

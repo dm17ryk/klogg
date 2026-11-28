@@ -11,6 +11,16 @@
 
 #if !defined( _WIN32 )
 
+// A sanitizer runtime (ASan, TSan) has its own __cxa_throw; with a static runtime (Clang) a
+// second definition would not link. Throw sites are not recorded in such builds.
+#if defined( __SANITIZE_ADDRESS__ ) || defined( __SANITIZE_THREAD__ )
+#define CILOGG_THROWSITE_OFF 1
+#elif defined( __has_feature )
+#if __has_feature( address_sanitizer ) || __has_feature( thread_sanitizer )
+#define CILOGG_THROWSITE_OFF 1
+#endif
+#endif
+
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <stdio.h>
@@ -27,6 +37,9 @@ thread_local ThrowSite lastThrow;
 
 void enableThrowSiteCapture()
 {
+#if defined( CILOGG_THROWSITE_OFF )
+    return;
+#endif
     // backtrace() loads its unwinder on first use: do that now, not inside the first throw.
     void* frames[ 1 ];
     backtrace( frames, 1 );
@@ -39,6 +52,7 @@ const ThrowSite& throwSite()
 }
 } // namespace cilogg::diagnostics::detail
 
+#if !defined( CILOGG_THROWSITE_OFF )
 extern "C" {
 using CxaThrow = void ( * )( void*, void*, void ( * )( void* ) );
 
@@ -67,5 +81,6 @@ __cxa_throw( void* thrown, void* type, void ( *destructor )( void* ) )
     __builtin_unreachable();
 }
 }
+#endif
 
 #endif

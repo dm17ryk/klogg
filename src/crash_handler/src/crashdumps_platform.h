@@ -98,6 +98,12 @@ void resetCrashStateForTest();
 // Keeps the calling thread's latest throw site for the crash record, so a rethrow while naming
 // an uncaught exception does not replace it (Windows records every throw, rethrows included).
 void freezeThrowSite();
+// Appends ": uncaught exception: <what()>" when the calling thread is terminating because of an
+// exception (keeping its throw site first); otherwise nothing.
+void appendCurrentException( char* out, size_t capacity );
+// "/home/someone/app/cilogg(+0x12)" becomes "cilogg(+0x12)": stack frames of Linux name modules by
+// their path, which can hold the user name; a report zip may be shared.
+QString withoutModuleFolders( const QString& text );
 QString lastRecordPath();
 void setNativeFolder( const QString& folder );
 QStringList formatThrowFrames( const ThrowSite& site );

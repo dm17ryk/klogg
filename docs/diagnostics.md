@@ -98,13 +98,17 @@ CILogg records, for every thread, the stack where its latest C++ exception was t
 
 On Windows a report of a background error also gets a small minidump of the whole process, `private/process.dmp`. It sits in a subfolder of the report folder and is never in the zip.
 
-A second CILogg process writes it (CILogg started with an internal option). A dump written from inside the running process would suspend all its threads, the waiting one included, and could block on a lock one of them holds. If the helper takes more than 30 seconds, it is ended, its partial dump is removed and the report goes on without it.
+A second CILogg process writes it (CILogg started with an internal option). A dump written from inside the running process would suspend all its threads, the waiting one included, and could block on a lock one of them holds.
+
+The helper dumps a snapshot of CILogg (a copy-on-write clone of its memory), so CILogg pauses only while the snapshot is taken, not for the whole dump. The helper ends itself after 25 seconds. If it takes more than 30 seconds, CILogg ends it, removes its partial dump and goes on without one.
 
 Platform limits:
 
 - **Windows:** frames are `module+offset`, plus the function name where a `.pdb` is next to the binary (a development build).
 - **Linux:** every throw is recorded, also those inside Qt and the C++ library.
 - **macOS:** only the throws compiled into CILogg itself are recorded, and function names stay mangled.
+- **Linux:** module paths in the frames are cut down to the file name before a report takes them, as their folders can hold the user name.
+- **Sanitizer builds (ASan, TSan):** throw sites are not recorded, because the sanitizer runtime has its own `__cxa_throw`.
 - On Windows, a `throw;` that rethrows a caught exception records the rethrow's site; on Linux and macOS the original site stays.
 
 ### Debug symbols

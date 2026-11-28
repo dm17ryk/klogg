@@ -1,17 +1,18 @@
 // Copyright (C) 2026 CILogg contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// R06b test fixture: installs CILogg's crash handlers with <folder> and crashes as <mode> asks
-// (segv, thread: segv on a worker thread, throw, noexcept: a throw out of a noexcept function,
-// abort). crashdumps_test.cpp checks the crash
-// record (and minidump) it leaves.
+// R06b test fixture: installs CILogg's crash handlers with <folder> and crashes as <mode> asks:
+// segv; thread (segv on a worker thread); throw (an uncaught exception); thread-throw (the same on
+// a worker thread); noexcept (an exception out of a noexcept function); thread-noexcept (the same
+// on a worker thread); overflow (a stack overflow); abort. crashdumps_test.cpp checks the crash
+// record (and minidump) it leaves. It is also the tests' minidump helper (runDumpHelper).
 
 #include "crashdumps.h"
 
 #include <QCoreApplication>
+#include <QStringList>
 
 #include <cstdlib>
-#include <cstring>
 #include <stdexcept>
 #include <thread>
 
@@ -24,6 +25,8 @@
 namespace {
 // Volatile, so the compiler cannot turn the write into a trap of its own.
 int* volatile nullPointer = nullptr;
+// Never reached: keeps the recursion below from looking infinite to the compiler.
+volatile int recursionLimit = -1;
 
 [[noreturn]] void throwUncaught()
 {
@@ -35,6 +38,17 @@ void throwThroughNoexcept() noexcept
 {
     throwUncaught();
 }
+
+// Recurses until the stack runs out; the frame holds a buffer so that happens soon.
+int recurse( int depth )
+{
+    volatile char frame[ 4096 ];
+    frame[ 0 ] = static_cast<char>( depth );
+    if ( depth == recursionLimit ) {
+        return frame[ 0 ];
+    }
+    return recurse( depth + 1 ) + frame[ 0 ];
+}
 } // namespace
 
 int main( int argc, char** argv )
@@ -45,7 +59,9 @@ int main( int argc, char** argv )
         return code;
     }
     QCoreApplication app( argc, argv );
-    if ( argc < 3 ) {
+    // Qt's arguments: the folder may hold any character (the user's temporary folder).
+    const auto arguments = QCoreApplication::arguments();
+    if ( arguments.size() < 3 ) {
         return 2;
     }
 #ifdef _WIN32
@@ -58,23 +74,32 @@ int main( int argc, char** argv )
     setrlimit( RLIMIT_CORE, &noCore );
 #endif
     cilogg::diagnostics::installThrowSiteCapture();
-    if ( !cilogg::diagnostics::CrashDumps::install( QString::fromLocal8Bit( argv[ 1 ] ) ) ) {
+    if ( !cilogg::diagnostics::CrashDumps::install( arguments.at( 1 ) ) ) {
         return 3;
     }
-    const char* mode = argv[ 2 ];
-    if ( std::strcmp( mode, "segv" ) == 0 ) {
+    const auto& mode = arguments.at( 2 );
+    if ( mode == QLatin1String( "segv" ) ) {
         *nullPointer = 1;
     }
-    else if ( std::strcmp( mode, "thread" ) == 0 ) {
-        std::thread( [] { *nullPointer = 1; } ).join(); // a crash on a worker thread
+    else if ( mode == QLatin1String( "thread" ) ) {
+        std::thread( [] { *nullPointer = 1; } ).join();
     }
-    else if ( std::strcmp( mode, "throw" ) == 0 ) {
+    else if ( mode == QLatin1String( "throw" ) ) {
         throwUncaught();
     }
-    else if ( std::strcmp( mode, "noexcept" ) == 0 ) {
+    else if ( mode == QLatin1String( "thread-throw" ) ) {
+        std::thread( [] { throwUncaught(); } ).join();
+    }
+    else if ( mode == QLatin1String( "noexcept" ) ) {
         throwThroughNoexcept();
     }
-    else if ( std::strcmp( mode, "abort" ) == 0 ) {
+    else if ( mode == QLatin1String( "thread-noexcept" ) ) {
+        std::thread( [] { throwThroughNoexcept(); } ).join();
+    }
+    else if ( mode == QLatin1String( "overflow" ) ) {
+        return recurse( 0 );
+    }
+    else if ( mode == QLatin1String( "abort" ) ) {
         std::abort();
     }
     return 4;
