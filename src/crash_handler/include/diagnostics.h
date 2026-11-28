@@ -103,6 +103,9 @@ struct ReportRequest {
     bool processDump = false;
     // Files copied into the report folder, and so into its zip (a crash record, say).
     QStringList attachments;
+    // Files written into the report folder (and its zip) from this content: name -> content.
+    // The crash record goes this way, cleaned of folder names, never as the original file.
+    QMap<QString, QByteArray> attachedTexts;
     // Files the report points to but never copies (a crash dump: share it only privately).
     QStringList privateFiles;
 };

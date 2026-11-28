@@ -19,7 +19,6 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
-#include <QSaveFile>
 
 #include <atomic>
 #include <cstdlib>
@@ -98,7 +97,7 @@ QString recordField( const QString& text, const QString& name )
 QString detail::withoutModuleFolders( const QString& text )
 {
     static const QRegularExpression modulePath(
-        QStringLiteral( R"((^|\s)/(?:[^\s/(]+/)*([^\s/(]+)(?=\())" ),
+        QStringLiteral( R"(^([ \t]*)/[^\n(]*/([^/\n(]*\())" ),
         QRegularExpression::MultilineOption );
     auto result = text;
     result.replace( modulePath, QStringLiteral( "\\1\\2" ) );
@@ -310,16 +309,9 @@ QVariantList CrashDumps::pendingCrashes()
         else if ( !QFileInfo::exists( dump ) ) {
             dump.clear(); // pruned to keep the dumps within their size cap
         }
-        // The record is attached to a report (and its zip): module folders (Linux) go first.
+        // A report attaches this text (and zips it): module folders (Linux) go first. The record
+        // file itself stays as it is.
         const auto clean = withoutModuleFolders( text );
-        if ( clean != text ) {
-            file.close(); // Windows cannot replace a file that is still open
-            QSaveFile rewritten( record );
-            if ( rewritten.open( QIODevice::WriteOnly ) ) {
-                rewritten.write( clean.toUtf8() );
-                rewritten.commit();
-            }
-        }
         crashes.push_back( QVariantMap{
             { QStringLiteral( "record" ), record },
             { QStringLiteral( "dump" ), dump },

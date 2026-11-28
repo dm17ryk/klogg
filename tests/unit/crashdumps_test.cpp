@@ -571,19 +571,53 @@ TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
     QTemporaryDir root;
     REQUIRE( root.isValid() );
     ReportRootGuard guard;
-    REQUIRE( CrashDumps::setFolder( root.path() ) );
-    const auto record = root.filePath( "crash-20260101-000000-1.txt" );
-    writeFile( record, "reason: test\nstack:\n/home/someone/apps/cilogg(+0x12) [0x55]\n"
-                       "/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x80) [0x7f]\n" );
+    DiagnosticReports::setRoot( root.filePath( "reports" ) );
+    REQUIRE( CrashDumps::setFolder( root.filePath( "crashes" ) ) );
+    const auto record = root.filePath( "crashes/crash-20260101-000000-1.txt" );
+    const QByteArray original = "reason: test\nstack:\n/home/someone/apps/cilogg(+0x12) [0x55]\n"
+                                "/home/someone/My Apps/libplugin.so(run+0x8) [0x66]\n"
+                                "/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x80) [0x7f]\n";
+    writeFile( record, original );
     age( record );
     const auto pending = CrashDumps::pendingCrashes();
     REQUIRE( pending.size() == 1 );
-    const auto text = readText( record );
-    CHECK( text.contains( "cilogg(+0x12) [0x55]" ) );
-    CHECK( text.contains( "libc.so.6(__libc_start_main+0x80)" ) );
-    CHECK_FALSE( text.contains( "someone" ) );
-    CHECK_FALSE( text.contains( "/lib/" ) );
-    CHECK( pending.front().toMap().value( "text" ).toString() == text );
+    const auto clean = pending.front().toMap().value( "text" ).toString();
+    CHECK( clean.contains( "\ncilogg(+0x12) [0x55]" ) );
+    CHECK( clean.contains( "\nlibplugin.so(run+0x8) [0x66]" ) ); // a folder with a space too
+    CHECK( clean.contains( "\nlibc.so.6(__libc_start_main+0x80)" ) );
+    CHECK_FALSE( clean.contains( "someone" ) );
+    CHECK_FALSE( clean.contains( "/lib/" ) );
+    // The record file stays as it was: the report gets the cleaned text, never the original.
+    CHECK( readText( record ).toUtf8() == original );
+    const auto reports = DiagnosticReports::reportPendingCrashes();
+    REQUIRE( reports.size() == 1 );
+    REQUIRE( reports.front().result.ok );
+    const auto attached = readText(
+        QDir( reports.front().result.directory ).filePath( QFileInfo( record ).fileName() ) );
+    CHECK( attached == clean );
+}
+
+TEST_CASE( "The minidump helper dumps a snapshot, not the paused process", "[diagnostics]" )
+{
+    if ( !CrashDumps::minidumpsSupported() ) {
+        return;
+    }
+    // Dumping the process itself would keep it suspended for the whole dump; the snapshot only
+    // for its capture. The helper says which way it went.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    const auto path = dir.filePath( "snapshot.dmp" );
+    QProcess helper;
+    helper.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                  { QStringLiteral( "--internal-minidump-writer" ),
+                    QString::number( QCoreApplication::applicationPid() ),
+                    QDir::toNativeSeparators( path ), QStringLiteral( "small" ) } );
+    REQUIRE( helper.waitForFinished( 60000 ) );
+    const auto output = QString::fromLocal8Bit( helper.readAllStandardOutput() );
+    INFO( output.toStdString() );
+    CHECK( helper.exitCode() == 0 );
+    CHECK( output.contains( "dumped: snapshot" ) );
+    CHECK( isMinidump( path ) );
 }
 
 TEST_CASE( "At startup an earlier crash is reported and journaled, with no notice in automation",

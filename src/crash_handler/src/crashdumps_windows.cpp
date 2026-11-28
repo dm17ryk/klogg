@@ -13,6 +13,7 @@
 #include <QDir>
 
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -573,17 +574,19 @@ int runDumpHelper( int, char** )
         PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_HANDLES | PSS_CAPTURE_HANDLE_NAME_INFORMATION
         | PSS_CAPTURE_HANDLE_BASIC_INFORMATION | PSS_CAPTURE_HANDLE_TYPE_SPECIFIC_INFORMATION
         | PSS_CAPTURE_HANDLE_TRACE | PSS_CAPTURE_THREADS | PSS_CAPTURE_THREAD_CONTEXT
-        | PSS_CAPTURE_THREAD_CONTEXT_EXTENDED | PSS_CREATE_BREAKAWAY_OPTIONAL
-        | PSS_CREATE_RELEASE_SECTION );
+        | PSS_CAPTURE_THREAD_CONTEXT_EXTENDED | PSS_CREATE_BREAKAWAY | PSS_CREATE_BREAKAWAY_OPTIONAL
+        | PSS_CREATE_USE_VM_ALLOCATIONS | PSS_CREATE_RELEASE_SECTION );
     BOOL written = FALSE;
     if ( PssCaptureSnapshot( process, SnapshotFlags, CONTEXT_ALL, &snapshot ) == ERROR_SUCCESS ) {
         MINIDUMP_CALLBACK_INFORMATION callback{ snapshotCallback, nullptr };
         written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( snapshot ), pid, file,
                                      full ? FullDump : SmallDump, nullptr, nullptr, &callback );
         PssFreeSnapshot( GetCurrentProcess(), snapshot );
+        std::fputs( "dumped: snapshot\n", stdout ); // tests check the snapshot path is taken
     }
     else {
         // No snapshot (an old Windows, say): dump the process itself; the watchdog still holds.
+        std::fputs( "dumped: process\n", stdout );
         written = MiniDumpWriteDump( process, pid, file, full ? FullDump : SmallDump, nullptr,
                                      nullptr, nullptr );
     }
