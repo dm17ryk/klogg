@@ -158,6 +158,10 @@ bool finished( PluginManager& manager, const QString& id )
     const auto state = manager.job( id ).payload.value( "state" ).toString();
     return state == "completed" || state == "failed" || state == "cancelled";
 }
+QString pluginState( PluginManager& manager )
+{
+    return manager.plugins().front().toMap().value( "state" ).toString();
+}
 } // namespace
 
 TEST_CASE( "Preinstalled plugins are enabled lazily and preserve saved disable choices",
@@ -1054,8 +1058,22 @@ TEST_CASE( "Capture quotas persist and retain records when per-file or total lim
     const auto first
         = jobId( manager.invoke( "org.test.fixture", "source",
                                  { { "records", QVariantList{ "one" } }, { "batches", 3 } }, {} ) );
+    // The job starts the plugin. On a busy machine that can take more than 5 s, and the host fails
+    // a plugin that is not ready 10 s after its start. A failed start also fails this job, before
+    // any stream opens: report it as such, not as a missing capture file (#210).
+    REQUIRE( waitFor(
+        [ & ] {
+            const auto state = pluginState( manager );
+            return state == "ready" || state == "failed";
+        },
+        PluginStartWaitMs ) );
+    INFO( manager.job( first ).payload[ "error" ].toString().toStdString() );
+    REQUIRE( pluginState( manager ) == "ready" );
     REQUIRE( waitFor( [ & ] { return finished( manager, first ); } ) );
     REQUIRE( manager.job( first ).payload[ "state" ] == "failed" );
+    REQUIRE( manager.job( first ).payload[ "error" ] == "Plugin per-capture disk limit reached." );
+    // The host announces a capture file when the stream opens, before a limit can end the job:
+    // no wait for fileReady.
     REQUIRE( opened.size() == 1 );
     QFile retained( opened[ 0 ][ 0 ].toString() );
     REQUIRE( retained.open( QIODevice::ReadOnly ) );
@@ -1070,6 +1088,7 @@ TEST_CASE( "Capture quotas persist and retain records when per-file or total lim
     INFO( QJsonDocument::fromVariant( manager.storageStatus() ).toJson().toStdString() );
     INFO( QJsonDocument::fromVariant( manager.job( second ).payload ).toJson().toStdString() );
     REQUIRE( manager.job( second ).payload[ "state" ] == "failed" );
+    REQUIRE( manager.job( second ).payload[ "error" ] == "Plugin total capture disk limit reached." );
     REQUIRE( opened.size() == 2 );
     QFile aggregate( opened[ 1 ][ 0 ].toString() );
     REQUIRE( aggregate.open( QIODevice::ReadOnly ) );
@@ -1248,10 +1267,6 @@ QString viewPackage( const QString& root, const QString& id = "org.test.fixture"
     writeFile( QDir( folder ).filePath( "plugin.json" ),
                QJsonDocument( viewManifest( id ) ).toJson() );
     return folder;
-}
-QString pluginState( PluginManager& manager )
-{
-    return manager.plugins().front().toMap().value( "state" ).toString();
 }
 } // namespace
 
