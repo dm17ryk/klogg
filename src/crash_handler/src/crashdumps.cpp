@@ -100,12 +100,16 @@ namespace {
 // folders and demangled names may both hold "(", ")" and "/". -1 when the line is not such a frame.
 qsizetype moduleEnd( const QString& line )
 {
-    const auto address = line.lastIndexOf( QLatin1String( " [0x" ) );
-    if ( address <= 0 || line.at( address - 1 ) != QLatin1Char( ')' ) ) {
+    // glibc writes "(+0x12) [0x55]" or, in newer versions, "(+0x12)[0x55]".
+    auto close = line.lastIndexOf( QLatin1String( "[0x" ) ) - 1;
+    if ( close >= 0 && line.at( close ) == QLatin1Char( ' ' ) ) {
+        --close;
+    }
+    if ( close <= 0 || line.at( close ) != QLatin1Char( ')' ) ) {
         return -1;
     }
     int depth = 0;
-    for ( auto at = address - 1; at >= 0; --at ) {
+    for ( auto at = close; at >= 0; --at ) {
         if ( line.at( at ) == QLatin1Char( ')' ) ) {
             ++depth;
         }

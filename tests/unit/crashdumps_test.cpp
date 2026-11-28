@@ -578,6 +578,7 @@ TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
                                 "/home/someone/My Apps/libplugin.so(run+0x8) [0x66]\n"
                                 "/home/some(one)/app/libparen.so(+0x12) [0x77]\n"
                                 "/home/someone/app/cilogg(operator/(int, int)+0x9) [0x88]\n"
+                                "/home/someone/app/libnospace.so(+0x5)[0x99]\n"
                                 "/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x80) [0x7f]\n";
     writeFile( record, original );
     age( record );
@@ -589,6 +590,8 @@ TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
     CHECK( clean.contains( "\nlibparen.so(+0x12) [0x77]" ) );    // a folder with parentheses
     // A demangled name may hold "/" and "(": only the folder before the module goes.
     CHECK( clean.contains( "\ncilogg(operator/(int, int)+0x9) [0x88]" ) );
+    // Newer glibc writes no space before the address.
+    CHECK( clean.contains( "\nlibnospace.so(+0x5)[0x99]" ) );
     CHECK( clean.contains( "\nlibc.so.6(__libc_start_main+0x80)" ) );
     CHECK_FALSE( clean.contains( "someone" ) );
     CHECK_FALSE( clean.contains( "/lib/" ) );
