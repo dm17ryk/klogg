@@ -212,15 +212,28 @@ try {
             throw ("release\{0} is built for machine 0x{1:X4}, not {2} (0x{3:X4})" -f $image, $machine, $Platform, $expectedMachine)
         }
     }
+    # The operating system's architecture, also when this PowerShell runs emulated.
+    $hostArch = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
     if ($CompileOnly) {
         # The cross-compiling arm64 build job: its binaries cannot run on the x64 runner. CI runs
         # this whole test on the same package on a native arm64 runner (Windows arm64 installer).
-        $null = Build-Installer
+        $setup = Build-Installer
+        if ($Platform -ieq 'arm64' -and $hostArch -ine 'ARM64') {
+            # Here the arm64 setup must refuse at once, with its own exit code and before writing
+            # anything, instead of failing later with "could not be prepared" (#215).
+            $refused = Invoke-Installer $setup 'wrong-platform'
+            if ($refused.ExitCode -ne 8) {
+                throw "The $Platform setup on this $hostArch host should exit with 8 (wrong platform), got $($refused.ExitCode)`n$($refused.Log)"
+            }
+            if (Test-Path -LiteralPath $installDirectory) {
+                $written = @(Get-ChildItem -LiteralPath $installDirectory -Recurse -Force)
+                if ($written.Count -ne 0) { throw "The refused $Platform setup wrote into $installDirectory`n$($written.FullName -join "`n")" }
+            }
+            Write-Output "PASS: wrong-platform {""exitCode"":8}"
+        }
         Write-Host "The $Platform installer compiled; the runtime checks run on a $Platform host."
         return
     }
-    # The operating system's architecture, also when this PowerShell runs emulated.
-    $hostArch = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
     if ($Platform -ieq 'arm64' -and $hostArch -ine 'ARM64') {
         throw "The $Platform package cannot run on this $hostArch host: run this test on an arm64 host, or pass -CompileOnly"
     }

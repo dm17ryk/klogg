@@ -1,5 +1,14 @@
+# Validates the Windows packages of one architecture: each installer runs, so this runs on a
+# host of that architecture (ci-release.yml: x64 on windows-2022, arm64 on windows-11-arm).
+param(
+    [ValidateSet("x64", "arm64")]
+    [string]$Architecture = "x64"
+)
+
 $ErrorActionPreference = "Stop"
 $preinstalledValidator = Join-Path $PSScriptRoot "plugins/validate_preinstalled.py"
+# Exit code of a setup started on a PC it was not built for (cilogg.nsi, #215).
+$wrongPlatformExitCode = 8
 
 function Assert-PathExists {
     param(
@@ -23,9 +32,24 @@ function Expand-ArchiveWith7Zip {
     }
 
     New-Item -ItemType Directory -Path $Destination | Out-Null
-    & 7z x "-o$Destination" -y $Archive | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to extract archive: $Archive"
+    if (Get-Command 7z -ErrorAction SilentlyContinue) {
+        & 7z x "-o$Destination" -y $Archive | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract archive: $Archive"
+        }
+    } else {
+        # A runner image without 7-Zip (windows-11-arm): the portable package is a plain zip.
+        Expand-Archive -LiteralPath $Archive -DestinationPath $Destination -Force
+    }
+}
+
+# The operating system's architecture, also when this PowerShell runs emulated.
+function Get-HostArchitecture {
+    $value = (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').PROCESSOR_ARCHITECTURE
+    switch ($value) {
+        "AMD64" { return "x64" }
+        "ARM64" { return "arm64" }
+        default { return $value }
     }
 }
 
@@ -72,9 +96,41 @@ function Resolve-KloggRoot {
     throw "$Context is missing cilogg.exe"
 }
 
-$packageDirs = Get-ChildItem -Path "." -Directory -Filter "packages-windows-*"
-if (-not $packageDirs) {
+$hostArchitecture = Get-HostArchitecture
+if ($hostArchitecture -ne $Architecture) {
+    throw "The $Architecture packages run their installer: validate them on a $Architecture host, not on this $hostArchitecture one"
+}
+
+$allPackageDirs = @(Get-ChildItem -Path "." -Directory -Filter "packages-windows-*")
+if (-not $allPackageDirs) {
     throw "No Windows package directories found"
+}
+$packageDirs = @($allPackageDirs | Where-Object { $_.Name -like "packages-windows-$Architecture-*" })
+if (-not $packageDirs) {
+    throw "No $Architecture Windows package directory found among: $($allPackageDirs.Name -join ', ')"
+}
+
+# On an x64 PC, an arm64 setup must refuse at once with its own exit code, before writing
+# anything (#215). Its full validation runs on an arm64 host.
+if ($Architecture -eq "x64") {
+    foreach ($packageDir in @($allPackageDirs | Where-Object { $_.Name -like "packages-windows-arm64-*" })) {
+        $installer = Get-ChildItem -Path $packageDir.FullName -Filter "*-setup.exe" | Select-Object -First 1
+        if (-not $installer) {
+            throw "Installer not found in $($packageDir.FullName)"
+        }
+        $refusedDir = Join-Path $env:RUNNER_TEMP ("refused_" + $packageDir.Name)
+        if (Test-Path -LiteralPath $refusedDir) {
+            Remove-Item -LiteralPath $refusedDir -Recurse -Force
+        }
+        $process = Start-Process -FilePath $installer.FullName -ArgumentList "/S", "/D=$refusedDir" -Wait -PassThru
+        if ($process.ExitCode -ne $wrongPlatformExitCode) {
+            throw "$($installer.Name) on this x64 host should exit with $wrongPlatformExitCode (wrong platform), got $($process.ExitCode)"
+        }
+        if ((Test-Path -LiteralPath $refusedDir) -and @(Get-ChildItem -LiteralPath $refusedDir -Recurse -Force).Count -ne 0) {
+            throw "$($installer.Name) wrote into $refusedDir although it refused to install"
+        }
+        Write-Host "$($installer.Name) refused this x64 host with exit code $wrongPlatformExitCode, as expected."
+    }
 }
 
 foreach ($packageDir in $packageDirs) {
@@ -115,4 +171,4 @@ foreach ($packageDir in $packageDirs) {
     }
 }
 
-Write-Host "Windows release validation passed."
+Write-Host "Windows $Architecture release validation passed."

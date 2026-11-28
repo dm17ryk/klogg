@@ -86,7 +86,18 @@ jobs:
 
   validate-windows:
     needs: check-ci-run
-    runs-on: windows-2022
+    # Each installer runs, so each architecture is validated on a host of its own: the arm64
+    # setup cannot run on x64 (#215). The x64 host also checks that the arm64 setup refuses.
+    name: validate-windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Download artifacts for last successful CI workflow
@@ -106,7 +117,7 @@ jobs:
         python-version: '3.12'
     - name: Validate Windows artifacts
       shell: pwsh
-      run: ./scripts/validate_release_windows.ps1
+      run: ./scripts/validate_release_windows.ps1 -Architecture ${{ matrix.arch }}
 
   validate-macos:
     needs: check-ci-run

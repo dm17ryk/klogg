@@ -21,6 +21,7 @@ Unicode true
 !include "${__FILEDIR__}\FileAssociation.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "x64.nsh"
 
 # General
 !ifdef OUTFILE
@@ -98,6 +99,23 @@ Var CiloggDir
 Var CiloggFinishedInstead
 ; 1 when that completed cleanup could not put back every file it did not replace.
 Var CiloggNotPutBack
+
+; Exit code of a setup started on a PC whose processor it was not built for (#215). Not one of
+; the update_protocol::Installer*ExitCode values: the updater only ever runs its own platform's setup.
+!define CILOGG_WRONG_PLATFORM_EXIT_CODE 8
+
+Function .onInit
+!if ${PLATFORM} == "arm64"
+    ; Its programs, cilogg_updater.exe among them (run before any file is written), are arm64
+    ; code: they cannot run on an x64 PC. Refuse before anything happens. The x64 setup runs on
+    ; Windows on Arm through x64 emulation.
+    ${IfNot} ${IsNativeARM64}
+        MessageBox MB_ICONSTOP|MB_OK "This CILogg setup is for Windows on Arm (arm64) PCs.$\r$\n$\r$\nUse the x64 setup (cilogg-${VERSION}-x64-${QT_MAJOR}-setup.exe) on this PC." /SD IDOK
+        SetErrorLevel ${CILOGG_WRONG_PLATFORM_EXIT_CODE}
+        Abort
+    ${EndIf}
+!endif
+FunctionEnd
 
 Function CiloggWriteLog
     Exch $0
