@@ -1,3 +1,9 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [ValidateSet("x64", "arm64")]
+    [string]$Architecture
+)
+
 $ErrorActionPreference = "Stop"
 $preinstalledValidator = Join-Path $PSScriptRoot "plugins/validate_preinstalled.py"
 
@@ -72,9 +78,9 @@ function Resolve-KloggRoot {
     throw "$Context is missing cilogg.exe"
 }
 
-$packageDirs = Get-ChildItem -Path "." -Directory -Filter "packages-windows-*"
+$packageDirs = Get-ChildItem -Path "." -Directory -Filter "packages-windows-$Architecture-*"
 if (-not $packageDirs) {
-    throw "No Windows package directories found"
+    throw "No Windows $Architecture package directories found"
 }
 
 foreach ($packageDir in $packageDirs) {
@@ -104,6 +110,10 @@ foreach ($packageDir in $packageDirs) {
                              -Wait `
                              -PassThru
     if ($process.ExitCode -ne 0) {
+        $installerLog = Join-Path $installDir "cilogg-installer.log"
+        if (Test-Path -LiteralPath $installerLog) {
+            Get-Content -LiteralPath $installerLog | Write-Host
+        }
         throw "Silent install failed for $($installer.Name) with exit code $($process.ExitCode)"
     }
 
