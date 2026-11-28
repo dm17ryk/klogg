@@ -94,14 +94,46 @@ QString recordField( const QString& text, const QString& name )
 
 } // namespace
 
+namespace {
+// Where the module path of a backtrace_symbols() line ends: the "(" that opens its
+// "(symbol+offset)" part, found from the trailing " [0x...]" address by counting parentheses, so
+// folders and demangled names may both hold "(", ")" and "/". -1 when the line is not such a frame.
+qsizetype moduleEnd( const QString& line )
+{
+    const auto address = line.lastIndexOf( QLatin1String( " [0x" ) );
+    if ( address <= 0 || line.at( address - 1 ) != QLatin1Char( ')' ) ) {
+        return -1;
+    }
+    int depth = 0;
+    for ( auto at = address - 1; at >= 0; --at ) {
+        if ( line.at( at ) == QLatin1Char( ')' ) ) {
+            ++depth;
+        }
+        else if ( line.at( at ) == QLatin1Char( '(' ) && --depth == 0 ) {
+            return at;
+        }
+    }
+    return -1;
+}
+} // namespace
+
 QString detail::withoutModuleFolders( const QString& text )
 {
-    static const QRegularExpression modulePath(
-        QStringLiteral( R"(^([ \t]*)/[^\n(]*/([^/\n(]*\())" ),
-        QRegularExpression::MultilineOption );
-    auto result = text;
-    result.replace( modulePath, QStringLiteral( "\\1\\2" ) );
-    return result;
+    auto lines = text.split( QLatin1Char( '\n' ) );
+    for ( auto& line : lines ) {
+        const auto start = line.indexOf( QLatin1Char( '/' ) );
+        // A frame starts with its module path (after the indentation of a record).
+        if ( start < 0 || !line.left( start ).trimmed().isEmpty() ) {
+            continue;
+        }
+        const auto end = moduleEnd( line );
+        if ( end <= start ) {
+            continue;
+        }
+        const auto folderEnd = line.lastIndexOf( QLatin1Char( '/' ), end - 1 );
+        line.remove( start, folderEnd + 1 - start ); // keep the module's file name
+    }
+    return lines.join( QLatin1Char( '\n' ) );
 }
 
 void detail::appendCurrentException( char* out, size_t capacity )

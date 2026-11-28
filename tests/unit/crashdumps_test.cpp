@@ -576,6 +576,8 @@ TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
     const auto record = root.filePath( "crashes/crash-20260101-000000-1.txt" );
     const QByteArray original = "reason: test\nstack:\n/home/someone/apps/cilogg(+0x12) [0x55]\n"
                                 "/home/someone/My Apps/libplugin.so(run+0x8) [0x66]\n"
+                                "/home/some(one)/app/libparen.so(+0x12) [0x77]\n"
+                                "/home/someone/app/cilogg(operator/(int, int)+0x9) [0x88]\n"
                                 "/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x80) [0x7f]\n";
     writeFile( record, original );
     age( record );
@@ -584,6 +586,9 @@ TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
     const auto clean = pending.front().toMap().value( "text" ).toString();
     CHECK( clean.contains( "\ncilogg(+0x12) [0x55]" ) );
     CHECK( clean.contains( "\nlibplugin.so(run+0x8) [0x66]" ) ); // a folder with a space too
+    CHECK( clean.contains( "\nlibparen.so(+0x12) [0x77]" ) );    // a folder with parentheses
+    // A demangled name may hold "/" and "(": only the folder before the module goes.
+    CHECK( clean.contains( "\ncilogg(operator/(int, int)+0x9) [0x88]" ) );
     CHECK( clean.contains( "\nlibc.so.6(__libc_start_main+0x80)" ) );
     CHECK_FALSE( clean.contains( "someone" ) );
     CHECK_FALSE( clean.contains( "/lib/" ) );
