@@ -1067,7 +1067,8 @@ TEST_CASE( "Capture quotas persist and retain records when per-file or total lim
             return state == "ready" || state == "failed";
         },
         PluginStartWaitMs ) );
-    INFO( manager.job( first ).payload[ "error" ].toString().toStdString() );
+    // The plugin's own error is set when it fails; the job's follows only once the process stops.
+    INFO( manager.plugins().front().toMap().value( "error" ).toString().toStdString() );
     REQUIRE( pluginState( manager ) == "ready" );
     REQUIRE( waitFor( [ & ] { return finished( manager, first ); } ) );
     REQUIRE( manager.job( first ).payload[ "state" ] == "failed" );
