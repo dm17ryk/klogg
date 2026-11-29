@@ -2884,6 +2884,12 @@ void AbstractLogView::drawTextArea( QPaintDevice* paintDevice )
         // contentStartPosX += SEPARATOR_WIDTH;
     }
 
+    // This is the total width of the 'margin' (including line number if any)
+    // used for mouse calculation etc... It is set before the annotation column is sized, which
+    // leaves the text beside it a few characters counted from this margin.
+    const auto previousLeftMarginPx = leftMarginPx_;
+    leftMarginPx_ = contentStartPosX + SeparatorWidth;
+
     // The optional annotation column (for example, the filter that selected a line) sits at the
     // right edge; it is painted over the end of each line once the line is drawn.
     const auto annotationAreaWidth = annotationAreaWidthPx();
@@ -2906,11 +2912,6 @@ void AbstractLogView::drawTextArea( QPaintDevice* paintDevice )
 
     painter->setPen( palette.color( QPalette::Text ) );
     painter->drawLine( BulletAreaWidth, 0, BulletAreaWidth, paintDeviceHeight - 1 );
-
-    // This is the total width of the 'margin' (including line number if any)
-    // used for mouse calculation etc...
-    const auto previousLeftMarginPx = leftMarginPx_;
-    leftMarginPx_ = contentStartPosX + SeparatorWidth;
 
     if ( useTextWrap_ && wrappedLayoutWidth_ != std::max( 1, textAreaWidthPx() - 1 ) ) {
         invalidateWrappedLayouts();

@@ -1938,7 +1938,34 @@ TEST_CASE( "matched_by_column_fits_its_text_resizes_and_shows_cut_text",
     REQUIRE( clampedEdgeX > 0 );
     CHECK( clampedEdgeX >= 8 * charWidth );
     CHECK( clampedEdgeX < edgeX );
+
+    // The width is a setting: the filtered view of another tab takes it, already on its first
+    // paint, where the text beside it keeps its characters after the line numbers too.
+    CrawlerWidgetVisitor other;
+    other.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    REQUIRE( waitUiState( [ & ] { return other.isLoadingFinished(); } ) );
+    other.disableTextWrap();
+    other.disableBooleanCombinationMode();
+    other.enableRegexSearch();
+    other.enableCaseSensitiveSearch();
+    other.setSearchPattern( "WARN|ERROR" );
+    other.runSearch();
+    REQUIRE( waitUiState( [ & ] { return other.getLogFilteredNbLines() == 2_lcount; } ) );
+    auto* otherFiltered = other.activeFilteredView();
+    REQUIRE( otherFiltered != nullptr );
+    CHECK( otherFiltered->matchedByColumnChars() == 1000 );
+    other.resizeAndShow( 800, 600 );
+    other.render();
+    const auto firstPaintEdgeX = annotationEdgeX( otherFiltered, rowY );
+    other.render();
+    CHECK( annotationEdgeX( otherFiltered, rowY ) == firstPaintEdgeX );
+    CHECK( firstPaintEdgeX >= 8 * charWidth );
+
+    // Resetting the width in one tab resets it in the other.
     filtered->setMatchedByColumnChars( 0 );
+    CHECK( otherFiltered->matchedByColumnChars() == 0 );
+    CHECK( otherFiltered->annotationColumnChars() < cap );
     Configuration::get().setFilteredViewMatchedByColumnChars( 0 );
 }
 

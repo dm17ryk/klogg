@@ -92,11 +92,11 @@ public:
     // The widest the column sizes itself: the width the search's alternatives suggest.
     int autoSizeLimitChars() const;
     // The width the user chose for the column, in characters, or 0 to size it to its labels.
+    // It is a setting: every filtered view, in every tab, takes it (see refreshColumnWidths()).
     void setMatchedByColumnChars( int chars );
-    int matchedByColumnChars() const
-    {
-        return userColumnChars_;
-    }
+    int matchedByColumnChars() const;
+    // Every open filtered view lays out its column again after the setting changed.
+    static void refreshColumnWidths();
 
 Q_SIGNALS:
     void matchedByColumnToggled( bool visible );
@@ -151,8 +151,10 @@ private:
     // Width of the longest label stored since the labeler was set, in characters: a running
     // maximum, so sizing the column never scans the results.
     int longestLabelChars_ = 0;
-    // The width the user dragged the column to, in characters; 0 when it sizes itself.
-    int userColumnChars_ = 0;
+    // The width under the mouse while the user drags the column's edge; 0 otherwise.
+    int dragColumnChars_ = 0;
+    // The column's width setting applies to this view: its layout and its context menu.
+    void applyColumnWidthSetting();
     QAction* matchedByAction_ = nullptr;
     QAction* autoSizeAction_ = nullptr;
     QAction* clearResultsAction_ = nullptr;

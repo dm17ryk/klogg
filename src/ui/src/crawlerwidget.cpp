@@ -2508,18 +2508,10 @@ void CrawlerWidget::connectAllFilteredViewSlots( FilteredView* view )
         }
         filteredView_->setMatchedByColumnVisible( visible );
     } );
-    // A width the user chose for the column is kept in the settings, for every filtered view,
-    // like whether it shows.
-    view->setMatchedByColumnChars( Configuration::get().filteredViewMatchedByColumnChars() );
-    connect( view, &FilteredView::matchedByColumnResized, this, [ this ]( int chars ) {
-        auto& config = Configuration::get();
-        config.setFilteredViewMatchedByColumnChars( chars );
-        config.save();
-        for ( const auto& entry : filteredViewsData_ ) {
-            entry.first->setMatchedByColumnChars( chars );
-        }
-        filteredView_->setMatchedByColumnChars( chars );
-    } );
+    // The width the user chose for the column is a setting that every filtered view, in every
+    // tab, reads (FilteredView applies it to all of them); it is saved here.
+    connect( view, &FilteredView::matchedByColumnResized, this,
+             []( int ) { Configuration::get().save(); } );
     connect( view, &AbstractLogView::analyzeSelectionRequested, this, [ this, view ] {
         lastAnalysisView_ = view;
         Q_EMIT openRegexLabRequested();

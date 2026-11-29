@@ -44,6 +44,7 @@
 #include <cassert>
 
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QMenu>
 #include <QMetaObject>
@@ -51,6 +52,7 @@
 #include <QSignalBlocker>
 #include <QThreadPool>
 
+#include "configuration.h"
 #include "filteredview.h"
 #include "log.h"
 #include "runnable_lambda.h"
@@ -92,7 +94,7 @@ FilteredView::FilteredView( LogFilteredData* newLogData,
     autoSizeAction_->setObjectName( QStringLiteral( "autoSizeMatchedByColumnAction" ) );
     autoSizeAction_->setToolTip(
         tr( "Size the column to its longest text again (or double-click its edge)" ) );
-    autoSizeAction_->setEnabled( false );
+    autoSizeAction_->setEnabled( matchedByColumnChars() > 0 );
     connect( autoSizeAction_, &QAction::triggered, this,
              [ this ] { resetAnnotationColumnWidth(); } );
 
@@ -139,7 +141,7 @@ void FilteredView::setMatchedByColumnVisible( bool visible )
         const QSignalBlocker blocker( matchedByAction_ );
         matchedByAction_->setChecked( visible );
     }
-    autoSizeAction_->setEnabled( matchedByVisible_ && userColumnChars_ > 0 );
+    autoSizeAction_->setEnabled( matchedByVisible_ && matchedByColumnChars() > 0 );
     // The text area starts after the column, so the whole view is laid out again.
     updateData();
 }
@@ -175,36 +177,66 @@ int FilteredView::annotationColumnChars() const
         return 0;
     }
     // The user's width may be wider than the column sizes itself: long labels can be read.
-    if ( userColumnChars_ > 0 ) {
-        return userColumnChars_;
+    if ( const auto userChars = dragColumnChars_ > 0 ? dragColumnChars_ : matchedByColumnChars();
+         userChars > 0 ) {
+        return userChars;
     }
     const auto markChars = static_cast<int>( tr( "mark" ).size() ) + MarkPaddingChars;
     const auto fit = longestLabelChars_ > 0 ? longestLabelChars_ + LabelPaddingChars : 0;
     return std::clamp( fit, std::min( markChars, limit ), limit );
 }
 
+int FilteredView::matchedByColumnChars() const
+{
+    const auto chars = Configuration::get().filteredViewMatchedByColumnChars();
+    return chars > 0 ? std::max( chars, MinColumnChars ) : 0;
+}
+
 void FilteredView::setMatchedByColumnChars( int chars )
 {
     const auto width = chars > 0 ? std::max( chars, MinColumnChars ) : 0;
-    autoSizeAction_->setEnabled( matchedByVisible_ && width > 0 );
-    if ( width == userColumnChars_ ) {
-        return;
+    if ( width != Configuration::get().filteredViewMatchedByColumnChars() ) {
+        Configuration::get().setFilteredViewMatchedByColumnChars( width );
     }
-    userColumnChars_ = width;
+    refreshColumnWidths();
+}
+
+void FilteredView::refreshColumnWidths()
+{
+    const auto widgets = QApplication::allWidgets();
+    for ( auto* widget : widgets ) {
+        if ( auto* view = qobject_cast<FilteredView*>( widget ) ) {
+            view->applyColumnWidthSetting();
+        }
+    }
+}
+
+void FilteredView::applyColumnWidthSetting()
+{
+    autoSizeAction_->setEnabled( matchedByVisible_ && matchedByColumnChars() > 0 );
     // The text area ends where the column starts: lay it out again.
     forceRefresh();
 }
 
 void FilteredView::resizeAnnotationColumn( int chars, bool finished )
 {
-    setMatchedByColumnChars( std::max( chars, MinColumnChars ) );
-    if ( finished ) {
-        Q_EMIT matchedByColumnResized( userColumnChars_ );
+    const auto width = std::max( chars, MinColumnChars );
+    if ( !finished ) {
+        // Only this view follows the mouse; the setting changes once the edge is released.
+        if ( width != dragColumnChars_ ) {
+            dragColumnChars_ = width;
+            forceRefresh();
+        }
+        return;
     }
+    dragColumnChars_ = 0;
+    setMatchedByColumnChars( width );
+    Q_EMIT matchedByColumnResized( matchedByColumnChars() );
 }
 
 void FilteredView::resetAnnotationColumnWidth()
 {
+    dragColumnChars_ = 0;
     setMatchedByColumnChars( 0 );
     Q_EMIT matchedByColumnResized( 0 );
 }

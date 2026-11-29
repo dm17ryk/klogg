@@ -498,7 +498,8 @@ appears. The column is shown or hidden from the filtered view context menu.
 The column sizes itself to the longest text it has shown since the search started, up to the
 width the search's alternatives suggest; a longer text is cut, and resting the mouse on its
 cell shows it in full. Drag the column's left edge to choose its width (also wider than it
-sizes itself). The chosen width is saved in the settings and applies to every filtered view;
+sizes itself). The chosen width is saved in the settings and applies to every filtered view of
+every tab, never covering more than the view leaves for the text;
 double-click the edge, or use `Fit "Matched by" column to its text` in the context menu, to let
 the column size itself again.
 
