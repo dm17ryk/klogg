@@ -1,10 +1,10 @@
 name: Plugin examples and SDK
 on:
   pull_request:
-    paths: ['plugins/**', 'scripts/plugins/**', 'tests/plugins/**', 'test_data/message_decoders/**', '.github/workflows/plugin-examples.yml']
+    paths: ['plugins/**', 'scripts/plugins/**', 'tests/plugins/**', 'test_data/message_decoders/**', 'scripts/validate_release_windows.ps1', '.github/workflows/plugin-examples.yml']
   push:
     branches: [master]
-    paths: ['plugins/**', 'scripts/plugins/**', 'tests/plugins/**', 'test_data/message_decoders/**', '.github/workflows/plugin-examples.yml']
+    paths: ['plugins/**', 'scripts/plugins/**', 'tests/plugins/**', 'test_data/message_decoders/**', 'scripts/validate_release_windows.ps1', '.github/workflows/plugin-examples.yml']
   workflow_dispatch:
 permissions:
   contents: read
