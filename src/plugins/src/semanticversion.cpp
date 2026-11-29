@@ -65,27 +65,41 @@ bool isSemanticVersion( const QString& text )
     return SemanticVersion::parse( text ).has_value();
 }
 
+namespace {
+// A decimal number plus one, on the digits, so a number of any size is raised exactly.
+QString plusOne( QString digits )
+{
+    auto index = digits.size();
+    while ( index > 0 ) {
+        --index;
+        if ( digits.at( index ) != QLatin1Char( '9' ) ) {
+            digits[ index ] = QChar( digits.at( index ).unicode() + 1 );
+            return digits;
+        }
+        digits[ index ] = QLatin1Char( '0' );
+    }
+    return digits.prepend( QLatin1Char( '1' ) );
+}
+} // namespace
+
 QString raisedPatchVersion( const QString& text )
 {
     const auto version = SemanticVersion::parse( text );
     if ( !version ) {
         return {};
     }
-    // Decimal addition on the digits, so a number of any size is raised exactly.
-    auto patch = version->patch;
-    auto index = patch.size();
-    while ( index > 0 ) {
-        --index;
-        if ( patch.at( index ) != QLatin1Char( '9' ) ) {
-            patch[ index ] = QChar( patch.at( index ).unicode() + 1 );
-            break;
-        }
-        patch[ index ] = QLatin1Char( '0' );
-        if ( index == 0 ) {
-            patch.prepend( QLatin1Char( '1' ) );
+    // The next patch release, or (when that would pass MaxVersionLength) the next minor, then the
+    // next major release: always a version that is accepted and higher.
+    const QStringList candidates{
+        QStringLiteral( "%1.%2.%3" ).arg( version->major, version->minor, plusOne( version->patch ) ),
+        QStringLiteral( "%1.%2.0" ).arg( version->major, plusOne( version->minor ) ),
+        QStringLiteral( "%1.0.0" ).arg( plusOne( version->major ) ) };
+    for ( const auto& candidate : candidates ) {
+        if ( isSemanticVersion( candidate ) ) {
+            return candidate;
         }
     }
-    return QStringLiteral( "%1.%2.%3" ).arg( version->major, version->minor, patch );
+    return {};
 }
 
 std::optional<int> compareSemanticVersions( const QString& a, const QString& b )

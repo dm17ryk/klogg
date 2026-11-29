@@ -560,6 +560,20 @@ TEST_CASE( "The raised version of Export Changes keeps a patch number of any siz
     CHECK( raisedPatchVersion( "not a version" ).isEmpty() );
     const auto big = QStringLiteral( "3.1.99999999999999999999" );
     CHECK( compareSemanticVersions( raisedPatchVersion( big ), big ) > 0 );
+    // Second Codex review of #230: at the length limit the next patch release would be too long,
+    // so the next minor (then major) release is given; the result is always accepted.
+    const auto longest = QStringLiteral( "1.0." ) + QString( MaxVersionLength - 4, QLatin1Char( '9' ) );
+    REQUIRE( isSemanticVersion( longest ) );
+    CHECK( raisedPatchVersion( longest ) == "1.1.0" );
+    const auto longMinor = QStringLiteral( "1." ) + QString( MaxVersionLength - 4, QLatin1Char( '9' ) )
+                           + QStringLiteral( ".9" );
+    REQUIRE( isSemanticVersion( longMinor ) );
+    CHECK( raisedPatchVersion( longMinor ) == "2.0.0" );
+    for ( const auto& version : { longest, longMinor, QStringLiteral( "0.0.0" ) } ) {
+        const auto raised = raisedPatchVersion( version );
+        CHECK( isSemanticVersion( raised ) );
+        CHECK( compareSemanticVersions( raised, version ) > 0 );
+    }
 }
 
 TEST_CASE( "A unified diff of one file marks added and deleted files for git apply",
