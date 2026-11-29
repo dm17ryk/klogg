@@ -495,6 +495,14 @@ pattern of a typed search.
 Labels are computed in the background, so a cell can stay blank for a moment after the line
 appears. The column is shown or hidden from the filtered view context menu.
 
+The column sizes itself to the longest text it has shown since the search started, up to the
+width the search's alternatives suggest; a longer text is cut, and resting the mouse on its
+cell shows it in full. Drag the column's left edge to choose its width (also wider than it
+sizes itself). The chosen width is saved in the settings and applies to every filtered view of
+every tab, never covering more than the view leaves for the text;
+double-click the edge, or use `Fit "Matched by" column to its text` in the context menu, to let
+the column size itself again.
+
 `Clear Results` (next to the search buttons, and `Clear results` in the filtered view context
 menu of any search tab) empties the filtered view but keeps the search: lines the search has
 not reached yet, and lines appended to the file later, still appear when they match, and a

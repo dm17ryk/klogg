@@ -85,11 +85,23 @@ public:
     // The tooltip of that cell: the filters and alternatives that matched, with their text.
     QString matchedByToolTip( LineNumber index ) const;
 
-    // Width of the "Matched by" column in characters; 0 hides it.
+    // Width of the "Matched by" column in characters; 0 hides it. Unless the user chose a width,
+    // the column fits the longest label shown since the search started, between the width of
+    // "mark" and autoSizeLimitChars().
     int annotationColumnChars() const override;
+    // The widest the column sizes itself: the width the search's alternatives suggest.
+    int autoSizeLimitChars() const;
+    // The width the user chose for the column, in characters, or 0 to size it to its labels.
+    // It is a setting: every filtered view, in every tab, takes it (see refreshColumnWidths()).
+    void setMatchedByColumnChars( int chars );
+    int matchedByColumnChars() const;
+    // Every open filtered view lays out its column again after the setting changed.
+    static void refreshColumnWidths();
 
 Q_SIGNALS:
     void matchedByColumnToggled( bool visible );
+    // The user resized the column (0: it sizes itself to its labels again).
+    void matchedByColumnResized( int chars );
     void clearResultsRequested();
 
 protected:
@@ -104,9 +116,18 @@ protected:
     QString lineAnnotation( LineNumber lineNumber, const QString& lineText ) const override;
     QString lineAnnotationToolTip( LineNumber lineNumber, const QString& lineText ) const override;
 
+    bool isAnnotationColumnResizable() const override
+    {
+        return matchedByVisible_;
+    }
+    void resizeAnnotationColumn( int chars, bool finished ) override;
+    void resetAnnotationColumnWidth() override;
+
     void doRegisterShortcuts() override;
 
 private:
+    // The narrowest the user can make the column.
+    static constexpr int MinColumnChars = 4;
     static constexpr int MaxCachedAnnotations = 4096;
     // Labels being computed at once; more lines are asked for again on a later paint.
     static constexpr int MaxPendingAnnotations = 256;
@@ -127,7 +148,15 @@ private:
     // are skipped and their late answers dropped.
     std::shared_ptr<std::atomic<quint64>> labelerGeneration_;
     bool matchedByVisible_ = true;
+    // Width of the longest label stored since the labeler was set, in characters: a running
+    // maximum, so sizing the column never scans the results.
+    int longestLabelChars_ = 0;
+    // The width under the mouse while the user drags the column's edge; 0 otherwise.
+    int dragColumnChars_ = 0;
+    // The column's width setting applies to this view: its layout and its context menu.
+    void applyColumnWidthSetting();
     QAction* matchedByAction_ = nullptr;
+    QAction* autoSizeAction_ = nullptr;
     QAction* clearResultsAction_ = nullptr;
     // Labels by source line number; reset with the labeler. A label belongs to the text it was
     // computed from, so a line rewritten in place (or still being written) is labelled again.

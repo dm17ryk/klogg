@@ -241,6 +241,21 @@ protected:
         Q_UNUSED( lineText );
         return {};
     }
+    // A view whose annotation column is resizable is resized by dragging the column's left edge:
+    // it is given the width under the mouse, in characters, while the mouse moves and once more,
+    // `finished`, when the button is released. A double click on the edge resets the width.
+    virtual bool isAnnotationColumnResizable() const
+    {
+        return false;
+    }
+    virtual void resizeAnnotationColumn( int chars, bool finished )
+    {
+        Q_UNUSED( chars );
+        Q_UNUSED( finished );
+    }
+    virtual void resetAnnotationColumnWidth() {}
+    // Width of `text` in the font of the view, in characters, rounded up.
+    int textWidthInChars( const QString& text ) const;
 
     // The context menu, for subclasses that add their own entries.
     QMenu* popupMenu() const
@@ -416,6 +431,20 @@ private:
     // The annotation column's cell of the line under `position`, in viewport coordinates: every
     // row of a wrapped line. Null outside the rows of lines.
     QRect annotationCellAt( const QPoint& position ) const;
+    // `position` is on the left edge of a resizable annotation column, where a drag resizes it.
+    bool isOnAnnotationColumnEdge( const QPoint& position ) const;
+    // The width, in characters, of an annotation column whose left edge is at `xPos`. The text
+    // keeps a few characters.
+    int annotationColumnCharsForEdgeAt( int xPos ) const;
+    // The widest the annotation column is painted in the current viewport, in characters: the
+    // text beside it keeps a few characters, whatever width the view asks for.
+    int maxAnnotationColumnChars() const;
+    // The edge cursor shows while the mouse is on the column's edge or drags it.
+    void updateAnnotationEdgeCursor( const QPoint& position );
+    bool annotationColumnResizing_ = false;
+    // The edge moved since the press: the release sets the width.
+    bool annotationColumnDragged_ = false;
+    bool annotationEdgeCursorShown_ = false;
     // Pane commands of the window, filled when the context menu opens
     QMenu* paneMenu_ = nullptr;
 

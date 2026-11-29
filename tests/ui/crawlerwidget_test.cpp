@@ -1761,6 +1761,214 @@ TEST_CASE( "matched_by_column_toggle_updates_the_horizontal_range", "[workbench]
     REQUIRE( scrollBar->maximum() == withColumn );
 }
 
+namespace {
+// Sends a mouse event of the left button to `point` of the view's viewport.
+void sendLeftButton( AbstractLogView* view, QEvent::Type type, const QPoint& point )
+{
+    const auto global = view->viewport()->mapToGlobal( point );
+    const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
+    QMouseEvent event( type, point, global, Qt::LeftButton, buttons, Qt::NoModifier );
+    QApplication::sendEvent( view->viewport(), &event );
+}
+
+// The x of the annotation column's left edge on row `y`, found as the user finds it: where the
+// mouse shows the resize cursor. -1 when the column has no such edge.
+int annotationEdgeX( AbstractLogView* view, int y )
+{
+    for ( int x = view->viewport()->width() - 1; x > 0; --x ) {
+        const QPoint point( x, y );
+        const auto global = view->viewport()->mapToGlobal( point );
+        QMouseEvent move( QEvent::MouseMove, point, global, Qt::NoButton, Qt::NoButton,
+                          Qt::NoModifier );
+        QApplication::sendEvent( view->viewport(), &move );
+        if ( view->viewport()->cursor().shape() == Qt::SplitHCursor ) {
+            // The middle of the edge's grip.
+            return x - 3;
+        }
+    }
+    return -1;
+}
+} // namespace
+
+TEST_CASE( "matched_by_column_fits_its_text_resizes_and_shows_cut_text",
+           "[workbench][U14][ui][issue216]" )
+{
+    // #216: the column fits the longest label shown, up to the width it had before; the user
+    // can drag its edge, and a label it cuts shows in full in the cell's tooltip.
+    Configuration::get().setFilteredViewMatchedByColumnChars( 0 );
+    QTemporaryFile file{ "crawler_matched_by_width_XXXXXX" };
+    REQUIRE( file.open() );
+    const QByteArray longMatch = "LONG_" + QByteArray( 60, 'x' );
+    file.write( "boot\nWARN low battery\nERROR modem lost\nidle\n" + longMatch + " end\n" );
+    file.flush();
+
+    Session session;
+    CrawlerWidgetVisitor visitor;
+    visitor.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    REQUIRE( waitUiState( [ & ] { return visitor.isLoadingFinished(); } ) );
+    visitor.disableTextWrap();
+    visitor.resizeAndShow( 800, 600 );
+    visitor.disableBooleanCombinationMode();
+    visitor.enableRegexSearch();
+    visitor.enableCaseSensitiveSearch();
+    setOffscreenActiveWindow( visitor.crawler.get() );
+
+    auto* filtered = visitor.activeFilteredView();
+    REQUIRE( filtered != nullptr );
+    REQUIRE( filtered->matchedByColumnChars() == 0 );
+    const auto labelsArrived = [ & ]( const QString& prefix ) {
+        return waitUiState( [ & ] {
+            const auto count = visitor.getLogFilteredNbLines().get();
+            for ( uint64_t line = 0; line < count; ++line )
+                if ( !filtered->matchedByText( LineNumber( line ) ).startsWith( prefix ) )
+                    return false;
+            return count > 0;
+        } );
+    };
+
+    // Auto-size: short matches of a search whose alternatives suggest a wide column.
+    visitor.setSearchPattern( "WARN|ERROR|NEVER_MATCHED_BUT_A_LONG_ALTERNATIVE" );
+    visitor.runSearch();
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 2_lcount; } ) );
+    REQUIRE( waitUiState( [ & ] { return filtered->matchedByText( 1_lnum ) == "ERROR"; } ) );
+    REQUIRE( waitUiState( [ & ] { return filtered->matchedByText( 0_lnum ) == "WARN"; } ) );
+    const auto limit = filtered->autoSizeLimitChars();
+    REQUIRE( limit >= 30 );
+    const auto fitted = filtered->annotationColumnChars();
+    INFO( "fitted=" << fitted << " limit=" << limit );
+    CHECK( fitted >= 6 );
+    CHECK( fitted <= 10 );
+
+    // The cap: a label longer than the limit leaves the column at the limit, and cuts it.
+    visitor.setSearchPattern( "LONG_x+" );
+    visitor.runSearch();
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 1_lcount; } ) );
+    REQUIRE( labelsArrived( QString::fromLatin1( longMatch ) ) );
+    const auto cap = filtered->autoSizeLimitChars();
+    REQUIRE( cap < longMatch.size() );
+    REQUIRE( filtered->annotationColumnChars() == cap );
+
+    // The cut label shows in full in the cell's tooltip.
+    visitor.render();
+    const auto rowY = filtered->fontMetrics().height() / 2 + 1;
+    hover( filtered, QPoint( filtered->viewport()->width() - 4, rowY ) );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] { return QToolTip::isVisible() && QToolTip::text().contains( longMatch ); },
+        5000 ) );
+    QToolTip::hideText();
+
+    // Resize: the edge shows the resize cursor and a drag sets the width, past the cap too.
+    const auto edgeX = annotationEdgeX( filtered, rowY );
+    REQUIRE( edgeX > 0 );
+    QSignalSpy resized( filtered, &FilteredView::matchedByColumnResized );
+    const auto charWidth = filtered->fontMetrics().horizontalAdvance( QLatin1Char( 'm' ) );
+    const auto widerX = edgeX - 20 * charWidth;
+    sendLeftButton( filtered, QEvent::MouseButtonPress, QPoint( edgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseMove, QPoint( ( edgeX + widerX ) / 2, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseMove, QPoint( widerX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonRelease, QPoint( widerX, rowY ) );
+    REQUIRE( resized.size() == 1 );
+    const auto dragged = filtered->matchedByColumnChars();
+    INFO( "dragged=" << dragged << " cap=" << cap );
+    CHECK( dragged >= cap + 15 );
+    CHECK( dragged <= cap + 25 );
+    CHECK( filtered->annotationColumnChars() == dragged );
+    CHECK( resized.takeFirst().at( 0 ).toInt() == dragged );
+    // The width is kept in the settings, and a new search keeps it.
+    CHECK( Configuration::get().filteredViewMatchedByColumnChars() == dragged );
+    visitor.setSearchPattern( "WARN|ERROR" );
+    visitor.runSearch();
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 2_lcount; } ) );
+    CHECK( filtered->annotationColumnChars() == dragged );
+
+    // A click on the edge without a drag keeps the width.
+    visitor.render();
+    const auto draggedEdgeX = annotationEdgeX( filtered, rowY );
+    REQUIRE( draggedEdgeX > 0 );
+    CHECK( draggedEdgeX < edgeX );
+    sendLeftButton( filtered, QEvent::MouseButtonPress, QPoint( draggedEdgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonRelease, QPoint( draggedEdgeX, rowY ) );
+    CHECK( resized.isEmpty() );
+    CHECK( filtered->matchedByColumnChars() == dragged );
+
+    // Dragged to the right edge, the column keeps a few characters.
+    sendLeftButton( filtered, QEvent::MouseButtonPress, QPoint( draggedEdgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseMove,
+                    QPoint( filtered->viewport()->width() - 1, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonRelease,
+                    QPoint( filtered->viewport()->width() - 1, rowY ) );
+    REQUIRE( resized.size() == 1 );
+    resized.clear();
+    CHECK( filtered->matchedByColumnChars() == 4 );
+
+    // A double click on the edge sizes the column to its text again.
+    visitor.render();
+    const auto narrowEdgeX = annotationEdgeX( filtered, rowY );
+    REQUIRE( narrowEdgeX > 0 );
+    sendLeftButton( filtered, QEvent::MouseButtonPress, QPoint( narrowEdgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonRelease, QPoint( narrowEdgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonDblClick, QPoint( narrowEdgeX, rowY ) );
+    sendLeftButton( filtered, QEvent::MouseButtonRelease, QPoint( narrowEdgeX, rowY ) );
+    REQUIRE( resized.size() == 1 );
+    CHECK( resized.takeFirst().at( 0 ).toInt() == 0 );
+    CHECK( filtered->matchedByColumnChars() == 0 );
+    CHECK( Configuration::get().filteredViewMatchedByColumnChars() == 0 );
+    REQUIRE( waitUiState( [ & ] { return filtered->matchedByText( 1_lnum ) == "ERROR"; } ) );
+    CHECK( filtered->annotationColumnChars() < cap );
+
+    // So does the context menu entry, enabled only while the user's width applies.
+    auto* fit = filtered->findChild<QAction*>( "autoSizeMatchedByColumnAction" );
+    REQUIRE( fit != nullptr );
+    CHECK_FALSE( fit->isEnabled() );
+    filtered->setMatchedByColumnChars( 12 );
+    CHECK( fit->isEnabled() );
+    CHECK( filtered->annotationColumnChars() == 12 );
+    fit->trigger();
+    CHECK( filtered->matchedByColumnChars() == 0 );
+    CHECK_FALSE( fit->isEnabled() );
+
+    // A width saved in a wider window is kept, but the column is painted no wider than this
+    // viewport allows: the text beside it keeps a few characters.
+    filtered->setMatchedByColumnChars( 1000 );
+    CHECK( filtered->annotationColumnChars() == 1000 );
+    visitor.render();
+    const auto clampedEdgeX = annotationEdgeX( filtered, rowY );
+    INFO( "clampedEdgeX=" << clampedEdgeX << " charWidth=" << charWidth );
+    REQUIRE( clampedEdgeX > 0 );
+    CHECK( clampedEdgeX >= 8 * charWidth );
+    CHECK( clampedEdgeX < edgeX );
+
+    // The width is a setting: the filtered view of another tab takes it, already on its first
+    // paint, where the text beside it keeps its characters after the line numbers too.
+    CrawlerWidgetVisitor other;
+    other.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    REQUIRE( waitUiState( [ & ] { return other.isLoadingFinished(); } ) );
+    other.disableTextWrap();
+    other.disableBooleanCombinationMode();
+    other.enableRegexSearch();
+    other.enableCaseSensitiveSearch();
+    other.setSearchPattern( "WARN|ERROR" );
+    other.runSearch();
+    REQUIRE( waitUiState( [ & ] { return other.getLogFilteredNbLines() == 2_lcount; } ) );
+    auto* otherFiltered = other.activeFilteredView();
+    REQUIRE( otherFiltered != nullptr );
+    CHECK( otherFiltered->matchedByColumnChars() == 1000 );
+    other.resizeAndShow( 800, 600 );
+    other.render();
+    const auto firstPaintEdgeX = annotationEdgeX( otherFiltered, rowY );
+    other.render();
+    CHECK( annotationEdgeX( otherFiltered, rowY ) == firstPaintEdgeX );
+    CHECK( firstPaintEdgeX >= 8 * charWidth );
+
+    // Resetting the width in one tab resets it in the other.
+    filtered->setMatchedByColumnChars( 0 );
+    CHECK( otherFiltered->matchedByColumnChars() == 0 );
+    CHECK( otherFiltered->annotationColumnChars() < cap );
+    Configuration::get().setFilteredViewMatchedByColumnChars( 0 );
+}
+
 TEST_CASE( "Crawler widget exposes stable automation object names", "[ui][automation]" )
 {
     QTemporaryFile file{ "crawler_automation_test_XXXXXX" };

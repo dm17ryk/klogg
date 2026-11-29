@@ -44,6 +44,7 @@
 #include <cassert>
 
 #include <QAction>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QMenu>
 #include <QMetaObject>
@@ -51,6 +52,7 @@
 #include <QSignalBlocker>
 #include <QThreadPool>
 
+#include "configuration.h"
 #include "filteredview.h"
 #include "log.h"
 #include "runnable_lambda.h"
@@ -88,6 +90,14 @@ FilteredView::FilteredView( LogFilteredData* newLogData,
         Q_EMIT matchedByColumnToggled( visible );
     } );
 
+    autoSizeAction_ = new QAction( tr( "Fit \"Matched by\" column to its text" ), this );
+    autoSizeAction_->setObjectName( QStringLiteral( "autoSizeMatchedByColumnAction" ) );
+    autoSizeAction_->setToolTip(
+        tr( "Size the column to its longest text again (or double-click its edge)" ) );
+    autoSizeAction_->setEnabled( matchedByColumnChars() > 0 );
+    connect( autoSizeAction_, &QAction::triggered, this,
+             [ this ] { resetAnnotationColumnWidth(); } );
+
     clearResultsAction_ = new QAction( tr( "Clear results" ), this );
     clearResultsAction_->setObjectName( QStringLiteral( "clearFilteredResultsAction" ) );
     clearResultsAction_->setToolTip(
@@ -98,6 +108,7 @@ FilteredView::FilteredView( LogFilteredData* newLogData,
     if ( auto* menu = popupMenu(); menu != nullptr ) {
         menu->addSeparator();
         menu->addAction( matchedByAction_ );
+        menu->addAction( autoSizeAction_ );
         menu->addAction( clearResultsAction_ );
     }
 }
@@ -114,6 +125,8 @@ void FilteredView::setMatchLabeler( std::shared_ptr<const MatchLabeler> labeler 
     labelerGeneration_->fetch_add( 1 );
     annotationCache_.clear();
     pendingAnnotations_.clear();
+    // The column fits the labels of the new search; until they arrive it is as narrow as it gets.
+    longestLabelChars_ = 0;
     // The column width depends on the labeler: lay the text area out again.
     forceRefresh();
 }
@@ -128,17 +141,21 @@ void FilteredView::setMatchedByColumnVisible( bool visible )
         const QSignalBlocker blocker( matchedByAction_ );
         matchedByAction_->setChecked( visible );
     }
+    autoSizeAction_->setEnabled( matchedByVisible_ && matchedByColumnChars() > 0 );
     // The text area starts after the column, so the whole view is laid out again.
     updateData();
 }
 
-int FilteredView::annotationColumnChars() const
+namespace {
+// Characters around a label: the column is a little wider than its longest label.
+constexpr int LabelPaddingChars = 1;
+// Around "mark", the narrowest the column sizes itself.
+constexpr int MarkPaddingChars = 2;
+} // namespace
+
+int FilteredView::autoSizeLimitChars() const
 {
-    if ( !matchedByVisible_ ) {
-        return 0;
-    }
-    constexpr int LabelPaddingChars = 2;
-    const auto markChars = static_cast<int>( tr( "mark" ).size() ) + LabelPaddingChars;
+    const auto markChars = static_cast<int>( tr( "mark" ).size() ) + MarkPaddingChars;
     if ( matchLabeler_ && !matchLabeler_->isEmpty() ) {
         return std::max( matchLabeler_->preferredColumnChars(), markChars );
     }
@@ -148,6 +165,80 @@ int FilteredView::annotationColumnChars() const
     const bool marksShown = logFilteredData_->visibility().testFlag( VisibilityFlags::Marks )
                             && logFilteredData_->getNbMarks() > 0_lcount;
     return marksShown ? markChars : 0;
+}
+
+int FilteredView::annotationColumnChars() const
+{
+    if ( !matchedByVisible_ ) {
+        return 0;
+    }
+    const auto limit = autoSizeLimitChars();
+    if ( limit == 0 ) {
+        return 0;
+    }
+    // The user's width may be wider than the column sizes itself: long labels can be read.
+    if ( const auto userChars = dragColumnChars_ > 0 ? dragColumnChars_ : matchedByColumnChars();
+         userChars > 0 ) {
+        return userChars;
+    }
+    const auto markChars = static_cast<int>( tr( "mark" ).size() ) + MarkPaddingChars;
+    const auto fit = longestLabelChars_ > 0 ? longestLabelChars_ + LabelPaddingChars : 0;
+    return std::clamp( fit, std::min( markChars, limit ), limit );
+}
+
+int FilteredView::matchedByColumnChars() const
+{
+    const auto chars = Configuration::get().filteredViewMatchedByColumnChars();
+    return chars > 0 ? std::max( chars, MinColumnChars ) : 0;
+}
+
+void FilteredView::setMatchedByColumnChars( int chars )
+{
+    const auto width = chars > 0 ? std::max( chars, MinColumnChars ) : 0;
+    if ( width != Configuration::get().filteredViewMatchedByColumnChars() ) {
+        Configuration::get().setFilteredViewMatchedByColumnChars( width );
+    }
+    refreshColumnWidths();
+}
+
+void FilteredView::refreshColumnWidths()
+{
+    const auto widgets = QApplication::allWidgets();
+    for ( auto* widget : widgets ) {
+        if ( auto* view = qobject_cast<FilteredView*>( widget ) ) {
+            view->applyColumnWidthSetting();
+        }
+    }
+}
+
+void FilteredView::applyColumnWidthSetting()
+{
+    autoSizeAction_->setEnabled( matchedByVisible_ && matchedByColumnChars() > 0 );
+    // The text area ends where the column starts: lay it out again.
+    forceRefresh();
+}
+
+void FilteredView::resizeAnnotationColumn( int chars, bool finished )
+{
+    const auto width = std::max( chars, MinColumnChars );
+    if ( !finished ) {
+        // Only this view follows the mouse; the setting changes once the edge is released.
+        if ( width != dragColumnChars_ ) {
+            dragColumnChars_ = width;
+            forceRefresh();
+        }
+        return;
+    }
+    dragColumnChars_ = 0;
+    setMatchedByColumnChars( width );
+    Q_EMIT matchedByColumnResized( matchedByColumnChars() );
+}
+
+void FilteredView::resetAnnotationColumnWidth()
+{
+    dragColumnChars_ = 0;
+    setMatchedByColumnChars( 0 );
+    Q_EMIT matchedByColumnResized( 0 );
 }
 
 QString FilteredView::matchedByText( LineNumber index ) const
@@ -258,6 +349,9 @@ void FilteredView::storeAnnotation( quint64 labelerGeneration, quint64 sourceLin
     }
     annotationCache_.insert( sourceLine,
                              { textHash, textSize, annotation.text, annotation.toolTip } );
+    // Labels are asked for the lines being shown, so the column grows to the longest of them
+    // as they arrive, and never shrinks under a still view.
+    longestLabelChars_ = std::max( longestLabelChars_, textWidthInChars( annotation.text ) );
     // Coalesced with the other labels that arrive before the next paint.
     forceRefresh();
 }

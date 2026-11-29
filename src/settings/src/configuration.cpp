@@ -161,6 +161,11 @@ void Configuration::retrieveFromStorage( QSettings& settings )
                                        .value( "filteredView.matchedByColumn",
                                                DefaultConfiguration.filteredViewMatchedByColumn_ )
                                        .toBool();
+    filteredViewMatchedByColumnChars_
+        = std::max( 0, settings
+                           .value( "filteredView.matchedByColumnChars",
+                                   DefaultConfiguration.filteredViewMatchedByColumnChars_ )
+                           .toInt() );
 
     mainSearchBackColor_
 #if QT_VERSION <= QT_VERSION_CHECK( 6, 4, 0 )
@@ -464,6 +469,7 @@ void Configuration::saveToStorage( QSettings& settings ) const
     settings.setValue( "regexpType.mainHighlight", enableMainSearchHighlight_ );
     settings.setValue( "regexpType.mainHighlightVariate", enableMainSearchHighlightVariance_ );
     settings.setValue( "filteredView.matchedByColumn", filteredViewMatchedByColumn_ );
+    settings.setValue( "filteredView.matchedByColumnChars", filteredViewMatchedByColumnChars_ );
     settings.setValue( "regexpType.autoRunSearch", autoRunSearchOnPatternChange_ );
 
     settings.setValue( "regexpType.quickfind", static_cast<int>( quickfindRegexpType_ ) );
