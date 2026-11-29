@@ -1927,6 +1927,18 @@ TEST_CASE( "matched_by_column_fits_its_text_resizes_and_shows_cut_text",
     fit->trigger();
     CHECK( filtered->matchedByColumnChars() == 0 );
     CHECK_FALSE( fit->isEnabled() );
+
+    // A width saved in a wider window is kept, but the column is painted no wider than this
+    // viewport allows: the text beside it keeps a few characters.
+    filtered->setMatchedByColumnChars( 1000 );
+    CHECK( filtered->annotationColumnChars() == 1000 );
+    visitor.render();
+    const auto clampedEdgeX = annotationEdgeX( filtered, rowY );
+    INFO( "clampedEdgeX=" << clampedEdgeX << " charWidth=" << charWidth );
+    REQUIRE( clampedEdgeX > 0 );
+    CHECK( clampedEdgeX >= 8 * charWidth );
+    CHECK( clampedEdgeX < edgeX );
+    filtered->setMatchedByColumnChars( 0 );
     Configuration::get().setFilteredViewMatchedByColumnChars( 0 );
 }
 

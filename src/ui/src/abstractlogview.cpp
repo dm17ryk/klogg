@@ -2052,7 +2052,22 @@ constexpr int MinTextCharsBesideAnnotation = 8;
 int AbstractLogView::annotationAreaWidthPx() const
 {
     const auto chars = annotationColumnChars();
-    return chars > 0 ? 2 * AnnotationPaddingPx + charWidth_ * chars : 0;
+    if ( chars <= 0 ) {
+        return 0;
+    }
+    // A width chosen in a wider window still leaves the text its few characters here.
+    return 2 * AnnotationPaddingPx + charWidth_ * std::min( chars, maxAnnotationColumnChars() );
+}
+
+int AbstractLogView::maxAnnotationColumnChars() const
+{
+    if ( charWidth_ <= 0 ) {
+        return 1;
+    }
+    const auto maxChars
+        = ( viewport()->width() - leftMarginPx_ - 2 * AnnotationPaddingPx ) / charWidth_
+          - MinTextCharsBesideAnnotation;
+    return std::max( 1, maxChars );
 }
 
 int AbstractLogView::textWidthInChars( const QString& text ) const
@@ -2080,10 +2095,7 @@ int AbstractLogView::annotationColumnCharsForEdgeAt( int xPos ) const
     }
     const auto textPx = viewport()->width() - xPos - 2 * AnnotationPaddingPx;
     const auto chars = ( textPx + charWidth_ / 2 ) / charWidth_;
-    const auto maxChars
-        = ( viewport()->width() - leftMarginPx_ - 2 * AnnotationPaddingPx ) / charWidth_
-          - MinTextCharsBesideAnnotation;
-    return std::clamp( chars, 1, std::max( 1, maxChars ) );
+    return std::clamp( chars, 1, maxAnnotationColumnChars() );
 }
 
 void AbstractLogView::updateAnnotationEdgeCursor( const QPoint& position )

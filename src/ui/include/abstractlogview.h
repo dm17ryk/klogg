@@ -436,6 +436,9 @@ private:
     // The width, in characters, of an annotation column whose left edge is at `xPos`. The text
     // keeps a few characters.
     int annotationColumnCharsForEdgeAt( int xPos ) const;
+    // The widest the annotation column is painted in the current viewport, in characters: the
+    // text beside it keeps a few characters, whatever width the view asks for.
+    int maxAnnotationColumnChars() const;
     // The edge cursor shows while the mouse is on the column's edge or drags it.
     void updateAnnotationEdgeCursor( const QPoint& position );
     bool annotationColumnResizing_ = false;
