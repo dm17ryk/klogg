@@ -55,6 +55,4 @@ void openPackChanges( QWidget* parent, Executor executor, const QString& packId,
 // and a raised version (pack_export_changes). Returns the status text, or "" when cancelled.
 QString exportPackChanges( QWidget* parent, Executor executor, const QString& packId,
                            const QString& packName, const QString& version );
-// The installed version with its patch number raised ("1.4.2" -> "1.4.3").
-QString raisedPackVersion( const QString& version );
 } // namespace pluginsui

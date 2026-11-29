@@ -25,6 +25,7 @@
 #include "packexport.h"
 #include "previewdecodersettings.h"
 #include "previewpackregistry.h"
+#include "semanticversion.h"
 
 namespace {
 constexpr int SelectorRole = Qt::UserRole;
@@ -361,16 +362,6 @@ CommanderRequest changesRequest( const QString& operation, const QString& packId
 }
 } // namespace
 
-QString raisedPackVersion( const QString& version )
-{
-    static const QRegularExpression core( QStringLiteral( "^(\\d+)\\.(\\d+)\\.(\\d+)" ) );
-    const auto match = core.match( version );
-    return match.hasMatch() ? QStringLiteral( "%1.%2.%3" )
-                                  .arg( match.captured( 1 ), match.captured( 2 ) )
-                                  .arg( match.captured( 3 ).toLongLong() + 1 )
-                            : QString{};
-}
-
 QString exportPackChanges( QWidget* parent, Executor executor, const QString& packId,
                            const QString& packName, const QString& version )
 {
@@ -405,7 +396,7 @@ QString exportPackChanges( QWidget* parent, Executor executor, const QString& pa
         const auto raised = QInputDialog::getText(
             parent, PackExportDialog::tr( "Pack with a Raised Version" ),
             PackExportDialog::tr( "Version of the exported pack (installed: %1):" ).arg( version ),
-            QLineEdit::Normal, raisedPackVersion( version ), &ok );
+            QLineEdit::Normal, cilogg::plugins::raisedPatchVersion( version ), &ok );
         if ( !ok || raised.trimmed().isEmpty() ) {
             return {};
         }

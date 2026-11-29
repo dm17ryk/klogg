@@ -347,19 +347,6 @@ QString changesPatch( const QString& installedFolder, const QJsonObject& manifes
     return {};
 }
 
-// The installed version with its patch number raised ("1.4.2" -> "1.4.3"), or "".
-QString raisedVersion( const QString& version )
-{
-    static const QRegularExpression core( QStringLiteral( "^(\\d+)\\.(\\d+)\\.(\\d+)" ) );
-    const auto match = core.match( version );
-    if ( !match.hasMatch() ) {
-        return {};
-    }
-    return QStringLiteral( "%1.%2.%3" )
-        .arg( match.captured( 1 ), match.captured( 2 ) )
-        .arg( match.captured( 3 ).toLongLong() + 1 );
-}
-
 // pack_changes (View Changes) and pack_export_changes (Export Changes), design 4.8. `listing` is
 // the pack_files listing.
 Result packChanges( const QString& operation, const QString& id, const Manifest& manifest,
@@ -441,7 +428,7 @@ Result packChanges( const QString& operation, const QString& id, const Manifest&
 
     // The pack itself with the local edits and a raised version.
     const auto installed = manifest.json.value( "version" ).toString();
-    const auto version = options.value( "version", raisedVersion( installed ) ).toString();
+    const auto version = options.value( "version", raisedPatchVersion( installed ) ).toString();
     const auto order = compareSemanticVersions( version, installed );
     if ( !isSemanticVersion( version ) || !order || *order <= 0 ) {
         return { QStringLiteral( "version must be a Semantic Versioning version higher than the "

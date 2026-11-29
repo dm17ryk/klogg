@@ -25,4 +25,8 @@ bool isSemanticVersion( const QString& text );
 // <0 when a is lower, 0 when equal in precedence (build metadata ignored), >0 when a is higher;
 // nullopt when either text is not a version.
 std::optional<int> compareSemanticVersions( const QString& a, const QString& b );
+// The next patch release of a version, its patch number plus one with no pre-release or build
+// ("1.4.2" -> "1.4.3", "2.0.0-beta.1" -> "2.0.1"), at any size of the number; "" when `text` is
+// not a version.
+QString raisedPatchVersion( const QString& text );
 } // namespace cilogg::plugins

@@ -65,6 +65,29 @@ bool isSemanticVersion( const QString& text )
     return SemanticVersion::parse( text ).has_value();
 }
 
+QString raisedPatchVersion( const QString& text )
+{
+    const auto version = SemanticVersion::parse( text );
+    if ( !version ) {
+        return {};
+    }
+    // Decimal addition on the digits, so a number of any size is raised exactly.
+    auto patch = version->patch;
+    auto index = patch.size();
+    while ( index > 0 ) {
+        --index;
+        if ( patch.at( index ) != QLatin1Char( '9' ) ) {
+            patch[ index ] = QChar( patch.at( index ).unicode() + 1 );
+            break;
+        }
+        patch[ index ] = QLatin1Char( '0' );
+        if ( index == 0 ) {
+            patch.prepend( QLatin1Char( '1' ) );
+        }
+    }
+    return QStringLiteral( "%1.%2.%3" ).arg( version->major, version->minor, patch );
+}
+
 std::optional<int> compareSemanticVersions( const QString& a, const QString& b )
 {
     const auto left = SemanticVersion::parse( a );

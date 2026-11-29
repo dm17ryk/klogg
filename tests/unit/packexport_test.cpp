@@ -29,6 +29,7 @@
 #include "predefinedfilters.h"
 #include "previewconfigparser.h"
 #include "previewpackregistry.h"
+#include "semanticversion.h"
 
 using namespace cilogg::plugins;
 
@@ -544,6 +545,21 @@ TEST_CASE( "Export Changes writes a patch that git apply takes, or the pack with
     CHECK( refused( { { "output", patchPath }, { "colour", "red" } } ).contains( "Unknown" ) );
     CHECK( manager.manage( "pack_changes", SourcePackId, { { "path", luaPath } } )
                .error.contains( "Unknown" ) );
+}
+
+TEST_CASE( "The raised version of Export Changes keeps a patch number of any size",
+           "[plugins][E16][E16d]" )
+{
+    // Codex review of #230: SemanticVersion takes numbers of any size, so the raise must too.
+    CHECK( raisedPatchVersion( "1.4.2" ) == "1.4.3" );
+    CHECK( raisedPatchVersion( "1.4.9" ) == "1.4.10" );
+    CHECK( raisedPatchVersion( "0.0.99" ) == "0.0.100" );
+    CHECK( raisedPatchVersion( "2.0.0-beta.1+build.5" ) == "2.0.1" );
+    CHECK( raisedPatchVersion( "1.0.99999999999999999999" ) == "1.0.100000000000000000000" );
+    CHECK( raisedPatchVersion( "1.0.9223372036854775807" ) == "1.0.9223372036854775808" );
+    CHECK( raisedPatchVersion( "not a version" ).isEmpty() );
+    const auto big = QStringLiteral( "3.1.99999999999999999999" );
+    CHECK( compareSemanticVersions( raisedPatchVersion( big ), big ) > 0 );
 }
 
 TEST_CASE( "A unified diff of one file marks added and deleted files for git apply",
