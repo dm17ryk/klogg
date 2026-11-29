@@ -344,10 +344,19 @@ cpmaddpackage(
   variar/KDSingleApplication
   GIT_TAG
   5b30db30266f92bc01f1439777803ce8dbf16c79
+  PATCH_COMMAND
+  ${CMAKE_COMMAND}
+  -DPATCH_ROOT=.
+  -P
+  ${CMAKE_CURRENT_LIST_DIR}/../cmake/patch_kdsingleapplication_lock_dir.cmake
   DOWNLOAD_ONLY
   YES
 )
 if(KDSingleApplication_ADDED)
+  # #229: also patch a source tree fetched before the patch existed (the script is idempotent).
+  set(PATCH_ROOT "${KDSingleApplication_SOURCE_DIR}")
+  include(${CMAKE_CURRENT_LIST_DIR}/../cmake/patch_kdsingleapplication_lock_dir.cmake)
+  unset(PATCH_ROOT)
   add_library(
     kdsingleapp STATIC ${KDSingleApplication_SOURCE_DIR}/src/kdsingleapplication.cpp
                      ${KDSingleApplication_SOURCE_DIR}/src/kdsingleapplication_localsocket.cpp
