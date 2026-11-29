@@ -4,6 +4,7 @@
 #include "log.h"
 #include "mainwindow.h"
 #include "packeditors.h"
+#include "packexportdialog.h"
 #include "pluginfeatures.h"
 #include "pluginicons.h"
 #include "pluginmenus.h"
@@ -855,6 +856,11 @@ void PluginUiController::openPacks( QWidget* parent )
     openPluginsWindow( PluginsTab::Installed, parent );
 }
 
+void PluginUiController::exportAsPack( QWidget* parent, const QString& kind )
+{
+    pluginsui::openPackExport( parent ? parent : window_.data(), executor_, kind );
+}
+
 void PluginUiController::openPluginsWindow( PluginsTab tab, QWidget* parent )
 {
     if ( !manager_ || !window_ ) {
@@ -1477,6 +1483,11 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
                 self->manager_->manifest( selectedId() ) ) );
         }
     } );
+    // E16d: your items and the packs' items as a new pack (design 4.7).
+    auto* exportPack = addButton( secondRow, tr( "Export as Pack…" ), "pluginManage_exportPack" );
+    exportPack->setToolTip( tr( "Share your filters, highlighters, actions, previews and pack "
+                                "items as a configuration pack" ) );
+    connect( exportPack, &QPushButton::clicked, tab, [ this, tab ] { exportAsPack( tab ); } );
     auto* storage = addButton( secondRow, tr( "Storage Limits…" ), "pluginStorageLimits" );
     connect( storage, &QPushButton::clicked, tab, [ this, tab ] {
         if ( !manager_ ) {

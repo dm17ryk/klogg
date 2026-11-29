@@ -71,6 +71,8 @@ class PredefinedFiltersDialog : public QDialog {
       void setPackItemEditor( PackItemEditor editor );
       // Packs... opens the Plugins and Packs window.
       void setPacksOpener( std::function<void()> opener );
+      // Export as Pack... (E16d) opens Export as Pack at the filters.
+      void setPackExporter( std::function<void()> exporter );
 
   private Q_SLOTS:
     void addFilter();
@@ -116,8 +118,10 @@ class PredefinedFiltersDialog : public QDialog {
     QToolButton* copyPackFilterButton_ = nullptr;
     QToolButton* editPackFilterButton_ = nullptr;
     QToolButton* packsButton_ = nullptr;
+    QToolButton* exportPackButton_ = nullptr;
     PackItemEditor packItemEditor_;
     std::function<void()> packsOpener_;
+    std::function<void()> packExporter_;
 };
 
 #endif

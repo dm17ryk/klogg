@@ -1218,6 +1218,18 @@ windows) shares a user's own items:
   repository and installing elsewhere.
 - Commander, the CLI, native MCP and Python get `pack_export` with the same choices (item
   selectors by kind and name or ID, the pack identity and the output path).
+- As built (E16d, issue #148): the dialog lists your items and every installed pack's items (enabled
+  or not) as they are now, and runs `pack_export` with exactly the options it shows. A selector is
+  the name or ID of one of your items (an ID first, then a name; a name two items share is refused),
+  `{"pack": "<pack-id>", "name"|"id": ...}` for a pack's item, an absolute path for your Lua or
+  Python file, or `{"pack", "file"}` for a pack's. Actions and responses are numbered from 0 in the
+  new pack and the responses' links follow; responses are written off (`enabled: false`), so they
+  are off also where the actions file is imported as the user's own. Two previews needing different
+  blocks of one name, two items of one kind with the same ID, and two files with one name are
+  refused. A Python file's decoder ID is the pack's own, or its lower-case file name. The pack is
+  written to a staging folder next to the output, checked as an install checks a package, then moved
+  into a new or empty folder, or written as the zip. Decoder routes are not exported: they name
+  previews and dissectors of the user's own setup (a pack author adds `decoder_routes` by hand).
 
 ### 4.8 Sharing changes back (Contribute)
 

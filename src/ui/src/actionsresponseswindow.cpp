@@ -470,6 +470,11 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
     actionPacksButton_ = new QPushButton( tr( "Packs..." ), actionsPanel_ );
     actionPacksButton_->setObjectName( QStringLiteral( "actionPacksButton" ) );
     actionPacksButton_->setVisible( false );
+    actionExportPackButton_ = new QPushButton( tr( "Export as Pack..." ), actionsPanel_ );
+    actionExportPackButton_->setObjectName( QStringLiteral( "actionExportPackButton" ) );
+    actionExportPackButton_->setToolTip(
+        tr( "Share actions, yours or the packs' as they are now, as a configuration pack" ) );
+    actionExportPackButton_->setVisible( false );
     editActionButton_->setObjectName( QStringLiteral( "editActionButton" ) );
     duplicateActionButton_->setObjectName( QStringLiteral( "duplicateActionButton" ) );
     deleteActionButton_->setObjectName( QStringLiteral( "deleteActionButton" ) );
@@ -481,6 +486,7 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
     actionsButtonsLayout->addWidget( moveActionDownButton_ );
     actionsButtonsLayout->addWidget( copyActionButton_ );
     actionsButtonsLayout->addStretch();
+    actionsButtonsLayout->addWidget( actionExportPackButton_ );
     actionsButtonsLayout->addWidget( actionPacksButton_ );
     actionsLayout->addWidget( actionsFilter_ );
     actionsLayout->addLayout( actionsButtonsLayout );
@@ -528,6 +534,11 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
     responsePacksButton_ = new QPushButton( tr( "Packs..." ), responsesPanel_ );
     responsePacksButton_->setObjectName( QStringLiteral( "responsePacksButton" ) );
     responsePacksButton_->setVisible( false );
+    responseExportPackButton_ = new QPushButton( tr( "Export as Pack..." ), responsesPanel_ );
+    responseExportPackButton_->setObjectName( QStringLiteral( "responseExportPackButton" ) );
+    responseExportPackButton_->setToolTip(
+        tr( "Share automatic responses, with the actions they run, as a configuration pack" ) );
+    responseExportPackButton_->setVisible( false );
     editResponseButton_->setObjectName( QStringLiteral( "editResponseButton" ) );
     duplicateResponseButton_->setObjectName( QStringLiteral( "duplicateResponseButton" ) );
     deleteResponseButton_->setObjectName( QStringLiteral( "deleteResponseButton" ) );
@@ -540,6 +551,7 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
     responsesButtonsLayout->addWidget( copyResponseButton_ );
     responsesButtonsLayout->addWidget( turnOnPackResponsesButton_ );
     responsesButtonsLayout->addStretch();
+    responsesButtonsLayout->addWidget( responseExportPackButton_ );
     responsesButtonsLayout->addWidget( responsePacksButton_ );
     responsesLayout->addWidget( responsesFilter_ );
     responsesLayout->addLayout( responsesButtonsLayout );
@@ -604,6 +616,16 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
             }
         } );
     }
+    connect( actionExportPackButton_, &QPushButton::clicked, this, [ this ] {
+        if ( packExporter_ ) {
+            packExporter_( QStringLiteral( "actions" ) );
+        }
+    } );
+    connect( responseExportPackButton_, &QPushButton::clicked, this, [ this ] {
+        if ( packExporter_ ) {
+            packExporter_( QStringLiteral( "responses" ) );
+        }
+    } );
     connect( actionsTable_, &QTableView::doubleClicked, this,
              [ this ]( const QModelIndex& index ) {
                  if ( index.column() != 1 ) {
@@ -951,6 +973,16 @@ void ActionsResponsesWindow::setPackItemEditor( PackItemEditor editor )
     packItemEditor_ = std::move( editor );
     updateActionButtons();
     updateResponseButtons();
+}
+
+void ActionsResponsesWindow::setPackExporter( std::function<void( const QString& kind )> exporter )
+{
+    packExporter_ = std::move( exporter );
+    for ( auto* button : { actionExportPackButton_, responseExportPackButton_ } ) {
+        if ( button != nullptr ) {
+            button->setVisible( static_cast<bool>( packExporter_ ) );
+        }
+    }
 }
 
 void ActionsResponsesWindow::setPacksOpener( std::function<void()> opener )

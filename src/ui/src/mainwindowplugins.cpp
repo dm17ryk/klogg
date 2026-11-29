@@ -412,6 +412,11 @@ void MainWindow::setPluginManager(
                 pluginController_->openPacks( window );
             }
         } );
+        window->setPackExporter( [ this, window ]( const QString& kind ) {
+            if ( pluginController_ ) {
+                pluginController_->exportAsPack( window, kind );
+            }
+        } );
     }
     LOG_DEBUG << "Plugin UI attached window=" << session_.windowId().toStdString();
 }
