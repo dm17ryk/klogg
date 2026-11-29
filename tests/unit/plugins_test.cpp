@@ -162,6 +162,32 @@ QString pluginState( PluginManager& manager )
 {
     return manager.plugins().front().toMap().value( "state" ).toString();
 }
+QVariantMap pluginEntry( PluginManager& manager, const QString& id )
+{
+    for ( const auto& value : manager.plugins() ) {
+        if ( value.toMap().value( "id" ) == id ) {
+            return value.toMap();
+        }
+    }
+    return {};
+}
+// A job or view that starts a stopped plugin can take more than 5 s on a busy machine, and the
+// host fails a plugin that is not ready 10 s after its start (PluginProcess). Wait for that verdict
+// and require ready, so a failed start reports the plugin's own error instead of a later symptom
+// (#210, #225). Not for a restart: the plugin is still "ready" before it stops.
+void waitUntilPluginStarted( PluginManager& manager, const QString& id = "org.test.fixture" )
+{
+    const auto state = [ & ] { return pluginEntry( manager, id ).value( "state" ).toString(); };
+    REQUIRE( waitFor(
+        [ & ] {
+            const auto current = state();
+            return current == "ready" || current == "failed";
+        },
+        PluginStartWaitMs ) );
+    // The plugin's own error is set when it fails; a job's follows only once the process stops.
+    INFO( pluginEntry( manager, id ).value( "error" ).toString().toStdString() );
+    REQUIRE( state() == "ready" );
+}
 } // namespace
 
 TEST_CASE( "Preinstalled plugins are enabled lazily and preserve saved disable choices",
@@ -273,6 +299,7 @@ TEST_CASE( "Plugin initialization applies advertised configuration before invoca
     PluginManager manager( root.path(), shipped.path() );
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto first = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, first ); } ) );
     REQUIRE( manager.job( first )
                  .payload.value( "result" )
@@ -295,6 +322,7 @@ TEST_CASE( "Plugin initialization applies advertised configuration before invoca
                  .manage( "configure", "org.test.fixture",
                           { { "configuration", QVariantMap{ { "count", 9 } } } } )
                  .ok() );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, second ); } ) );
     REQUIRE( manager.job( second )
                  .payload.value( "result" )
@@ -341,6 +369,7 @@ TEST_CASE( "Plugin jobs stream, convert and render using a stable target", "[plu
     QSignalSpy files( &manager, &PluginManager::fileReady );
     QSignalSpy panels( &manager, &PluginManager::panelUpdated );
     const auto source = jobId( manager.invoke( "org.test.fixture", "source", {}, context ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, source ); } ) );
     REQUIRE( manager.job( source ).payload.value( "state" ) == "completed" );
     REQUIRE( files.size() == 1 );
@@ -390,7 +419,8 @@ TEST_CASE( "Plugin transport handles fragmented replies and isolates failures", 
         PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
         REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
         const auto id = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
-        REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
+        // The start is under test here: the host's verdict on it ends the wait.
+        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, PluginStartWaitMs ) );
         REQUIRE( manager.job( id ).payload.value( "state" )
                  == ( mode == "fragmented" ? "completed" : "failed" ) );
     }
@@ -402,9 +432,10 @@ TEST_CASE( "Plugin transport handles fragmented replies and isolates failures", 
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     REQUIRE( manager.manage( "enable", "org.test.other", {} ).ok() );
     const auto crashed = jobId( manager.invoke( "org.test.fixture", "crash", {}, {} ) );
-    REQUIRE( waitFor( [ & ] { return finished( manager, crashed ); } ) );
+    REQUIRE( waitFor( [ & ] { return finished( manager, crashed ); }, PluginStartWaitMs ) );
     REQUIRE( manager.job( crashed ).payload.value( "state" ) == "failed" );
     const auto surviving = jobId( manager.invoke( "org.test.other", "summary", {}, {} ) );
+    waitUntilPluginStarted( manager, "org.test.other" );
     REQUIRE( waitFor( [ & ] { return finished( manager, surviving ); } ) );
     REQUIRE( manager.job( surviving ).payload.value( "state" ) == "completed" );
 }
@@ -483,8 +514,7 @@ TEST_CASE( "Plugins restart after re-enable and cancel before initialization", "
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto cancelled = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
     REQUIRE( manager.cancel( cancelled ).ok() );
-    REQUIRE(
-        waitFor( [ & ] { return manager.plugins()[ 0 ].toMap().value( "state" ) == "ready"; } ) );
+    waitUntilPluginStarted( manager );
     REQUIRE_FALSE( QFileInfo::exists( QDir( folder ).filePath( "invoked" ) ) );
     REQUIRE( manager.job( cancelled ).payload[ "state" ] == "cancelled" );
     REQUIRE( manager.manage( "disable", "org.test.fixture", {} ).ok() );
@@ -492,21 +522,23 @@ TEST_CASE( "Plugins restart after re-enable and cancel before initialization", "
         waitFor( [ & ] { return manager.plugins()[ 0 ].toMap().value( "state" ) == "stopped"; } ) );
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto restarted = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, restarted ); } ) );
     REQUIRE( manager.job( restarted ).payload[ "state" ] == "completed" );
     const auto restart = manager.manage( "restart", "org.test.fixture", {} );
     REQUIRE( restart.ok() );
     REQUIRE_FALSE( manager.manage( "restart", "org.test.fixture", {} ).ok() );
     REQUIRE_FALSE( manager.manage( "remove", "org.test.fixture", {} ).ok() );
-    REQUIRE(
-        waitFor( [ & ] { return finished( manager, restart.payload[ "jobId" ].toString() ); } ) );
+    // A restart job ends with the new start: the host's verdict on it ends the wait.
+    REQUIRE( waitFor( [ & ] { return finished( manager, restart.payload[ "jobId" ].toString() ); },
+                      PluginStartWaitMs ) );
     REQUIRE( manager.job( restart.payload[ "jobId" ].toString() ).payload[ "state" ]
              == "completed" );
     REQUIRE( manager.plugins()[ 0 ].toMap()[ "state" ] == "ready" );
     auto incompatible = manifest( "org.test.wrong-identity" );
     writeFile( QDir( folder ).filePath( "plugin.json" ), QJsonDocument( incompatible ).toJson() );
     const auto failedRestart = jobId( manager.manage( "restart", "org.test.fixture", {} ) );
-    REQUIRE( waitFor( [ & ] { return finished( manager, failedRestart ); } ) );
+    REQUIRE( waitFor( [ & ] { return finished( manager, failedRestart ); }, PluginStartWaitMs ) );
     REQUIRE( manager.job( failedRestart ).payload[ "state" ] == "failed" );
 }
 
@@ -520,8 +552,7 @@ TEST_CASE( "Closing a target prevents delayed action execution", "[plugins]" )
     const auto id
         = jobId( manager.invoke( "org.test.fixture", "source", {}, { { "windowId", "closed" } } ) );
     manager.closeWindow( "closed" );
-    REQUIRE(
-        waitFor( [ & ] { return manager.plugins()[ 0 ].toMap().value( "state" ) == "ready"; } ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( manager.job( id ).payload[ "state" ] == "cancelled" );
     REQUIRE_FALSE( QFileInfo::exists( QDir( folder ).filePath( "invoked" ) ) );
 }
@@ -536,7 +567,7 @@ TEST_CASE( "Plugins enforce initialization and shutdown deadlines", "[plugins]" 
         PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
         REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
         const auto id = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
-        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, 12000 ) );
+        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, PluginStartWaitMs ) );
         const auto error = manager.job( id ).payload[ "error" ].toString();
         REQUIRE( error.contains( "timed out" ) );
         // The timeout says what was started and that the plugin printed nothing (build 1374
@@ -559,6 +590,7 @@ TEST_CASE( "Plugins enforce initialization and shutdown deadlines", "[plugins]" 
             PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
             REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
             const auto id = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
+            waitUntilPluginStarted( manager );
             REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
             elapsed.start();
         }
@@ -571,7 +603,7 @@ TEST_CASE( "Plugins enforce initialization and shutdown deadlines", "[plugins]" 
         PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
         REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
         const auto id = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
-        REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
+        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, PluginStartWaitMs ) );
         REQUIRE( manager.job( id ).payload[ "state" ] == "failed" );
     }
     SECTION( "failed startup" )
@@ -582,7 +614,7 @@ TEST_CASE( "Plugins enforce initialization and shutdown deadlines", "[plugins]" 
         PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
         REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
         const auto id = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
-        REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
+        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, PluginStartWaitMs ) );
         REQUIRE( manager.job( id ).payload[ "state" ] == "failed" );
         CHECK( manager.plugins()[ 0 ].toMap().value( "error" ).toString().startsWith(
             "Cannot start" ) );
@@ -857,7 +889,11 @@ TEST_CASE( "Native SDK producers block until opened and acknowledged", "[plugins
     PluginProcess process( Manifest::read( folder ) );
     QSignalSpy messages( &process, &PluginProcess::message );
     process.start( {}, temp.path(), {} );
-    REQUIRE( waitFor( [ & ] { return process.state() == "ready"; } ) );
+    // The process fails itself if it is not ready 10 s after its start; that verdict ends the wait.
+    REQUIRE( waitFor( [ & ] { return process.state() == "ready" || process.state() == "failed"; },
+                      PluginStartWaitMs ) );
+    INFO( process.error().toStdString() );
+    REQUIRE( process.state() == "ready" );
     process.request( "source-job", "invoke",
                      { { "job_id", "source-job" },
                        { "action", "source" },
@@ -921,6 +957,7 @@ TEST_CASE( "Converter validates required input after capturing target context", 
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto id = jobId( manager.invoke( "org.test.fixture", "convert", {},
                                            { { "filePath", input }, { "windowId", "target" } } ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
     REQUIRE( manager.job( id ).payload[ "state" ] == "completed" );
     REQUIRE( opened.size() == 1 );
@@ -987,6 +1024,7 @@ TEST_CASE( "Merge choices for a plugin that is not a pack are refused before it 
     PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto started = jobId( manager.invoke( "org.test.fixture", "summary", {}, {} ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, started ); } ) );
     REQUIRE( manager.plugins()[ 0 ].toMap()[ "state" ] == "ready" );
     const auto update = package( QDir( temp.path() ).filePath( "update" ) );
@@ -1058,18 +1096,9 @@ TEST_CASE( "Capture quotas persist and retain records when per-file or total lim
     const auto first
         = jobId( manager.invoke( "org.test.fixture", "source",
                                  { { "records", QVariantList{ "one" } }, { "batches", 3 } }, {} ) );
-    // The job starts the plugin. On a busy machine that can take more than 5 s, and the host fails
-    // a plugin that is not ready 10 s after its start. A failed start also fails this job, before
-    // any stream opens: report it as such, not as a missing capture file (#210).
-    REQUIRE( waitFor(
-        [ & ] {
-            const auto state = pluginState( manager );
-            return state == "ready" || state == "failed";
-        },
-        PluginStartWaitMs ) );
-    // The plugin's own error is set when it fails; the job's follows only once the process stops.
-    INFO( manager.plugins().front().toMap().value( "error" ).toString().toStdString() );
-    REQUIRE( pluginState( manager ) == "ready" );
+    // A failed start also fails this job, before any stream opens: it must not read as a missing
+    // capture file (#210).
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, first ); } ) );
     REQUIRE( manager.job( first ).payload[ "state" ] == "failed" );
     REQUIRE( manager.job( first ).payload[ "error" ] == "Plugin per-capture disk limit reached." );
@@ -1126,8 +1155,12 @@ TEST_CASE( "Converter limits reject completed output and stop active writers", "
         QSignalSpy opened( &manager, &PluginManager::fileReady );
         const auto id = jobId( manager.invoke(
             "org.test.fixture", "convert", { { "input_path", input }, { "hold", hold } }, {} ) );
-        REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
+        // The job starts the plugin, and the limit then fails the plugin too, possibly before a
+        // wait for its ready state would see it: the host's verdict on the job ends the wait, and
+        // its error shows the limit stopped it, not a failed start.
+        REQUIRE( waitFor( [ & ] { return finished( manager, id ); }, PluginStartWaitMs ) );
         REQUIRE( manager.job( id ).payload[ "state" ] == "failed" );
+        REQUIRE( manager.job( id ).payload[ "error" ] == "Plugin per-capture disk limit reached." );
         REQUIRE( opened.isEmpty() );
         REQUIRE(
             waitFor( [ & ] { return manager.plugins()[ 0 ].toMap()[ "state" ] == "failed"; } ) );
@@ -1231,13 +1264,16 @@ TEST_CASE( "Full converter history preserves supervision and leaves restart capa
     for ( int index = 0; index < 240; ++index ) {
         const auto id = jobId(
             manager.invoke( "org.test.fixture", "convert", { { "input_path", input } }, {} ) );
+        if ( index == 0 ) {
+            waitUntilPluginStarted( manager );
+        }
         REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
         REQUIRE( manager.job( id ).payload[ "state" ] == "completed" );
     }
     REQUIRE_FALSE(
         manager.invoke( "org.test.fixture", "convert", { { "input_path", input } }, {} ).ok() );
     const auto restart = jobId( manager.manage( "restart", "org.test.fixture", {} ) );
-    REQUIRE( waitFor( [ & ] { return finished( manager, restart ); } ) );
+    REQUIRE( waitFor( [ & ] { return finished( manager, restart ); }, PluginStartWaitMs ) );
     REQUIRE( manager.job( restart ).payload[ "state" ] == "completed" );
     const auto next
         = jobId( manager.invoke( "org.test.fixture", "convert", { { "input_path", input } }, {} ) );
@@ -1348,6 +1384,7 @@ TEST_CASE( "Plugins receive host features and the instance environment", "[plugi
     manager.setInstanceId( "cilogg-test-instance" );
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     const auto id = jobId( manager.invoke( "org.test.fixture", "env", {}, {} ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, id ); } ) );
     const auto result = manager.job( id ).payload.value( "result" ).toMap();
     // E17 adds features to the list; the E13 ones stay first.
@@ -1366,18 +1403,10 @@ namespace {
 // Waits until the fixture's action for job `id` runs. "running" means the host sent the job: a
 // cancel right after it can reach the plugin before the action starts, and the SDK then answers
 // "Job cancelled" without running the action (#171). The fixture's cancellable actions report
-// progress when they start. The job starts the plugin, which can take more than 5 s on a busy
-// machine: the host's ready or failed ends the first wait (it fails a plugin not ready 10 s after
-// its start).
+// progress when they start. The job starts the plugin (waitUntilPluginStarted).
 void waitUntilActionRuns( PluginManager& manager, const QString& id )
 {
-    REQUIRE( waitFor(
-        [ & ] {
-            const auto state = pluginState( manager );
-            return state == "ready" || state == "failed";
-        },
-        PluginStartWaitMs ) );
-    REQUIRE( pluginState( manager ) == "ready" );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return manager.job( id ).payload.value( "progress" ).toDouble() > 0; } ) );
     REQUIRE( manager.job( id ).payload.value( "state" ) == "running" );
 }
@@ -1453,6 +1482,7 @@ TEST_CASE( "Plugin views reopen after restart and close with their window",
     REQUIRE( manager.viewDefinitions( "org.test.fixture" ).size() == 3 );
     REQUIRE_FALSE( manager.openView( "org.test.fixture", "missing", context ).ok() );
     REQUIRE( manager.openView( "org.test.fixture", "main", context ).ok() );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return !hostMessages( folder, "view/opened" ).isEmpty(); } ) );
     auto opened = hostMessages( folder, "view/opened" ).front()[ "params" ].toObject();
     REQUIRE( opened[ "view_id" ] == "main" );
@@ -1480,7 +1510,7 @@ TEST_CASE( "Plugin views reopen after restart and close with their window",
 
     // Restart re-sends view/opened for the open view.
     const auto restart = jobId( manager.manage( "restart", "org.test.fixture", {} ) );
-    REQUIRE( waitFor( [ & ] { return finished( manager, restart ); } ) );
+    REQUIRE( waitFor( [ & ] { return finished( manager, restart ); }, PluginStartWaitMs ) );
     REQUIRE( waitFor( [ & ] { return hostMessages( folder, "view/opened" ).size() == 2; } ) );
     REQUIRE( ready.size() >= 2 );
 
@@ -1509,6 +1539,7 @@ TEST_CASE( "Plugin message boxes are validated, routed and limited", "[plugins][
     manager.noteActiveWindow( "w1" );
     QSignalSpy requests( &manager, &PluginManager::viewRequest );
     REQUIRE( manager.openView( "org.test.fixture", "main", { { "windowId", "w1" } } ).ok() );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return !hostMessages( folder, "view/opened" ).isEmpty(); } ) );
     const auto messages = [ & ] {
         QList<QJsonObject> result;
@@ -1635,6 +1666,7 @@ TEST_CASE( "Jobs cancelled by a closed window finish at once and render no panel
     QSignalSpy panels( &manager, &PluginManager::panelUpdated );
     const auto id = jobId( manager.invoke( "org.test.fixture", "panel-after-cancel", {},
                                            { { "windowId", "closing" } } ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return manager.job( id ).payload.value( "state" ) == "running"; } ) );
     manager.closeWindow( "closing" );
     REQUIRE( manager.job( id ).payload.value( "state" ) == "cancelled" ); // no grace period
@@ -1664,6 +1696,7 @@ TEST_CASE( "Message boxes are available without views and are rate limited",
     manager.setMessageRateLimit( 1, 60000 );
     QSignalSpy requests( &manager, &PluginManager::viewRequest );
     const auto first = jobId( manager.invoke( "org.test.fixture", "ask", {}, {} ) );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return finished( manager, first ); } ) );
     REQUIRE( waitFor( [ & ] { return !requests.isEmpty(); } ) );
     REQUIRE( requests.front()[ 1 ] == "ui/message" );
@@ -1690,6 +1723,7 @@ TEST_CASE( "Oversized user input never fails the plugin transport", "[plugins][E
     PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
     REQUIRE( manager.manage( "enable", "org.test.fixture", {} ).ok() );
     REQUIRE( manager.openView( "org.test.fixture", "main", { { "windowId", "w1" } } ).ok() );
+    waitUntilPluginStarted( manager );
     REQUIRE( waitFor( [ & ] { return !hostMessages( folder, "view/opened" ).isEmpty(); } ) );
     const QString huge( 2 * 1024 * 1024, QLatin1Char( 'x' ) );
     REQUIRE( manager.sendViewEvent( "org.test.fixture", "main", "w1",
