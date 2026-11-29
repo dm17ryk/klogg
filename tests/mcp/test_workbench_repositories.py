@@ -131,6 +131,10 @@ class E15HelperTests(unittest.TestCase):
                    / "test_data/workbench/python/e15a_repositories.py").read_text(encoding="utf-8")
         self.assertIn('manage("pack_export"', fixture)
         self.assertIn('"lua/demo.lua"', fixture)
+        # Export Changes of the edited preview is a diff of the pack's previews document.
+        manifest_previews = manifest["content"]["previews"]
+        self.assertEqual(workbench_repositories.PATCH_HEADER,
+                         f"diff --git a/{manifest_previews} b/{manifest_previews}")
 
 
 if __name__ == "__main__":

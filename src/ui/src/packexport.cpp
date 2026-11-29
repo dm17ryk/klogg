@@ -2,7 +2,6 @@
 #include "packexport.h"
 
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -11,7 +10,6 @@
 #include <QRegularExpression>
 #include <QSettings>
 #include <QTemporaryDir>
-#include <kzip.h>
 
 #include "actionsmanager.h"
 #include "actionsrepository.h"
@@ -786,28 +784,6 @@ QVariantMap Builder::contents() const
              { "lua", lua },             { "python", python } };
 }
 
-// Copies the staged pack into the zip `output` (replaced as a whole when written).
-QString writeZip( const QString& staged, const QString& output )
-{
-    KZip zip( output );
-    if ( !zip.open( QIODevice::WriteOnly ) ) {
-        return QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) );
-    }
-    const QDir root( staged );
-    QDirIterator it( staged, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories );
-    QStringList paths;
-    while ( it.hasNext() ) {
-        paths.append( root.relativeFilePath( it.next() ) );
-    }
-    paths.sort();
-    bool ok = true;
-    for ( const auto& relative : paths ) {
-        ok = zip.addLocalFile( root.filePath( relative ), relative ) && ok;
-    }
-    ok = zip.close() && ok;
-    return ok ? QString{}
-              : QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) );
-}
 } // namespace
 
 QStringList itemKinds()
@@ -928,20 +904,13 @@ Result exportPack( const QVariantMap& options, const Sources& sources )
         return failure( parsed.error );
     }
 
-    const QFileInfo target( output );
-    const bool zip = target.suffix().compare( QStringLiteral( "zip" ), Qt::CaseInsensitive ) == 0;
-    if ( zip && target.isDir() ) {
-        return failure( QStringLiteral( "The output is a folder: %1" )
-                            .arg( QDir::toNativeSeparators( output ) ) );
+    bool zip = false;
+    if ( const auto refused = cilogg::plugins::PackStore::checkOutput(
+             output, QStringLiteral( ".zip" ), true, &zip );
+         !refused.isEmpty() ) {
+        return failure( refused );
     }
-    if ( !zip && target.exists()
-         && ( !target.isDir() || target.isSymLink()
-              || !QDir( output ).isEmpty( QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
-                                          | QDir::System ) ) ) {
-        return failure( QStringLiteral( "The output folder must be new or empty: %1" )
-                            .arg( QDir::toNativeSeparators( output ) ) );
-    }
-    const auto parent = target.absolutePath();
+    const auto parent = QFileInfo( output ).absolutePath();
     if ( !QDir().mkpath( parent ) ) {
         return failure( QStringLiteral( "Cannot create %1." ).arg( QDir::toNativeSeparators( parent ) ) );
     }
@@ -960,19 +929,9 @@ Result exportPack( const QVariantMap& options, const Sources& sources )
     if ( !checked.error.isEmpty() ) {
         return failure( QStringLiteral( "The written pack does not install: %1" ).arg( checked.error ) );
     }
-    if ( zip ) {
-        if ( const auto error = writeZip( staged, output ); !error.isEmpty() ) {
-            return failure( error );
-        }
-    }
-    else {
-        if ( target.exists() && !QDir( output ).removeRecursively() ) {
-            return failure( QStringLiteral( "Cannot replace the empty folder %1." )
-                                .arg( QDir::toNativeSeparators( output ) ) );
-        }
-        if ( !QDir().rename( staged, output ) ) {
-            return failure( QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) ) );
-        }
+    if ( const auto error = cilogg::plugins::PackStore::writeOutput( staged, output, zip );
+         !error.isEmpty() ) {
+        return failure( error );
     }
     LOG_INFO << "Exported pack " << id << " " << version << " to " << output;
     return { {},

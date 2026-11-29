@@ -9,7 +9,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <kzip.h>
 
@@ -19,6 +22,7 @@
 #include "highlighterset.h"
 #include "packcanonical.h"
 #include "packexport.h"
+#include "packstore.h"
 #include "persistentinfo.h"
 #include "pluginmanager.h"
 #include "pluginmanifest.h"
@@ -407,4 +411,153 @@ TEST_CASE( "Edited pack items are exported with their current content and the zi
     registry.attach( nullptr );
     ActionsManager::instance().setPackItems( {} );
     PersistentInfo::getSettings( app_settings{} ).remove( "PackActions" );
+}
+
+TEST_CASE( "Export Changes writes a patch that git apply takes, or the pack with a raised version",
+           "[plugins][E16][E16d]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    writeSourcePack( root.path() );
+    PluginManager manager( root.path(), QDir( root.path() ).filePath( "none" ) );
+    manager.discover();
+    // Nothing changed yet: nothing to export.
+    CHECK( manager
+               .manage( "pack_export_changes", SourcePackId,
+                        { { "output", root.filePath( "none.patch" ) } } )
+               .error.contains( "no local changes" ) );
+    // The user edits the pack's filter and its Lua file.
+    const auto filterPath
+        = QStringLiteral( "filters/%1.json" ).arg( packcanonical::encodeName( "pf" ) );
+    const auto luaPath = packcanonical::filePath( "lua/demo.lua" );
+    REQUIRE( manager
+                 .manage( "pack_edit", SourcePackId,
+                          { { "path", filterPath },
+                            { "content", QString::fromUtf8( packcanonical::itemBytes(
+                                             QJsonObject{ { "filter", "edited" },
+                                                          { "id", "pf" },
+                                                          { "name", "Pack filter" },
+                                                          { "regex", true } } ) ) } } )
+                 .ok() );
+    REQUIRE( manager
+                 .manage( "pack_edit", SourcePackId,
+                          { { "path", luaPath }, { "content", "-- synthetic pack Lua, edited\n" } } )
+                 .ok() );
+
+    // View Changes: each changed item as a diff of its fields or lines, and the whole patch.
+    const auto changes = manager.manage( "pack_changes", SourcePackId, {} );
+    REQUIRE( changes.ok() );
+    const auto files = changes.payload.value( "files" ).toList();
+    REQUIRE( files.size() == 2 );
+    QStringList paths;
+    for ( const auto& file : files ) {
+        const auto map = file.toMap();
+        paths.append( map.value( "path" ).toString() );
+        CHECK( map.value( "state" ) == "edited" );
+        const auto diff = map.value( "diff" ).toString();
+        if ( map.value( "path" ) == filterPath ) {
+            INFO( diff.toStdString() );
+            CHECK( QRegularExpression( "\\n-\\s*\"filter\": \"shipped\"" ).match( diff ).hasMatch() );
+            CHECK( QRegularExpression( "\\n\\+\\s*\"filter\": \"edited\"" ).match( diff ).hasMatch() );
+        }
+        else {
+            CHECK( diff.contains( "+-- synthetic pack Lua, edited" ) );
+        }
+    }
+    paths.sort();
+    CHECK( paths == QStringList{ luaPath, filterPath } );
+    CHECK( changes.payload.value( "patchFiles" ) == 2 );
+    CHECK( changes.payload.value( "version" ) == "1.0.0" );
+
+    // Export Changes as a patch of the pack folder, paths relative to it.
+    const auto patchPath = root.filePath( "out/changes.patch" );
+    const auto exported
+        = manager.manage( "pack_export_changes", SourcePackId, { { "output", patchPath } } );
+    REQUIRE( exported.error == QString{} );
+    CHECK( exported.payload.value( "format" ) == "patch" );
+    CHECK( exported.payload.value( "patchFiles" ) == 2 );
+    const auto patch = readFile( patchPath );
+    CHECK( patch.contains( "diff --git a/filters.conf b/filters.conf" ) );
+    CHECK( patch.contains( "diff --git a/lua/demo.lua b/lua/demo.lua" ) );
+    CHECK( !patch.contains( "plugin.json" ) );
+    CHECK( !patch.contains( "actions.json" ) ); // not edited: not in the patch
+
+    // The maintainer applies it with git apply in a copy of the published folder: the files
+    // become the user's.
+    const auto git = QStandardPaths::findExecutable( "git" );
+    if ( git.isEmpty() ) {
+        WARN( "git not found: the patch is not applied" );
+    }
+    else {
+        const auto installed
+            = QDir( root.path() ).filePath( QStringLiteral( "plugins/%1" ).arg( SourcePackId ) );
+        const auto published = root.filePath( "published" );
+        for ( const auto& name : filesUnder( installed ) ) {
+            writeFile( published + '/' + name, readFile( installed + '/' + name ) );
+        }
+        QProcess apply;
+        apply.setWorkingDirectory( published );
+        // The bytes as patched, whatever this PC's line-end conversion.
+        apply.start( git, { "-c", "core.autocrlf=false", "apply", "--whitespace=nowarn", patchPath } );
+        REQUIRE( apply.waitForFinished( 30000 ) );
+        INFO( apply.readAllStandardError().toStdString() );
+        REQUIRE( apply.exitCode() == 0 );
+        CHECK( readFile( published + "/lua/demo.lua" ) == "-- synthetic pack Lua, edited\n" );
+        QString error;
+        const auto applied
+            = packcanonical::fromFilters( readFile( published + "/filters.conf" ), &error );
+        REQUIRE( error.isEmpty() );
+        CHECK( QJsonDocument::fromJson( applied.value( filterPath ) ).object().value( "filter" )
+               == "edited" );
+        CHECK( readFile( published + "/actions.json" ) == readFile( installed + "/actions.json" ) );
+    }
+
+    // Or the pack itself, with the edits and a raised version (1.0.1 unless another is given).
+    const auto zip = root.filePath( "out/raised.zip" );
+    const auto raised = manager.manage( "pack_export_changes", SourcePackId,
+                                        { { "output", zip }, { "as", "pack" } } );
+    REQUIRE( raised.error == QString{} );
+    CHECK( raised.payload.value( "version" ) == "1.0.1" );
+    CHECK( raised.payload.value( "format" ) == "zip" );
+    CHECK( QJsonDocument::fromJson( zipEntry( zip, "plugin.json" ) ).object().value( "version" )
+           == "1.0.1" );
+    CHECK( zipEntry( zip, "lua/demo.lua" ) == "-- synthetic pack Lua, edited\n" );
+    const auto folder = root.filePath( "out/raised-folder" );
+    REQUIRE( manager
+                 .manage( "pack_export_changes", SourcePackId,
+                          { { "output", folder }, { "as", "pack" }, { "version", "2.0.0" } } )
+                 .ok() );
+    CHECK( Manifest::read( folder ).json.value( "version" ) == "2.0.0" );
+
+    // Refused: an unknown form, a version for a patch or not higher, the wrong output, options it
+    // does not take.
+    const auto refused = [ &manager ]( const QVariantMap& options ) {
+        return manager.manage( "pack_export_changes", SourcePackId, options ).error;
+    };
+    CHECK( refused( { { "output", patchPath }, { "as", "mail" } } ).contains( "patch or pack" ) );
+    CHECK( refused( { { "output", patchPath }, { "version", "1.0.1" } } ).contains( "as: pack" ) );
+    CHECK( refused( { { "output", zip }, { "as", "pack" }, { "version", "1.0.0" } } )
+               .contains( "higher than the installed 1.0.0" ) );
+    CHECK( refused( { { "output", root.filePath( "out/changes.txt" ) } } ).contains( ".patch" ) );
+    CHECK( refused( { { "output", "relative.patch" } } ).contains( "absolute" ) );
+    CHECK( refused( { { "output", folder }, { "as", "pack" } } ).contains( "new or empty" ) );
+    CHECK( refused( { { "output", patchPath }, { "colour", "red" } } ).contains( "Unknown" ) );
+    CHECK( manager.manage( "pack_changes", SourcePackId, { { "path", luaPath } } )
+               .error.contains( "Unknown" ) );
+}
+
+TEST_CASE( "A unified diff of one file marks added and deleted files for git apply",
+           "[plugins][E16][E16d]" )
+{
+    CHECK( PackStore::unifiedDiff( "same.txt", QByteArray( "a\n" ), QByteArray( "a\n" ) ).isEmpty() );
+    const auto changed
+        = PackStore::unifiedDiff( "lua/x.lua", QByteArray( "a\nb\n" ), QByteArray( "a\nc\n" ) );
+    CHECK( changed.startsWith( "diff --git a/lua/x.lua b/lua/x.lua\n" ) );
+    CHECK( changed.contains( "\n-b\n+c\n" ) );
+    const auto added = PackStore::unifiedDiff( "new.lua", std::nullopt, QByteArray( "x\n" ) );
+    CHECK( added.contains( "new file mode 100644" ) );
+    CHECK( added.contains( "--- /dev/null" ) );
+    const auto deleted = PackStore::unifiedDiff( "old.lua", QByteArray( "x\n" ), std::nullopt );
+    CHECK( deleted.contains( "deleted file mode 100644" ) );
+    CHECK( deleted.contains( "+++ /dev/null" ) );
 }

@@ -1483,6 +1483,45 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
                 self->manager_->manifest( selectedId() ) ) );
         }
     } );
+    // E16d: a pack's local changes (design 4.8), shown and exported as a patch or as the pack.
+    auto* viewChanges = addButton( secondRow, tr( "View Changes…" ), "pluginManage_viewChanges" );
+    viewChanges->setToolTip( tr( "What you changed in the selected pack, against its installed "
+                                 "version" ) );
+    auto* exportChanges
+        = addButton( secondRow, tr( "Export Changes…" ), "pluginManage_exportChanges" );
+    exportChanges->setToolTip( tr( "Write your changes of the selected pack as a patch for its "
+                                   "maintainer, or as the pack with a raised version" ) );
+    viewChanges->setEnabled( false );
+    exportChanges->setEnabled( false );
+    connect( viewChanges, &QPushButton::clicked, tab, [ this, tab, selectedPlugin ] {
+        const auto plugin = selectedPlugin();
+        const auto id = plugin.value( "id" ).toString();
+        if ( !id.isEmpty() ) {
+            pluginsui::openPackChanges( tab, executor_, id, plugin.value( "name", id ).toString() );
+        }
+    } );
+    connect( exportChanges, &QPushButton::clicked, tab, [ this, tab, status, selectedPlugin ] {
+        const auto plugin = selectedPlugin();
+        const auto id = plugin.value( "id" ).toString();
+        if ( id.isEmpty() ) {
+            return;
+        }
+        const auto done = pluginsui::exportPackChanges(
+            tab, executor_, id, plugin.value( "name", id ).toString(),
+            plugin.value( "version" ).toString() );
+        if ( !done.isEmpty() ) {
+            status->setText( done );
+        }
+    } );
+    const auto refreshChangeButtons = [ viewChanges, exportChanges, selectedPlugin ] {
+        const auto plugin = selectedPlugin();
+        const bool changed = plugin.value( "kind" ) == QLatin1String( "config-pack" )
+                             && plugin.value( "localEdits" ).toInt() > 0;
+        viewChanges->setEnabled( changed );
+        exportChanges->setEnabled( changed );
+    };
+    connect( table, &QTableWidget::itemSelectionChanged, tab, refreshChangeButtons );
+    connect( manager_.data(), &cilogg::plugins::PluginManager::changed, tab, refreshChangeButtons );
     // E16d: your items and the packs' items as a new pack (design 4.7).
     auto* exportPack = addButton( secondRow, tr( "Export as Pack…" ), "pluginManage_exportPack" );
     exportPack->setToolTip( tr( "Share your filters, highlighters, actions, previews and pack "

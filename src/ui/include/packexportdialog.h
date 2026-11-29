@@ -47,4 +47,14 @@ private:
 namespace pluginsui {
 // Opens Export as Pack (modal).
 void openPackExport( QWidget* parent, Executor executor, const QString& kind = {} );
+// View Changes (design 4.8): a pack's changed items against the installed version, each as a diff
+// of its fields or lines, and the whole patch; Export Changes... from there (pack_changes).
+void openPackChanges( QWidget* parent, Executor executor, const QString& packId,
+                      const QString& packName );
+// Export Changes: a patch for `git apply` in the pack's source folder, or the pack with the edits
+// and a raised version (pack_export_changes). Returns the status text, or "" when cancelled.
+QString exportPackChanges( QWidget* parent, Executor executor, const QString& packId,
+                           const QString& packName, const QString& version );
+// The installed version with its patch number raised ("1.4.2" -> "1.4.3").
+QString raisedPackVersion( const QString& version );
 } // namespace pluginsui

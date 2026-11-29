@@ -5,13 +5,19 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QSplitter>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -338,6 +344,161 @@ namespace pluginsui {
 void openPackExport( QWidget* parent, Executor executor, const QString& kind )
 {
     PackExportDialog dialog( std::move( executor ), parent, kind );
+    dialog.exec();
+}
+
+namespace {
+CommanderRequest changesRequest( const QString& operation, const QString& packId,
+                                 const QVariantMap& options = {} )
+{
+    CommanderRequest request;
+    request.action = CommanderAction::PluginManage;
+    request.pluginOperation = operation;
+    request.pluginId = packId;
+    request.pluginArguments = options;
+    request.origin = CommanderOriginGui;
+    return request;
+}
+} // namespace
+
+QString raisedPackVersion( const QString& version )
+{
+    static const QRegularExpression core( QStringLiteral( "^(\\d+)\\.(\\d+)\\.(\\d+)" ) );
+    const auto match = core.match( version );
+    return match.hasMatch() ? QStringLiteral( "%1.%2.%3" )
+                                  .arg( match.captured( 1 ), match.captured( 2 ) )
+                                  .arg( match.captured( 3 ).toLongLong() + 1 )
+                            : QString{};
+}
+
+QString exportPackChanges( QWidget* parent, Executor executor, const QString& packId,
+                           const QString& packName, const QString& version )
+{
+    QMessageBox choice( QMessageBox::Question, PackExportDialog::tr( "Export Changes" ),
+                        PackExportDialog::tr( "Export your changes of %1 as a patch the pack's "
+                                              "maintainer applies with git apply in the pack's "
+                                              "folder, or as the pack itself with your changes "
+                                              "and a raised version?" )
+                            .arg( packName ),
+                        QMessageBox::Cancel, parent );
+    choice.setObjectName( QStringLiteral( "packExportChangesChoice" ) );
+    auto* patchButton
+        = choice.addButton( PackExportDialog::tr( "Patch..." ), QMessageBox::AcceptRole );
+    patchButton->setObjectName( QStringLiteral( "packExportChangesPatch" ) );
+    auto* packButton = choice.addButton( PackExportDialog::tr( "Pack with a Raised Version..." ),
+                                         QMessageBox::AcceptRole );
+    packButton->setObjectName( QStringLiteral( "packExportChangesPack" ) );
+    choice.exec();
+    QVariantMap options;
+    if ( choice.clickedButton() == patchButton ) {
+        const auto path = QFileDialog::getSaveFileName(
+            parent, PackExportDialog::tr( "Export Changes as a Patch" ),
+            QStringLiteral( "%1-changes.patch" ).arg( packId ),
+            PackExportDialog::tr( "Patches (*.patch *.diff)" ) );
+        if ( path.isEmpty() ) {
+            return {};
+        }
+        options = { { "output", path }, { "as", "patch" } };
+    }
+    else if ( choice.clickedButton() == packButton ) {
+        bool ok = false;
+        const auto raised = QInputDialog::getText(
+            parent, PackExportDialog::tr( "Pack with a Raised Version" ),
+            PackExportDialog::tr( "Version of the exported pack (installed: %1):" ).arg( version ),
+            QLineEdit::Normal, raisedPackVersion( version ), &ok );
+        if ( !ok || raised.trimmed().isEmpty() ) {
+            return {};
+        }
+        const auto path = QFileDialog::getSaveFileName(
+            parent, PackExportDialog::tr( "Export the Pack with Your Changes" ),
+            QStringLiteral( "%1-%2.zip" ).arg( packId, raised.trimmed() ),
+            PackExportDialog::tr( "Pack zip (*.zip)" ) );
+        if ( path.isEmpty() ) {
+            return {};
+        }
+        options = { { "output", path }, { "as", "pack" }, { "version", raised.trimmed() } };
+    }
+    else {
+        return {};
+    }
+    const auto result = executor( changesRequest( "pack_export_changes", packId, options ) );
+    if ( !result.ok() ) {
+        QMessageBox::warning( parent, PackExportDialog::tr( "Export Changes" ), result.message );
+        return result.message;
+    }
+    return PackExportDialog::tr( "Your changes of %1 were written to %2." )
+        .arg( packName, result.payload.value( "path" ).toString() );
+}
+
+void openPackChanges( QWidget* parent, Executor executor, const QString& packId,
+                      const QString& packName )
+{
+    const auto changes = executor( changesRequest( "pack_changes", packId ) );
+    if ( !changes.ok() ) {
+        QMessageBox::warning( parent, PackExportDialog::tr( "View Changes" ), changes.message );
+        return;
+    }
+    QDialog dialog( parent );
+    dialog.setObjectName( QStringLiteral( "packChangesDialog" ) );
+    dialog.setWindowTitle( PackExportDialog::tr( "Local Changes of %1" ).arg( packName ) );
+    auto* layout = new QVBoxLayout( &dialog );
+    auto* intro = new QLabel( PackExportDialog::tr( "What differs from the installed version %1: "
+                                                    "each item by field (one per line) or by "
+                                                    "line, and the whole patch Export Changes "
+                                                    "writes." )
+                                  .arg( changes.payload.value( "version" ).toString() ),
+                              &dialog );
+    intro->setWordWrap( true );
+    layout->addWidget( intro );
+    auto* splitter = new QSplitter( &dialog );
+    auto* items = new QListWidget( splitter );
+    items->setObjectName( QStringLiteral( "packChangesItems" ) );
+    items->setAccessibleName( PackExportDialog::tr( "Changed items" ) );
+    auto* text = new QPlainTextEdit( splitter );
+    text->setObjectName( QStringLiteral( "packChangesDiff" ) );
+    text->setAccessibleName( PackExportDialog::tr( "Changes" ) );
+    text->setReadOnly( true );
+    text->setLineWrapMode( QPlainTextEdit::NoWrap );
+    text->setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
+    auto* whole = new QListWidgetItem( PackExportDialog::tr( "Whole patch" ), items );
+    whole->setData( Qt::UserRole, changes.payload.value( "patch" ) );
+    for ( const auto& entry : changes.payload.value( "files" ).toList() ) {
+        const auto file = entry.toMap();
+        auto* item = new QListWidgetItem( QStringLiteral( "%1 %2 (%3)" ).arg(
+                                              file.value( "kind" ).toString(),
+                                              file.value( "item" ).toString(),
+                                              file.value( "state" ).toString() ),
+                                          items );
+        item->setData( Qt::UserRole, file.value( "diff" ) );
+    }
+    QObject::connect( items, &QListWidget::currentItemChanged, text,
+                      [ text ]( QListWidgetItem* current ) {
+                          text->setPlainText( current ? current->data( Qt::UserRole ).toString()
+                                                      : QString{} );
+                      } );
+    items->setCurrentRow( items->count() > 1 ? 1 : 0 );
+    splitter->setStretchFactor( 1, 3 );
+    layout->addWidget( splitter, 1 );
+    auto* buttons = new QDialogButtonBox( QDialogButtonBox::Close, &dialog );
+    auto* exportButton = buttons->addButton( PackExportDialog::tr( "Export Changes..." ),
+                                             QDialogButtonBox::ActionRole );
+    exportButton->setObjectName( QStringLiteral( "packChangesExport" ) );
+    exportButton->setEnabled( items->count() > 1 );
+    auto* status = new QLabel( &dialog );
+    status->setWordWrap( true );
+    layout->addWidget( status );
+    layout->addWidget( buttons );
+    QObject::connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+    const auto version = changes.payload.value( "version" ).toString();
+    QObject::connect( exportButton, &QPushButton::clicked, &dialog,
+                      [ &dialog, executor, packId, packName, version, status ] {
+                          const auto done
+                              = exportPackChanges( &dialog, executor, packId, packName, version );
+                          if ( !done.isEmpty() ) {
+                              status->setText( done );
+                          }
+                      } );
+    dialog.resize( 900, 600 );
     dialog.exec();
 }
 } // namespace pluginsui

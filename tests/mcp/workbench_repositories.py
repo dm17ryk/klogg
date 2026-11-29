@@ -103,6 +103,8 @@ EXPORT_SELECTION = {"previews": [{"pack": PACK_ID, "name": "Demo frame"}],
 EXPORT_CONTENTS = {"previews": ["Demo frame"], "lua": ["demo.lua"], "filters": [],
                    "highlights": [], "actions": [], "responses": [], "python": []}
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+# E16d: Export Changes of the edited preview is a diff of the pack's previews document.
+PATCH_HEADER = "diff --git a/previews.json b/previews.json"
 
 
 def export_options(output):
@@ -401,6 +403,19 @@ def exercise_repositories(cli, command, catalog, artifacts, run_python):
     # E16d: Export as Pack takes the edited pack preview with its current content, on every
     # surface the same, and build_catalog.py publishes the result.
     exported_contents = export_pack(cli, command, artifacts)
+    # E16d: View Changes and Export Changes of the edited preview, the same on every surface.
+    changes = surfaces.pack_cli("pack_changes")
+    compare_json(changes, surfaces.pack_mcp("pack_changes"), "$.changes.mcp")
+    compare_json([PACK_PREVIEW], [item["path"] for item in changes["files"]], "$.changes.files")
+    patch_file = artifacts / "e16d-changes.patch"
+    written = surfaces.pack_cli("pack_export_changes", {"output": str(patch_file)})
+    compare_json({"format": "patch", "patchFiles": 1},
+                 {"format": written["format"], "patchFiles": written["patchFiles"]},
+                 "$.changes.export")
+    patch_text = patch_file.read_bytes().decode("utf-8")  # as written, line ends kept
+    if PATCH_HEADER not in patch_text or "^DEMO2 " not in patch_text:
+        raise ParityError("changes_patch_missing_the_edit")
+    compare_json(changes["patch"], patch_text, "$.changes.patchText")
     export_button = wait_until(lambda: ui_object(command, "pluginManage_exportPack"), 20,
                                "gui_export_pack_button_missing")
     if not export_button.get("accessibleName"):

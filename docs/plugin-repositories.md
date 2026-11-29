@@ -436,7 +436,8 @@ use the same Commander implementation:
 | `pack_edits` | `plugin` | The pack's local changes (kind, item, edited, added or deleted). |
 | `pack_history` | `plugin`, optional `item` | The pack's versions and local commits. |
 | `pack_reset` | `plugin`, optional `item` (kind and identity) | Restores the pack version of the item or of the whole pack, as a change that can itself be undone. |
-| `pack_export_changes` | `plugin`, `output` | Writes a patch of the local changes in the pack's file formats. |
+| `pack_changes` | `plugin` | View Changes (added in E16d): the changed items, each with the diff of its store form, and the patch. |
+| `pack_export_changes` | `plugin`, `output`, optional `as` (`patch`, the default, or `pack`) and `version` (for `pack`) | Writes a patch of the local changes in the pack's file formats (a `.patch` or `.diff` for `git apply` in the pack's folder), or the pack with the changes and a raised version. |
 | `pack_propose` | `plugin`, `confirm: true`, optional `title` and `description` | Proposes the local changes as a pull request (section 4.8). Refused without `confirm: true`. Returns the pull request address, or why it could not be created. |
 | `pack_export` | item selectors by kind and name or ID, `id`, `name`, `version`, `description`, `output` (folder or `.zip`) | Writes the pack; returns its path and contents. |
 | `check_updates` | optional `repository` | A job listing `id`, `installed`, `available`, `repository`, `entry_id` (as built also `name`, `repositoryName`, `skipped`, `majorChange`, `automatic`), with the per-repository results. It fetches the repositories whatever their last check, announces new versions and starts automatic updates like the silent check. |
@@ -1248,6 +1249,19 @@ Users can send their edits and additions of an installed pack back to the people
 - **Export Changes** writes a patch of the `local` commits in the pack's file formats, or Export as
   Pack writes the pack with a raised version. It works for every repository, also plain HTTPS ones,
   and the user sends the result to the maintainer.
+- As built (E16d, issue #148; the format decided by Dmitry on 2026-11-29): the patch is a unified
+  diff in Git's format (`diff --git a/<path> b/<path>`, Git's binary patch for bytes that are not
+  text) of the pack folder, with paths relative to it: the installed package's files byte for byte
+  against the same files with the user's changes. A document (previews, filters, highlighters,
+  actions) or Lua or Python file with local edits is written as CILogg writes the pack's content
+  folder; every other file is unchanged and not in the patch. The maintainer runs `git apply
+  changes.patch` in `packs/<pack>/` of the source repository (section 7), raises the version and
+  publishes. The second choice writes the pack itself with the edits and a raised version (the
+  installed version's patch number plus one unless another higher version is given), as a folder
+  or zip. View Changes lists each changed item with the diff of its store form (one member per
+  line for JSON items, one rule per line for a highlighter set, lines for text) and the whole
+  patch. Commander, the CLI, native MCP and Python get `pack_changes` and `pack_export_changes`
+  (`output`, `as`: `patch` or `pack`, `version` for a pack).
 - **Propose Changes…** works when the pack's `source_repository` is on GitHub or Azure DevOps and the
   user is signed in there:
   - CILogg reads the pack folder at the tip of the source branch through the host's REST API. If the
