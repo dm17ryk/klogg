@@ -84,6 +84,17 @@ class PrimaryInstanceThread : public QThread {
     {
     }
 
+    // A failed assertion unwinds through here: stop the event loop first, as destroying a
+    // running QThread aborts the whole test process.
+    ~PrimaryInstanceThread() override
+    {
+        quit();
+        wait();
+    }
+
+    PrimaryInstanceThread( const PrimaryInstanceThread& ) = delete;
+    PrimaryInstanceThread& operator=( const PrimaryInstanceThread& ) = delete;
+
     void waitUntilElected()
     {
         elected_.acquire();

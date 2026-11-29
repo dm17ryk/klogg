@@ -47,18 +47,27 @@ set(_kdsa_function [=[
 static QString cilogg_kdsaLockDirectory()
 {
 #if defined(Q_OS_WIN)
-    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
-    if (!base.isEmpty()) {
+    // Each candidate is the same for every process of the user, whatever its environment.
+    const QStandardPaths::StandardLocation locations[] = {QStandardPaths::GenericCacheLocation,
+                                                          QStandardPaths::GenericDataLocation};
+    for (const auto location : locations) {
+        const QString base = QStandardPaths::writableLocation(location);
+        if (base.isEmpty())
+            continue;
         const QString directory = base + QLatin1String("/kdsingleapplication");
         if (QDir().mkpath(directory))
             return directory;
+        if (QFileInfo(base).isDir())
+            return base;
     }
+    // Only without a usable Local AppData folder, where nothing environment-independent is left.
+    qWarning("KDSingleApplication: no per-user lock folder; using the TEMP folder");
 #endif
     return QDir::tempPath();
 }]=])
 
 string(REPLACE "${_kdsa_include_anchor}"
-               "${_kdsa_include_anchor}\n#include <QtCore/QStandardPaths>"
+               "${_kdsa_include_anchor}\n#include <QtCore/QFileInfo>\n#include <QtCore/QStandardPaths>"
                _kdsa_content "${_kdsa_content}")
 string(REPLACE "${_kdsa_function_anchor}" "${_kdsa_function_anchor}${_kdsa_function}"
                _kdsa_content "${_kdsa_content}")
@@ -66,5 +75,11 @@ string(REPLACE "${_kdsa_lock_anchor}"
                [=[cilogg_kdsaLockDirectory() + QLatin1Char('/') + m_socketName]=]
                _kdsa_content "${_kdsa_content}")
 
-file(WRITE "${_kdsa_file}" "${_kdsa_content}")
+# Configures sharing a CPM source cache may patch the same file at once: write a private copy
+# and rename it over the source, so a concurrent reader sees the old or the new file, never a
+# partial one (both writers produce the same content).
+string(RANDOM LENGTH 12 _kdsa_suffix)
+set(_kdsa_temporary "${_kdsa_file}.${_kdsa_suffix}.tmp")
+file(WRITE "${_kdsa_temporary}" "${_kdsa_content}")
+file(RENAME "${_kdsa_temporary}" "${_kdsa_file}")
 message(STATUS "KDSingleApplication patched: environment-independent lock directory (#229)")
