@@ -18,6 +18,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QProcess>
+#include <QRegularExpression>
 
 #include <atomic>
 #include <cstdlib>
@@ -39,7 +40,8 @@ using namespace detail;
 constexpr int MaxRecordBytes = 256 * 1024;
 constexpr qint64 MinRecordAgeMs = 10 * 1000;              // younger: maybe still being written
 constexpr qint64 MaxDumpWriteMs = 60 * 60 * 1000;         // a dump still pending after that is not
-constexpr qint64 MaxDumpBytes = 2LL * 1024 * 1024 * 1024; // all dumps but the newest
+constexpr qint64 DefaultMaxDumpBytes = 2LL * 1024 * 1024 * 1024; // all dumps but the newest
+std::atomic<qint64> maxDumpBytes{ DefaultMaxDumpBytes };
 
 std::atomic_bool installedFlag{ false };
 char terminateReason[ 512 ] = {};
@@ -83,26 +85,77 @@ QString recordField( const QString& text, const QString& name )
     if ( entered.exchange( true ) ) {
         std::abort();
     }
-    // The uncaught exception's text, when there is one; this thread's latest throw is its site.
-    // Keep that site first: on Windows the rethrow below records a throw of its own.
-    freezeThrowSite();
     terminateReason[ 0 ] = 0;
     append( terminateReason, sizeof( terminateReason ), "std::terminate" );
-    if ( const auto current = std::current_exception() ) {
-        try {
-            std::rethrow_exception( current );
-        } catch ( const std::exception& error ) {
-            append( terminateReason, sizeof( terminateReason ), ": uncaught exception: " );
-            append( terminateReason, sizeof( terminateReason ), error.what() );
-        } catch ( ... ) {
-            append( terminateReason, sizeof( terminateReason ), ": uncaught exception" );
-        }
-    }
+    appendCurrentException( terminateReason, sizeof( terminateReason ) );
     writeCrashNow( terminateReason );
     std::abort(); // the abort handler sees the record is written and writes no second one
 }
 
 } // namespace
+
+namespace {
+// Where the module path of a backtrace_symbols() line ends: the "(" that opens its
+// "(symbol+offset)" part, found from the trailing " [0x...]" address by counting parentheses, so
+// folders and demangled names may both hold "(", ")" and "/". -1 when the line is not such a frame.
+qsizetype moduleEnd( const QString& line )
+{
+    // glibc writes "(+0x12) [0x55]" or, in newer versions, "(+0x12)[0x55]".
+    auto close = line.lastIndexOf( QLatin1String( "[0x" ) ) - 1;
+    if ( close >= 0 && line.at( close ) == QLatin1Char( ' ' ) ) {
+        --close;
+    }
+    if ( close <= 0 || line.at( close ) != QLatin1Char( ')' ) ) {
+        return -1;
+    }
+    int depth = 0;
+    for ( auto at = close; at >= 0; --at ) {
+        if ( line.at( at ) == QLatin1Char( ')' ) ) {
+            ++depth;
+        }
+        else if ( line.at( at ) == QLatin1Char( '(' ) && --depth == 0 ) {
+            return at;
+        }
+    }
+    return -1;
+}
+} // namespace
+
+QString detail::withoutModuleFolders( const QString& text )
+{
+    auto lines = text.split( QLatin1Char( '\n' ) );
+    for ( auto& line : lines ) {
+        const auto start = line.indexOf( QLatin1Char( '/' ) );
+        // A frame starts with its module path (after the indentation of a record).
+        if ( start < 0 || !line.left( start ).trimmed().isEmpty() ) {
+            continue;
+        }
+        const auto end = moduleEnd( line );
+        if ( end <= start ) {
+            continue;
+        }
+        const auto folderEnd = line.lastIndexOf( QLatin1Char( '/' ), end - 1 );
+        line.remove( start, folderEnd + 1 - start ); // keep the module's file name
+    }
+    return lines.join( QLatin1Char( '\n' ) );
+}
+
+void detail::appendCurrentException( char* out, size_t capacity )
+{
+    // This thread's latest throw is the exception's site. Keep it first: on Windows the rethrow
+    // below records a throw of its own.
+    freezeThrowSite();
+    if ( const auto current = std::current_exception() ) {
+        try {
+            std::rethrow_exception( current );
+        } catch ( const std::exception& error ) {
+            append( out, capacity, ": uncaught exception: " );
+            append( out, capacity, error.what() );
+        } catch ( ... ) {
+            append( out, capacity, ": uncaught exception" );
+        }
+    }
+}
 
 bool CrashDumps::install( const QString& folder )
 {
@@ -243,6 +296,11 @@ void CrashDumps::setProcessDumpTimeoutForTest( int milliseconds )
     processDumpWaitMs = milliseconds < 0 ? DefaultProcessDumpWaitMs : milliseconds;
 }
 
+void CrashDumps::setDumpSizeCapForTest( qint64 bytes )
+{
+    maxDumpBytes = bytes < 0 ? DefaultMaxDumpBytes : bytes;
+}
+
 QVariantList CrashDumps::pendingCrashes()
 {
     QVariantList crashes;
@@ -287,12 +345,15 @@ QVariantList CrashDumps::pendingCrashes()
         else if ( !QFileInfo::exists( dump ) ) {
             dump.clear(); // pruned to keep the dumps within their size cap
         }
+        // A report attaches this text (and zips it): module folders (Linux) go first. The record
+        // file itself stays as it is.
+        const auto clean = withoutModuleFolders( text );
         crashes.push_back( QVariantMap{
             { QStringLiteral( "record" ), record },
             { QStringLiteral( "dump" ), dump },
-            { QStringLiteral( "time" ), recordField( text, QStringLiteral( "time" ) ) },
-            { QStringLiteral( "summary" ), recordField( text, QStringLiteral( "reason" ) ) },
-            { QStringLiteral( "text" ), text } } );
+            { QStringLiteral( "time" ), recordField( clean, QStringLiteral( "time" ) ) },
+            { QStringLiteral( "summary" ), recordField( clean, QStringLiteral( "reason" ) ) },
+            { QStringLiteral( "text" ), clean } } );
     }
     return crashes;
 }
@@ -330,7 +391,7 @@ void CrashDumps::prune( int keep )
     qint64 total = 0;
     for ( auto index = dumps.size() - 1; index >= 0; --index ) {
         total += dumps.at( index ).size();
-        if ( index < dumps.size() - 1 && total > MaxDumpBytes ) {
+        if ( index < dumps.size() - 1 && total > maxDumpBytes.load() ) {
             QFile::remove( dumps.at( index ).absoluteFilePath() );
         }
     }

@@ -847,6 +847,16 @@ ReportResult DiagnosticReports::create( const ReportRequest& request )
             attachedAll = false;
         }
     }
+    for ( auto it = request.attachedTexts.cbegin(); it != request.attachedTexts.cend(); ++it ) {
+        const auto name = QFileInfo( it.key() ).fileName(); // a name, never a path
+        if ( !name.isEmpty()
+             && writeText( QDir( result.directory ).filePath( name ), it.value() ) ) {
+            attached.push_back( name );
+        }
+        else {
+            attachedAll = false;
+        }
+    }
     QString processDumpError;
     if ( request.processDump && CrashDumps::minidumpsSupported() ) {
         // In a subfolder, which the zip (top-level files only) never takes; a user who drags the
@@ -1043,7 +1053,11 @@ QVector<CrashReport> DiagnosticReports::reportPendingCrashes()
         report.request.details
             = { { QStringLiteral( "crashTime" ), crash.value( QStringLiteral( "time" ) ) },
                 { QStringLiteral( "crashRecord" ), QFileInfo( record ).fileName() } };
-        report.request.attachments = { record };
+        // The record as pendingCrashes() read it, cleaned of module folders: the zip may be
+        // shared. Written from this text, so the original file never has to be rewritten.
+        report.request.attachedTexts.insert(
+            QFileInfo( record ).fileName(),
+            crash.value( QStringLiteral( "text" ) ).toString().toUtf8() );
         if ( !report.dump.isEmpty() ) {
             report.request.privateFiles = { QDir::toNativeSeparators( report.dump ) };
         }

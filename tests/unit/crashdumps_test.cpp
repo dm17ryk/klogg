@@ -6,6 +6,7 @@
 
 #include <catch2/catch.hpp>
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -14,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageBox>
 #include <QProcess>
 #include <QTemporaryDir>
 
@@ -26,6 +28,7 @@
 
 #include "crashdumps.h"
 #include "diagnostics.h"
+#include "issuereporter.h"
 
 using namespace cilogg::diagnostics;
 
@@ -374,13 +377,19 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
     const Case cases[] = { { "segv", "access violation" },
                            { "thread", "access violation" },
                            { "throw", "uncaught exception: fixture boom" },
+                           { "thread-throw", "uncaught exception: fixture boom" },
                            { "noexcept", "std::terminate: uncaught exception: fixture boom" },
+                           { "thread-noexcept", "uncaught exception: fixture boom" },
+                           { "overflow", "stack overflow" },
                            { "abort", "reason: abort" } };
 #else
     const Case cases[] = { { "segv", "SIGSEGV" },
                            { "thread", "SIGSEGV" },
                            { "throw", "uncaught exception: fixture boom" },
+                           { "thread-throw", "uncaught exception: fixture boom" },
                            { "noexcept", "std::terminate: uncaught exception: fixture boom" },
+                           { "thread-noexcept", "uncaught exception: fixture boom" },
+                           { "overflow", "SIGSEGV" }, // the main thread has an alternate stack
                            { "abort", "SIGABRT" } };
 #endif
     for ( const auto& crashCase : cases ) {
@@ -404,7 +413,8 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
         CHECK( text.contains( QString::fromLatin1( crashCase.reason ) ) );
         CHECK( text.contains( "stack:" ) );
         const auto mode = QLatin1String( crashCase.mode );
-        if ( mode == QLatin1String( "throw" ) || mode == QLatin1String( "noexcept" ) ) {
+        if ( mode.contains( QLatin1String( "throw" ) )
+             || mode.contains( QLatin1String( "noexcept" ) ) ) {
             // The site of the fixture's throw (not of a rethrow made to name the exception).
             const auto site = text.indexOf( "last C++ throw on this thread:" );
             REQUIRE( site >= 0 );
@@ -481,4 +491,166 @@ TEST_CASE( "A crash whose dump is still being written by a running process waits
     REQUIRE( pending.size() == 1 );
     CHECK( pending.front().toMap().value( "dump" ).toString().isEmpty() );
     CHECK_FALSE( QFileInfo::exists( base + ".dmp" ) );
+}
+
+TEST_CASE( "Dumps are kept within their size cap, the newest one always", "[diagnostics]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    ReportRootGuard guard;
+    REQUIRE( CrashDumps::setFolder( root.path() ) );
+    struct Restore {
+        ~Restore()
+        {
+            CrashDumps::setDumpSizeCapForTest( -1 );
+        }
+    } restore;
+    for ( int index = 1; index <= 3; ++index ) {
+        const auto base
+            = root.filePath( QStringLiteral( "crash-2026010%1-000000-%1" ).arg( index ) );
+        writeFile( base + ".txt", "reason: old\ndump result: written\n" );
+        writeFile( base + ".dmp", QByteArray( 100, 'x' ) );
+    }
+    CrashDumps::setDumpSizeCapForTest( 150 ); // room for one dump only
+    CrashDumps::prune( 10 );
+    const QDir dir( root.path() );
+    CHECK( dir.exists( "crash-20260103-000000-3.dmp" ) ); // the newest stays
+    CHECK_FALSE( dir.exists( "crash-20260102-000000-2.dmp" ) );
+    CHECK_FALSE( dir.exists( "crash-20260101-000000-1.dmp" ) );
+    CHECK( dir.entryList( { "crash-*.txt" }, QDir::Files ).size() == 3 ); // records stay
+
+    // Even a single dump over the cap is kept: the newest one always is.
+    CrashDumps::setDumpSizeCapForTest( 10 );
+    CrashDumps::prune( 10 );
+    CHECK( dir.exists( "crash-20260103-000000-3.dmp" ) );
+}
+
+TEST_CASE( "A dump still pending after an hour no longer holds its crash back", "[diagnostics]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    ReportRootGuard guard;
+    REQUIRE( CrashDumps::setFolder( root.path() ) );
+    const auto record = root.filePath( "crash-20260101-000000-1.txt" );
+    // The process id is this test's own (alive), but the record is two hours old.
+    writeFile( record, QStringLiteral( "reason: stuck\npid: %1\ndump: full memory\n" )
+                           .arg( QCoreApplication::applicationPid() )
+                           .toUtf8() );
+    QFile file( record );
+    REQUIRE( file.open( QIODevice::ReadWrite ) );
+    REQUIRE( file.setFileTime( QDateTime::currentDateTime().addSecs( -2 * 3600 ),
+                               QFileDevice::FileModificationTime ) );
+    file.close();
+    CHECK( CrashDumps::pendingCrashes().size() == 1 );
+}
+
+TEST_CASE( "The full-memory setting reaches the crash record", "[diagnostics]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    ReportRootGuard guard;
+    REQUIRE( CrashDumps::setFolder( root.path() ) );
+    struct Restore {
+        ~Restore()
+        {
+            CrashDumps::setFullMemory( false );
+        }
+    } restore;
+    CrashDumps::setFullMemory( true );
+    CHECK( CrashDumps::fullMemory() );
+    const auto record = CrashDumps::writeCrashForTest( QStringLiteral( "full memory test" ) );
+    REQUIRE( QFileInfo::exists( record ) );
+    if ( CrashDumps::minidumpsSupported() ) {
+        CHECK( readText( record ).contains( "dump: full memory" ) );
+    }
+}
+
+TEST_CASE( "Module folders leave Linux stack frames", "[diagnostics]" )
+{
+    // Through the record that a report attaches: the zip may be shared, a folder names the user.
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    ReportRootGuard guard;
+    DiagnosticReports::setRoot( root.filePath( "reports" ) );
+    REQUIRE( CrashDumps::setFolder( root.filePath( "crashes" ) ) );
+    const auto record = root.filePath( "crashes/crash-20260101-000000-1.txt" );
+    const QByteArray original = "reason: test\nstack:\n/home/someone/apps/cilogg(+0x12) [0x55]\n"
+                                "/home/someone/My Apps/libplugin.so(run+0x8) [0x66]\n"
+                                "/home/some(one)/app/libparen.so(+0x12) [0x77]\n"
+                                "/home/someone/app/cilogg(operator/(int, int)+0x9) [0x88]\n"
+                                "/home/someone/app/libnospace.so(+0x5)[0x99]\n"
+                                "/lib/x86_64-linux-gnu/libc.so.6(__libc_start_main+0x80) [0x7f]\n";
+    writeFile( record, original );
+    age( record );
+    const auto pending = CrashDumps::pendingCrashes();
+    REQUIRE( pending.size() == 1 );
+    const auto clean = pending.front().toMap().value( "text" ).toString();
+    CHECK( clean.contains( "\ncilogg(+0x12) [0x55]" ) );
+    CHECK( clean.contains( "\nlibplugin.so(run+0x8) [0x66]" ) ); // a folder with a space too
+    CHECK( clean.contains( "\nlibparen.so(+0x12) [0x77]" ) );    // a folder with parentheses
+    // A demangled name may hold "/" and "(": only the folder before the module goes.
+    CHECK( clean.contains( "\ncilogg(operator/(int, int)+0x9) [0x88]" ) );
+    // Newer glibc writes no space before the address.
+    CHECK( clean.contains( "\nlibnospace.so(+0x5)[0x99]" ) );
+    CHECK( clean.contains( "\nlibc.so.6(__libc_start_main+0x80)" ) );
+    CHECK_FALSE( clean.contains( "someone" ) );
+    CHECK_FALSE( clean.contains( "/lib/" ) );
+    // The record file stays as it was: the report gets the cleaned text, never the original.
+    CHECK( readText( record ).toUtf8() == original );
+    const auto reports = DiagnosticReports::reportPendingCrashes();
+    REQUIRE( reports.size() == 1 );
+    REQUIRE( reports.front().result.ok );
+    const auto attached = readText(
+        QDir( reports.front().result.directory ).filePath( QFileInfo( record ).fileName() ) );
+    CHECK( attached == clean );
+}
+
+TEST_CASE( "The minidump helper dumps a snapshot, not the paused process", "[diagnostics]" )
+{
+    if ( !CrashDumps::minidumpsSupported() ) {
+        return;
+    }
+    // Dumping the process itself would keep it suspended for the whole dump; the snapshot only
+    // for its capture. The helper says which way it went.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    const auto path = dir.filePath( "snapshot.dmp" );
+    QProcess helper;
+    helper.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                  { QStringLiteral( "--internal-minidump-writer" ),
+                    QString::number( QCoreApplication::applicationPid() ),
+                    QDir::toNativeSeparators( path ), QStringLiteral( "small" ) } );
+    REQUIRE( helper.waitForFinished( 60000 ) );
+    const auto output = QString::fromLocal8Bit( helper.readAllStandardOutput() );
+    INFO( output.toStdString() );
+    CHECK( helper.exitCode() == 0 );
+    CHECK( output.contains( "dumped: snapshot" ) );
+    CHECK( isMinidump( path ) );
+}
+
+TEST_CASE( "At startup an earlier crash is reported and journaled, with no notice in automation",
+           "[diagnostics]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    ReportRootGuard guard;
+    DiagnosticReports::setRoot( root.filePath( "reports" ) );
+    REQUIRE( CrashDumps::setFolder( root.filePath( "crashes" ) ) );
+    const auto record = root.filePath( "crashes/crash-20260101-000000-1.txt" );
+    writeFile( record, "reason: earlier crash for the startup test\nstack:\n" );
+    age( record );
+    ActivityJournal::clear();
+    IssueReporter::setInteractive( false );
+    IssueReporter::reportPendingCrashes();
+    IssueReporter::setInteractive( true );
+
+    CHECK( DiagnosticReports::list().size() == 1 );
+    const auto entries = ActivityJournal::entries();
+    CHECK( std::any_of( entries.begin(), entries.end(), []( const JournalEntry& entry ) {
+        return entry.text.contains( "An earlier run crashed: earlier crash for the startup test" );
+    } ) );
+    const auto windows = QApplication::topLevelWidgets();
+    CHECK_FALSE( std::any_of( windows.begin(), windows.end(), []( QWidget* widget ) {
+        return qobject_cast<QMessageBox*>( widget ) != nullptr;
+    } ) );
 }

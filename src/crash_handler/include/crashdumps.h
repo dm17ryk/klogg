@@ -58,6 +58,8 @@ public:
     static int runDumpHelper( int argc, char** argv );
     // Test hook: the wait above in milliseconds (negative: back to 30 s).
     static void setProcessDumpTimeoutForTest( int milliseconds );
+    // Test hook: the size cap of prune() (negative: back to 2 GiB).
+    static void setDumpSizeCapForTest( qint64 bytes );
 
     // Crash records left in folder() by earlier runs that were not turned into a report yet,
     // oldest first: {record, dump (may be empty), time, summary, text}. A record younger than 10 s
