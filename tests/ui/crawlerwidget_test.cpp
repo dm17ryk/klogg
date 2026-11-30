@@ -832,6 +832,71 @@ TEST_CASE( "view_tooltips_stay_while_a_followed_file_grows", "[ui][previewhover]
     REQUIRE( toolTipEnds( label ) );
 }
 
+TEST_CASE( "filtered_scroll_bar_follows_growing_wrapped_results", "[ui][issue243]" )
+{
+    // #243: in a followed, auto-refreshed tab with wrapped lines, the filtered view showed no
+    // vertical scroll bar although its results no longer fit, until the pane was resized.
+    QTemporaryFile file{ "crawler_filtered_scroll_XXXXXX" };
+    REQUIRE( file.open() );
+    const auto writeLines = [ & ]( int first, int count ) {
+        for ( int line = first; line < first + count; ++line ) {
+            file.write( "noise " + QByteArray::number( line ) + '\n' );
+            // A match long enough to wrap over several rows.
+            file.write( "EHCP " + QByteArray::number( line ) + ' ' + QByteArray( 300, 'x' )
+                        + '\n' );
+        }
+        file.flush();
+    };
+    writeLines( 0, 1 );
+
+    Session session;
+    CrawlerWidgetVisitor visitor;
+    visitor.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    REQUIRE( waitUiState( [ & ] { return visitor.isLoadingFinished(); } ) );
+    visitor.enableTextWrap();
+    visitor.resizeAndShow( 800, 600 );
+    visitor.disableBooleanCombinationMode();
+    visitor.enableRegexSearch();
+    visitor.setAutoRefresh( true );
+    visitor.setSearchPattern( "EHCP" );
+    visitor.runSearch();
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 1_lcount; } ) );
+    auto* filtered = visitor.activeFilteredView();
+    REQUIRE( filtered != nullptr );
+    setOffscreenActiveWindow( visitor.crawler.get() );
+    Q_EMIT visitor.crawler->followSet( true );
+    visitor.render();
+    REQUIRE( filtered->verticalScrollBar()->maximum() == 0 );
+
+    const auto rowHeight = filtered->fontMetrics().height();
+    const auto visibleRows = filtered->viewport()->height() / rowHeight;
+    INFO( "visible rows=" << visibleRows );
+    REQUIRE( visibleRows > 2 );
+    int written = 1;
+    // Each new match wraps over at least two rows; more matches than rows overflow the view.
+    while ( written < visibleRows + 2 ) {
+        writeLines( written, 1 );
+        ++written;
+        visitor.reportFileChanged( file.fileName() );
+        const auto lines = static_cast<uint64_t>( written );
+        REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines().get() == lines; } ) );
+        visitor.render();
+        QTest::qWait( 50 );
+        visitor.render();
+        if ( 2 * written > visibleRows + 1 ) {
+            INFO( "matches=" << written << " max=" << filtered->verticalScrollBar()->maximum() );
+            CHECK( filtered->verticalScrollBar()->maximum() > 0 );
+            CHECK( filtered->verticalScrollBar()->isVisible() );
+        }
+    }
+    // Without a resize the scroll range reaches the first match.
+    REQUIRE( filtered->verticalScrollBar()->maximum() > 0 );
+    filtered->verticalScrollBar()->setValue( 0 );
+    visitor.render();
+    CHECK( filtered->verticalScrollBar()->value() == 0 );
+}
+
 TEST_CASE( "view_tooltip_belongs_to_the_view_that_showed_it", "[ui][previewhover]" )
 {
     // Two views can show the same text, such as the preview of one line in the main and the
