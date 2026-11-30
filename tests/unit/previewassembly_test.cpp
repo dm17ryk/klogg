@@ -623,6 +623,44 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "Reaching the message limit leaves kept streams assembling", "[previewassembly]" )
+{
+    const auto tx = []( const QString& line ) {
+        return QString( wrapped( line ) ).replace( "[RX]", "[TX]" );
+    };
+    const auto txMessage = [ &tx ]( QStringList& rows ) {
+        for ( const auto& line :
+              { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                QStringLiteral( "Host: example.host" ), QStringLiteral( "Content-Length: 10" ),
+                QString(), QStringLiteral( "@3 MSGEND1234" ) } )
+            rows << tx( line );
+        return static_cast<int>( rows.size() ) - 1;
+    };
+    // 63 TX messages, then the 64th message (RX) opens, then the 65th (TX) comes while the RX
+    // message is still open, then the rest of the RX body.
+    QStringList rows;
+    for ( int i = 0; i < 63; ++i )
+        txMessage( rows );
+    for ( const auto& line :
+          { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ), QStringLiteral( "Host: example.host" ),
+            QStringLiteral( "Content-Length: 10" ), QString(), QStringLiteral( "@3 MSG" ) } )
+        rows << wrapped( line );
+    const auto rxFirst = static_cast<int>( rows.size() ) - 1;
+    const auto txLast = txMessage( rows );
+    rows << wrapped( "@3 END1234" );
+    const auto rxLast = static_cast<int>( rows.size() ) - 1;
+    const QVariantList carriers{ streamCarrier() };
+    for ( const int target : { rxFirst, rxLast } ) {
+        INFO( "target=" << target );
+        const auto rx = assemblePreviewMessage( rows, target, 0, {}, carriers );
+        CHECK( rx.state == "complete" );
+        CHECK( rx.text == "MSGEND1234" );
+    }
+    const auto over = assemblePreviewMessage( rows, txLast, 0, {}, carriers );
+    CHECK( over.state == "limited" );
+    CHECK( over.reason == "message_count_limit" );
+}
+
 TEST_CASE( "Refused and cut-off requests do not use up the message limit", "[previewassembly]" )
 {
     const auto validMessage = []( QStringList& rows ) {

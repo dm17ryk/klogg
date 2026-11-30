@@ -501,10 +501,17 @@ struct Stream {
     bool inBody = false;
     bool rejected = false; // the header was refused: rows are kept for the reason only
     bool counting = false; // past MaxBodyBytes: rows are kept, the body is not
+    // Past the carrier's message limit: followed to its end (so its rows are not taken for
+    // another stream's) without a message, its body only counted.
+    bool overBudget = false;
+    qint64 expected = 0;
+    qint64 counted = 0;
     int message = -1;
     QByteArray body;
 };
 
+// How a carrier's scan ended: every row read (Done), every row read but messages past the
+// carrier's limit left out (MessageLimit), or stopped at the time budget (TimeLimit).
 enum class ScanEnd { Done, MessageLimit, TimeLimit };
 
 class CarrierScan {
@@ -563,16 +570,15 @@ public:
             }
             if ( !streams_.contains( direction ) )
                 continue;
-            const auto end = follow( direction, row, payload );
-            if ( end == ScanEnd::TimeLimit )
+            if ( follow( direction, row, payload ) == ScanEnd::TimeLimit ) {
                 stopAll( "assembly_time_limit" );
-            if ( end != ScanEnd::Done )
-                return end;
+                return ScanEnd::TimeLimit;
+            }
         }
         for ( const auto& direction : streams_.keys() )
             stop( direction,
                   streams_.value( direction ).inBody ? "message_incomplete" : "header_incomplete" );
-        return ScanEnd::Done;
+        return countLimited_ ? ScanEnd::MessageLimit : ScanEnd::Done;
     }
 
 private:
@@ -581,7 +587,7 @@ private:
         const auto stream = streams_.take( direction );
         if ( stream.message >= 0 && out_.messages[ stream.message ].reason.isEmpty() )
             out_.messages[ stream.message ].reason = reason;
-        if ( stream.message < 0 && !stream.rejected && diagnostics_ < budget_ ) {
+        if ( stream.message < 0 && !stream.rejected && !stream.inBody && diagnostics_ < budget_ ) {
             // Ended in its header (by the snapshot's end, a new start, an unread row or the
             // time budget): an incomplete message of its start and header rows, with the reason.
             PreviewAssembly message;
@@ -651,15 +657,21 @@ private:
         }
         if ( !stream.inBody ) {
             stream.headerRows << row;
-            return header( direction, trimRecordEnd( text ) ) ? ScanEnd::Done
-                                                              : ScanEnd::MessageLimit;
+            header( direction, trimRecordEnd( text ) );
+            return ScanEnd::Done;
+        }
+        if ( stream.overBudget ) {
+            stream.counted += text.toUtf8().size();
+            if ( stream.counted >= stream.expected )
+                stop( direction, "message_count_limit" );
+            return ScanEnd::Done;
         }
         if ( !text.isEmpty() )
             body( direction, row, text );
         return ScanEnd::Done;
     }
-    // A header line of a stream; an empty one ends the header. False at the message limit.
-    bool header( const QString& direction, const QString& line )
+    // A header line of a stream; an empty one ends the header.
+    void header( const QString& direction, const QString& line )
     {
         static const QRegularExpression lengthField( R"(^Content-Length[ \t]*:(.*)$)",
                                                      QRegularExpression::CaseInsensitiveOption );
@@ -667,7 +679,7 @@ private:
         auto& stream = streams_[ direction ];
         if ( !line.isEmpty() ) {
             stream.header << line;
-            return true;
+            return;
         }
         qint64 expected = -1;
         int lengths = 0;
@@ -690,8 +702,14 @@ private:
             return reject( direction, "invalid_content_length" );
         if ( !host )
             return reject( direction, "host_not_accepted" );
-        if ( accepted_ >= budget_ )
-            return false;
+        stream.inBody = true;
+        if ( accepted_ >= budget_ ) {
+            // Past the limit only this message is left out: the kept streams go on.
+            countLimited_ = true;
+            stream.overBudget = true;
+            stream.expected = expected;
+            return;
+        }
         ++accepted_;
         PreviewAssembly message;
         message.state = "incomplete";
@@ -706,19 +724,17 @@ private:
         }
         out_.messages.push_back( message );
         stream.message = static_cast<int>( out_.messages.size() ) - 1;
-        stream.inBody = true;
-        return true;
     }
     // A refused header: no carrier message (nothing to decode differently), but its rows, and the
     // writer's rows after them until the next start, say why.
-    bool reject( const QString& direction, const QString& reason )
+    void reject( const QString& direction, const QString& reason )
     {
         auto& stream = streams_[ direction ];
         stream.rejected = true;
         if ( diagnostics_ >= budget_ ) {
             // Past the bound of diagnostic records: refused all the same, without a record.
             stream.message = -1;
-            return true;
+            return;
         }
         PreviewAssembly message;
         message.flow = stream.flow;
@@ -730,7 +746,6 @@ private:
         stream.message = static_cast<int>( out_.messages.size() ) - 1;
         LOG_DEBUG << "Preview assembly stream request refused flow=" << stream.flow
                   << " reason=" << reason;
-        return true;
     }
     void body( const QString& direction, int row, const QString& text )
     {
@@ -781,6 +796,7 @@ private:
     const int budget_;
     int accepted_ = 0;
     int diagnostics_ = 0;
+    bool countLimited_ = false; // a message past the limit was left out
     const QElapsedTimer& clock_;
     QHash<QString, Stream> streams_; // by direction
 };
