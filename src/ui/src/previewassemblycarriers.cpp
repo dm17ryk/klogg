@@ -564,6 +564,18 @@ private:
         const auto stream = streams_.take( direction );
         if ( stream.message >= 0 && out_.messages[ stream.message ].reason.isEmpty() )
             out_.messages[ stream.message ].reason = reason;
+        if ( stream.message < 0 && out_.messages.size() < budget_ ) {
+            // Ended in its header (by the snapshot's end, a new start, an unread row or the
+            // time budget): an incomplete message of its start and header rows, with the reason.
+            PreviewAssembly message;
+            message.state = "incomplete";
+            message.protocol = carrier_.protocol;
+            message.flow = stream.flow;
+            message.reason = reason;
+            for ( const auto row : stream.headerRows )
+                message.physicalLines << first_ + static_cast<quint64>( row );
+            out_.messages.push_back( message );
+        }
         LOG_DEBUG << "Preview assembly stream stopped flow=" << stream.flow << " reason=" << reason;
     }
     // A row in a stream's direction that the carrier patterns could not read (too long:
@@ -571,8 +583,10 @@ private:
     // selecting it reports why.
     void endAtUnreadRow( const QString& direction, int row, const QString& reason )
     {
-        const auto& stream = streams_[ direction ];
-        if ( stream.message >= 0 && !stream.rejected )
+        auto& stream = streams_[ direction ];
+        if ( stream.message < 0 )
+            stream.headerRows << row;
+        else if ( !stream.rejected )
             out_.messages[ stream.message ].physicalLines << first_ + static_cast<quint64>( row );
         stop( direction, reason );
     }
@@ -809,8 +823,9 @@ int previewMessageStartRow( const QStringList& lines, const QStringList& httpHos
     const auto scan = scanAssemblyCarriers( lines, 0, httpHosts, carriers, 64 );
     const PreviewAssembly* chosen = nullptr;
     for ( const auto& message : scan.messages ) {
-        if ( message.physicalLines.isEmpty() || message.protocol.isEmpty() )
-            continue; // no rows, or a refused request
+        if ( message.physicalLines.isEmpty() || message.protocol.isEmpty()
+             || message.expectedBytes <= 0 )
+            continue; // no rows, a refused request, or one cut off in its header
         if ( message.state == "complete" ) {
             chosen = &message;
             break;

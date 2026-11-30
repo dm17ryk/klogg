@@ -162,7 +162,9 @@ them, until the next start) stay `unavailable` and decode as they are, with
 the reason `missing_content_length`, `invalid_content_length` or
 `host_not_accepted`. A message that does not fit says why: `message_overrun`,
 `invalid_message_prefix`, `invalid_message_trailer`, `message_incomplete` (the
-snapshot ends first), `zero_width_write_marker`, `row_limit` and
+snapshot ends first), `header_incomplete` (the snapshot ends before the
+header's empty line; the start and header rows carry it), `new_message`,
+`zero_width_write_marker`, `row_limit` and
 `pattern_limit` (a row the patterns could not read, see below) or
 `message_limit` (a body
 larger than 64 KiB: its rows are still found, its text is not kept). Invalid

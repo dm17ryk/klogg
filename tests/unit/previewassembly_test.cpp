@@ -623,6 +623,32 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "A stream cut off in its header says so", "[previewassembly]" )
+{
+    // The snapshot ends before the header's empty line.
+    const auto rows = streamRows().mid( 0, 3 );
+    for ( int target : { 0, 1, 2 } ) {
+        INFO( "target=" << target );
+        const auto result = assemblePreviewMessage( rows, target, 100, {}, { streamCarrier() } );
+        CHECK( result.state == "incomplete" );
+        CHECK( result.reason == "header_incomplete" );
+        CHECK( result.protocol == "SAMPLE" );
+        CHECK( result.flow == "stream:3" );
+        CHECK( result.physicalLines == QVector<quint64>{ 100, 101, 102 } );
+    }
+    // A header cut off by a new start says why, too.
+    auto restarted = streamRows().mid( 0, 2 );
+    restarted << wrapped( "@3 PUT other.dat HTTP/1.1" );
+    const auto first = assemblePreviewMessage( restarted, 1, 0, {}, { streamCarrier() } );
+    CHECK( first.state == "incomplete" );
+    CHECK( first.reason == "new_message" );
+    // Such a header is not where a text preview starts.
+    QStringList raw;
+    for ( const auto& row : rows )
+        raw << row.mid( row.indexOf( "] - " ) + 4 );
+    CHECK( previewMessageStartRow( raw, {}, { streamCarrier() } ) == -1 );
+}
+
 TEST_CASE( "A stream request may use any HTTP method token", "[previewassembly]" )
 {
     auto rows = streamRows();
