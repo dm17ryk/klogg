@@ -18,7 +18,15 @@
 #include <atomic>
 #include <memory>
 
+#include <QCborMap>
+#include <QCborValue>
+
 #include <kdsingleapplication.h>
+
+#include "commander.h"
+#include "ipcexchange.h"
+#include "klogg_version.h"
+#include "messagereceiver.h"
 
 #ifdef Q_OS_WIN
 
@@ -176,6 +184,51 @@ TEST_CASE( "A later start reaches the running instance whatever TEMP it was star
 
     running.quit();
     REQUIRE( running.wait( 5000 ) );
+}
+
+TEST_CASE( "The running instance answers a start whose TEMP differs from its own",
+           "[singleinstance][updater]" )
+{
+    QTemporaryDir laterStartTemp;
+    QTemporaryDir updaterTemp;
+    REQUIRE( laterStartTemp.isValid() );
+    REQUIRE( updaterTemp.isValid() );
+
+    ScopedTempEnvironment environment;
+
+    // The later start (Commander CLI, MCP, second GUI start) creates its answer files...
+    ScopedTempEnvironment::point( laterStartTemp.path() );
+    const auto resultPath = cilogg::ipc::createExchangePath(
+        QStringLiteral( "klogg_command_result_" ), QStringLiteral( ".tmp" ) );
+    const auto receiptPath = cilogg::ipc::createExchangePath(
+        QStringLiteral( "klogg_command_receipt_" ), QStringLiteral( ".tmp" ) );
+    REQUIRE_FALSE( resultPath.isEmpty() );
+    REQUIRE_FALSE( receiptPath.isEmpty() );
+
+    // ...and the instance the updater relaunched, with another TEMP, receives the command.
+    ScopedTempEnvironment::point( updaterTemp.path() );
+
+    CommanderRequest request;
+    request.action = CommanderAction::GetInfo;
+    QCborMap data;
+    data.insert( QLatin1String( "version" ), QString::fromLatin1( kloggVersion() ) );
+    data.insert( QLatin1String( "type" ), QStringLiteral( "command" ) );
+    data.insert( QLatin1String( "resultPath" ), resultPath );
+    data.insert( QLatin1String( "receiptPath" ), receiptPath );
+    data.insert( QLatin1String( "command" ),
+                 QCborValue::fromVariant( commanderRequestToVariantMap( request ) ) );
+
+    MessageReceiver receiver;
+    QString executedResultPath;
+    QObject::connect( &receiver, &MessageReceiver::executeCommand, &receiver,
+                      [ & ]( const CommanderRequest&, const QString& path ) {
+                          executedResultPath = path;
+                      } );
+    receiver.receiveMessage( QCborValue( data ).toCbor() );
+
+    CHECK( executedResultPath == resultPath );
+    CHECK( QFileInfo::exists( receiptPath ) );
+    QFile::remove( receiptPath );
 }
 
 #endif
