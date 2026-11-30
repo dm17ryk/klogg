@@ -438,7 +438,8 @@ use the same Commander implementation:
 | `pack_reset` | `plugin`, optional `item` (kind and identity) | Restores the pack version of the item or of the whole pack, as a change that can itself be undone. |
 | `pack_changes` | `plugin` | View Changes (added in E16d): the changed items, each with the diff of its store form, and the patch. |
 | `pack_export_changes` | `plugin`, `output`, optional `as` (`patch`, the default, or `pack`) and `version` (for `pack`) | Writes a patch of the local changes in the pack's file formats (a `.patch` or `.diff` for `git apply` in the pack's folder), or the pack with the changes and a raised version. |
-| `pack_propose` | `plugin`, `confirm: true`, optional `title` and `description` | Proposes the local changes as a pull request (section 4.8). Refused without `confirm: true`. Returns the pull request address, or why it could not be created. |
+| `pack_propose` | `plugin`, `confirm: true` (or `preview: true`), optional `title` and `description` | Proposes the local changes as a pull request (section 4.8). Refused without `confirm: true`. Returns the pull request address, or why it could not be created. |
+| `github_sign_in` / `github_sign_out` | `method` (`git-credential-manager` or `personal-access-token`); a token only from the GUI or the CLI (added in E16e1) | Signs in to GitHub for Propose Changes, tested with `GET /user`, or deletes the stored token. |
 | `pack_export` | item selectors by kind and name or ID, `id`, `name`, `version`, `description`, `output` (folder or `.zip`) | Writes the pack; returns its path and contents. |
 | `check_updates` | optional `repository` | A job listing `id`, `installed`, `available`, `repository`, `entry_id` (as built also `name`, `repositoryName`, `skipped`, `majorChange`, `automatic`), with the per-repository results. It fetches the repositories whatever their last check, announces new versions and starts automatic updates like the silent check. |
 | `skip_update` | plugin ID and `version` | Skip this version (added in E15c): hides that version, and older ones, from notices and auto-update until a newer one appears. Update still installs it. |
@@ -1284,6 +1285,46 @@ Users can send their edits and additions of an installed pack back to the people
   the next update sees the same change on both sides, and the pack's `local` branch has nothing
   left, so the pack shows no local changes.
 - **Your own repository** works the same way, with the user as the maintainer.
+- As built (E16e1, issue #149; decided by Dmitry on 2026-11-30):
+  - **Where it is authored.** `source_repository` is `{url, path, branch}`: an HTTPS address without
+    user information, query or fragment, a relative folder (`""` for the root) and a Git branch name.
+    An entry with an invalid one is left out with a warning, as for any invalid key.
+    `build_catalog.py` checks it the same way. `get_plugins` gives it as
+    `source.sourceRepository` of a pack installed from that catalog entry.
+  - **The operation.** `pack_propose` is a job:
+    1. It reads the pack folder at the tip of the source branch: the GitHub Git data API (ref,
+       commit, recursive tree, blobs), or the Azure DevOps refs and items APIs.
+    2. It merges the local edits onto it, as an update merges them. When that merge has
+       conflicts it stops with `conflicts`, `updateFirst: true` and "update the pack first". The
+       merge window inside Propose is E16e2 (#236).
+    3. It writes only the pack documents and files that change, as CILogg writes them. The
+       version is not raised; the maintainer raises it when publishing.
+    4. GitHub: blobs, a tree on the tip's, a commit, the branch and the pull request. Azure
+       DevOps: one push that creates the branch from the tip commit, and the pull request.
+  - **The branch** is `cilogg/<login>/<pack>-<YYYYMMDD>`, plus `-2`, `-3` and so on when it exists.
+    `<login>` is the GitHub login, or the Azure DevOps account before the `@`; it is in lower case,
+    with characters outside `[a-z0-9._-]` replaced by `-`.
+  - **The pull request.** The title defaults to `<pack name>: changes from CILogg` and the
+    description to the changed items as View Changes lists them. Both can be edited in the
+    confirmation.
+  - **Confirmation and preview.** `confirm: true` is required. `preview: true` returns the plan
+    (repository, path, base branch, branch, title, description, items, files) without writing.
+  - **No write access.** A 403 answers "no write access", with `forbidden` and `exportChanges` set.
+  - **GitHub sign-in.** `github_sign_in` (`method` `git-credential-manager` or
+    `personal-access-token`) tests the credential with `GET /user` before keeping it. The
+    Git Credential Manager is asked for github.com; a fine-grained token (Contents and Pull
+    requests read and write) is kept in the OS credential store under this profile's GitHub key.
+    A token is taken only from the GUI or the CLI (`--token-file`, `--token-stdin`), never from MCP
+    or Python. `github_sign_out` deletes the stored token and leaves Git's own credential alone.
+    GitHub requests carry the credential only to `api.github.com`.
+  - **Azure DevOps credential.** Azure DevOps uses the credential of the repository the pack was
+    installed from when that repository is in the same organization, and the Git Credential
+    Manager otherwise.
+  - **REST calls** follow no redirect, so a write is never sent on to another address, and
+    answers are size- and time-limited.
+  - **Tests.** The REST flows are tested against a local fake GitHub and Azure DevOps host that
+    records the branch, the commit and the pull request request. They were not run against the
+    real hosts.
 
 ## 5. Security
 
@@ -1338,7 +1379,9 @@ same project), the branch, the platforms, and files to leave out (tests, documen
 
 ```json
 { "packages": [
-  { "repository": "self", "path": "packs/<pack>", "os": ["any"], "arch": ["any"] },
+  { "repository": "self", "path": "packs/<pack>", "os": ["any"], "arch": ["any"],
+    "source_repository": { "url": "https://dev.azure.com/<organization>/<project>/_git/<repo>",
+                           "path": "packs/<pack>", "branch": "main" } },
   { "repository": "<other-repository>", "ref": "refs/heads/main", "path": "<folder with plugin.json>",
     "os": ["windows"], "arch": ["x86_64", "arm64"], "exclude": ["tests/**", "docs/**"] }
 ] }

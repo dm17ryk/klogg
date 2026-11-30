@@ -1283,8 +1283,9 @@ Result PluginManager::manage( const QString& operation, const QString& id,
     if ( shuttingDown_ ) {
         return { "CILogg is shutting down.", {} };
     }
-    if ( options.contains( "token" ) && operation != "repository_sign_in" ) {
-        return { "token applies only to repository_sign_in.", {} };
+    if ( options.contains( "token" ) && operation != "repository_sign_in"
+         && operation != "github_sign_in" ) {
+        return { "token applies only to repository_sign_in and github_sign_in.", {} };
     }
     // How a pack install or update merges with the local edits: refused elsewhere rather than
     // ignored, so a call never reports success without the merge it asked for.
@@ -1338,6 +1339,10 @@ Result PluginManager::manage( const QString& operation, const QString& id,
         auto installOptions = options;
         installOptions.insert( "path", path );
         return manage( "install", id, installOptions, origin );
+    }
+    // Propose Changes and its GitHub sign-in (E16e1, design 4.8).
+    if ( proposeOperation( operation ) ) {
+        return manageProposal( operation, id, options, origin );
     }
     // Configuration packs edited in place (design 4.6).
     if ( packOperation( operation ) ) {

@@ -197,11 +197,18 @@ QVariantMap PluginManager::sourceInfo( const QString& id, const Entry& entry ) c
         return local;
     }
     const auto record = repositories_.find( source.repository );
-    return { { "type", "repository" },
-             { "repository", source.repository },
-             { "repositoryName", record ? record->name : QString{} },
-             { "version", source.version },
-             { "available", record && record->enabled } };
+    QVariantMap repository{ { "type", "repository" },
+                            { "repository", source.repository },
+                            { "repositoryName", record ? record->name : QString{} },
+                            { "version", source.version },
+                            { "available", record && record->enabled } };
+    // E16e: where a pack is authored, from its catalog entry (Propose Changes needs it).
+    if ( const auto authored = packSourceRepository( id ) ) {
+        repository.insert( "sourceRepository", QVariantMap{ { "url", authored->url },
+                                                            { "path", authored->path },
+                                                            { "branch", authored->branch } } );
+    }
+    return repository;
 }
 
 QVariantList PluginManager::annotated( const QJsonArray& entries ) const

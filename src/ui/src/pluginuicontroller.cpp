@@ -1513,12 +1513,36 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
             status->setText( done );
         }
     } );
-    const auto refreshChangeButtons = [ viewChanges, exportChanges, selectedPlugin ] {
+    // E16e1: a pull request on the pack's source repository (GitHub or Azure DevOps).
+    auto* proposeChanges
+        = addButton( secondRow, tr( "Propose Changes…" ), "pluginManage_proposeChanges" );
+    proposeChanges->setToolTip( tr( "Propose your changes of the selected pack as a pull request "
+                                    "on the repository where it is authored" ) );
+    proposeChanges->setEnabled( false );
+    connect( proposeChanges, &QPushButton::clicked, tab, [ this, tab, status, selectedPlugin ] {
+        const auto plugin = selectedPlugin();
+        const auto id = plugin.value( "id" ).toString();
+        if ( id.isEmpty() || !manager_ ) {
+            return;
+        }
+        pluginsui::proposePackChanges( tab, manager_, executor_, id,
+                                       plugin.value( "name", id ).toString(),
+                                       plugin.value( "version" ).toString(),
+                                       [ status ]( const QString& text ) { status->setText( text ); } );
+    } );
+    const auto refreshChangeButtons = [ viewChanges, exportChanges, proposeChanges, selectedPlugin ] {
         const auto plugin = selectedPlugin();
         const bool changed = plugin.value( "kind" ) == QLatin1String( "config-pack" )
                              && plugin.value( "localEdits" ).toInt() > 0;
         viewChanges->setEnabled( changed );
         exportChanges->setEnabled( changed );
+        proposeChanges->setEnabled(
+            changed && plugin.value( "source" ).toMap().contains( QStringLiteral( "sourceRepository" ) ) );
+        proposeChanges->setToolTip(
+            plugin.value( "source" ).toMap().contains( QStringLiteral( "sourceRepository" ) )
+                ? QObject::tr( "Propose your changes of the selected pack as a pull request on the "
+                               "repository where it is authored" )
+                : QObject::tr( "The pack's catalog names no source repository: use Export Changes" ) );
     };
     connect( table, &QTableWidget::itemSelectionChanged, tab, refreshChangeButtons );
     connect( manager_.data(), &cilogg::plugins::PluginManager::changed, tab, refreshChangeButtons );

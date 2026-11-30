@@ -1,0 +1,80 @@
+#include "githubhost.h"
+
+#include <QRegularExpression>
+#include <QUrl>
+
+namespace cilogg::plugins {
+QString GitHubRepository::apiAddress() const
+{
+    return QStringLiteral( "https://%1/repos/%2/%3" )
+        .arg( GitHubApiHost, QString::fromLatin1( QUrl::toPercentEncoding( owner ) ),
+              QString::fromLatin1( QUrl::toPercentEncoding( repository ) ) );
+}
+
+std::optional<GitHubRepository> parseGitHubRepository( const QString& address )
+{
+    const QUrl url( address, QUrl::StrictMode );
+    if ( !url.isValid() || url.scheme() != QLatin1String( "https" )
+         || url.host().compare( GitHubHost, Qt::CaseInsensitive ) != 0 || url.port( 443 ) != 443
+         || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment() ) {
+        return std::nullopt;
+    }
+    auto path = url.path( QUrl::FullyDecoded );
+    while ( path.endsWith( '/' ) ) {
+        path.chop( 1 );
+    }
+    const auto parts = path.mid( 1 ).split( '/' );
+    if ( !path.startsWith( '/' ) || parts.size() != 2 ) {
+        return std::nullopt;
+    }
+    auto repository = parts.at( 1 );
+    if ( repository.endsWith( QLatin1String( ".git" ), Qt::CaseInsensitive ) ) {
+        repository.chop( 4 );
+    }
+    // GitHub's owner and repository characters.
+    static const QRegularExpression owner(
+        QRegularExpression::anchoredPattern( QStringLiteral( "[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})" ) ) );
+    static const QRegularExpression name(
+        QRegularExpression::anchoredPattern( QStringLiteral( "[A-Za-z0-9._-]{1,100}" ) ) );
+    if ( !owner.match( parts.at( 0 ) ).hasMatch() || !name.match( repository ).hasMatch()
+         || repository == QLatin1String( "." ) || repository == QLatin1String( ".." ) ) {
+        return std::nullopt;
+    }
+    return GitHubRepository{ parts.at( 0 ), repository };
+}
+
+QByteArray authorizationForGitHubToken( const QByteArray& token )
+{
+    return "Bearer " + token;
+}
+
+QString loginOf( const QString& signInName )
+{
+    const auto at = signInName.indexOf( '@' );
+    return at > 0 ? signInName.left( at ) : signInName;
+}
+
+QString proposeBranchName( const QString& login, const QString& packId, const QDate& date,
+                           int attempt )
+{
+    static const QRegularExpression outside( QStringLiteral( "[^a-z0-9._-]" ) );
+    auto user = loginOf( login ).toLower();
+    user.replace( outside, QStringLiteral( "-" ) );
+    // No part may start with "." or end with ".lock" in a Git branch name.
+    while ( user.startsWith( '.' ) ) {
+        user.remove( 0, 1 );
+    }
+    if ( user.endsWith( QLatin1String( ".lock" ) ) ) {
+        user.chop( 5 );
+    }
+    if ( user.isEmpty() || user == QLatin1String( "-" ) ) {
+        user = QStringLiteral( "user" );
+    }
+    auto name = QStringLiteral( "cilogg/%1/%2-%3" )
+                    .arg( user.left( 64 ), packId, date.toString( QStringLiteral( "yyyyMMdd" ) ) );
+    if ( attempt > 1 ) {
+        name += QStringLiteral( "-%1" ).arg( attempt );
+    }
+    return name;
+}
+} // namespace cilogg::plugins

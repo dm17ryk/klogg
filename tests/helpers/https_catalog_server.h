@@ -21,7 +21,9 @@
 #include <QSslSocket>
 #include <QTimer>
 #include <QtGlobal>
+#include <functional>
 #include <memory>
+#include <optional>
 
 #if QT_VERSION >= QT_VERSION_CHECK( 6, 4, 0 ) && QT_CONFIG( ssl )
 #include <QSslServer>
@@ -152,6 +154,9 @@ protected:
 class CatalogServer {
 public:
     QList<RecordedRequest> requests;
+    // E16e: answers before the routes when it gives one (a REST host whose answer depends on the
+    // query or the body); nothing falls back to the routes.
+    std::function<std::optional<Route>( const RecordedRequest& )> handler;
 
     CatalogServer()
     {
@@ -259,11 +264,17 @@ private:
                               ? request.target.left( request.target.indexOf( '?' ) )
                               : request.target;
         Route answer{ 404, "not found", "text/plain", 0 };
-        for ( const auto& key : { request.method + ' ' + request.target, request.method + ' ' + bare,
-                                  request.target, bare } ) {
-            if ( routes_.contains( key ) ) {
-                answer = routes_.value( key );
-                break;
+        const auto handled = handler ? handler( request ) : std::optional<Route>{};
+        if ( handled ) {
+            answer = *handled;
+        }
+        else {
+            for ( const auto& key : { request.method + ' ' + request.target,
+                                      request.method + ' ' + bare, request.target, bare } ) {
+                if ( routes_.contains( key ) ) {
+                    answer = routes_.value( key );
+                    break;
+                }
             }
         }
         const auto send = [ socket, answer ] {
