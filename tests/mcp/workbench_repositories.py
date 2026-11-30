@@ -9,6 +9,8 @@ closed local port, so no case depends on the network and every fetch fails the s
 
 import json
 import logging
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -92,6 +94,59 @@ def python_pack_fields(plugins):
         if plugin.get("id") == PYTHON_PACK_ID:
             return {key: plugin.get(key) for key in PYTHON_PACK_FIELDS}
     return None
+
+
+# E16d: the example pack's edited preview and one of its Lua files, exported as a new pack.
+EXPORT_ID = "org.cilogg.parity.exported"
+EXPORT_SELECTION = {"previews": [{"pack": PACK_ID, "name": "Demo frame"}],
+                    "lua": [{"pack": PACK_ID, "file": "lua/demo.lua"}]}
+EXPORT_CONTENTS = {"previews": ["Demo frame"], "lua": ["demo.lua"], "filters": [],
+                   "highlights": [], "actions": [], "responses": [], "python": []}
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+# E16d: Export Changes of the edited preview is a diff of the pack's previews document.
+PATCH_HEADER = "diff --git a/previews.json b/previews.json"
+
+
+def export_options(output):
+    return {"id": EXPORT_ID, "name": "Parity export", "version": "1.0.0", "output": str(output),
+            **EXPORT_SELECTION}
+
+
+def export_pack(cli, command, artifacts):
+    """pack_export through the CLI (a folder) and native MCP (a zip): the same contents, the
+    edited preview as edited, and a folder build_catalog.py accepts."""
+    folder = artifacts / "e16d-export"
+    options_file = artifacts / "e16d-export.json"
+    options_file.write_text(json.dumps(export_options(folder)), encoding="utf-8")
+    through_cli = cli("plugin_manage", "--plugin-operation", "pack_export",
+                      "--json-file", str(options_file))
+    through_mcp = command("plugin_manage", {"plugin_operation": "pack_export",
+                                            "definition": export_options(artifacts / "e16d.zip")})
+    contents = {key: value for key, value in through_cli["contents"].items() if key != "blocks"}
+    compare_json(EXPORT_CONTENTS, contents, "$.export.cli")
+    compare_json(through_cli["contents"], through_mcp["contents"], "$.export.mcp")
+    compare_json(["folder", "zip"], [through_cli["format"], through_mcp["format"]],
+                 "$.export.format")
+    previews = json.loads((folder / "previews.json").read_text(encoding="utf-8"))["previews"]
+    if not previews[0]["regex"].startswith("^DEMO2 "):
+        raise ParityError(f"export_not_current_content: {previews[0]['regex']}")
+    # A pack_export with a plugin ID is refused, not ignored.
+    refused = command("plugin_manage", {"plugin_operation": "pack_export", "plugin_id": PACK_ID,
+                                        "definition": export_options(artifacts / "x.zip")},
+                      success=False)
+    if not refused:
+        raise ParityError("export_plugin_id_not_refused")
+    site = artifacts / "e16d-site"
+    built = subprocess.run(
+        [sys.executable, str(REPOSITORY_ROOT / "scripts/plugins/build_catalog.py"),
+         "--package", str(folder), "--catalog", str(site),
+         "--base-url", "https://example.invalid/cilogg"],
+        capture_output=True, text=True, check=False)
+    if built.returncode != 0:
+        raise ParityError(f"export_not_published: {built.stderr.strip()[-400:]}")
+    catalog = json.loads((site / "plugins.json").read_text(encoding="utf-8"))
+    compare_json([EXPORT_ID], [entry["id"] for entry in catalog["plugins"]], "$.export.catalog")
+    return through_cli["contents"]
 
 
 class Surfaces:
@@ -345,8 +400,32 @@ def exercise_repositories(cli, command, catalog, artifacts, run_python):
     report["gui"].append({"objectName": "pluginManage_packFiles",
                           "accessibleName": pack_files_button["accessibleName"]})
 
+    # E16d: Export as Pack takes the edited pack preview with its current content, on every
+    # surface the same, and build_catalog.py publishes the result.
+    exported_contents = export_pack(cli, command, artifacts)
+    # E16d: View Changes and Export Changes of the edited preview, the same on every surface.
+    changes = surfaces.pack_cli("pack_changes")
+    compare_json(changes, surfaces.pack_mcp("pack_changes"), "$.changes.mcp")
+    compare_json([PACK_PREVIEW], [item["path"] for item in changes["files"]], "$.changes.files")
+    patch_file = artifacts / "e16d-changes.patch"
+    written = surfaces.pack_cli("pack_export_changes", {"output": str(patch_file)})
+    compare_json({"format": "patch", "patchFiles": 1},
+                 {"format": written["format"], "patchFiles": written["patchFiles"]},
+                 "$.changes.export")
+    patch_text = patch_file.read_bytes().decode("utf-8")  # as written, line ends kept
+    if PATCH_HEADER not in patch_text or "^DEMO2 " not in patch_text:
+        raise ParityError("changes_patch_missing_the_edit")
+    compare_json(changes["patch"], patch_text, "$.changes.patchText")
+    export_button = wait_until(lambda: ui_object(command, "pluginManage_exportPack"), 20,
+                               "gui_export_pack_button_missing")
+    if not export_button.get("accessibleName"):
+        raise ParityError("gui_control_unnamed: pluginManage_exportPack")
+    report["gui"].append({"objectName": "pluginManage_exportPack",
+                          "accessibleName": export_button["accessibleName"]})
+
     # Python: klogg.app.command reaches the same operations.
-    python = run_python([("e15a_repositories", {"closed": CLOSED})])[0]
+    python = run_python([("e15a_repositories", {
+        "closed": CLOSED, "exportOutput": str(artifacts / "e16d-python.zip")})])[0]
     if python.get("errors"):
         raise ParityError(f"python_fixture_failed: {python['errors']}")
     final = surfaces.repositories()
@@ -366,6 +445,7 @@ def exercise_repositories(cli, command, catalog, artifacts, run_python):
                  "$.python.hostFeatures")
     # E16a2: Python sees the CLI's edit and resets the pack to its version as shipped.
     compare_json(PACK_EDITED, python["packEdits"], "$.python.packEdits")
+    compare_json(exported_contents, python.get("exportContents"), "$.python.exportContents")
     compare_json([], python["packEditsAfterReset"], "$.python.packEditsAfterReset")
     compare_json([], surfaces.pack_cli("pack_edits")["files"], "$.pack.edits.afterReset")
     cli("plugin_manage", "--plugin-operation", "disable", "--plugin-id", PACK_ID)

@@ -57,6 +57,10 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginsourcesection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packeditors.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/packeditors.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/packexport.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/packexport.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/packexportdialog.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/packexportdialog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginupdatenotices.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginupdatenotices.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewpackregistry.h

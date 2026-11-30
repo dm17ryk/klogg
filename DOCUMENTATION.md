@@ -257,6 +257,27 @@ update with conflicts fails and lists them; run it again with `"strategy": "keep
 `"take_theirs"`, or with `resolutions`. CILogg keeps each pack's history in a small local store;
 you never need Git.
 
+**Sending your changes back.** For a pack you edited, **View Changes…** on the Installed tab lists
+what differs from the installed version, item by item, and the whole patch. **Export Changes…**
+writes either a **Patch…** (a `.patch` file the pack's maintainer applies with `git apply
+changes.patch` in the pack's folder of the source repository) or a **Pack with a Raised
+Version…** (the pack with your changes, for example 1.0.0 becomes 1.0.1, as a zip to install or
+publish). From the CLI, MCP or Python: `pack_changes` and `pack_export_changes`.
+
+**Export as Pack.** To share your own items, click **Export as Pack…** on the Installed tab or in
+the previews dialog, the Predefined Filters dialog, the Highlighters dialog or the Actions and
+Responses windows. Check the items to share: your previews, filters, highlighter sets, actions,
+automatic responses and Lua files, the items of installed packs as they are now (with your edits),
+and any Lua or Python file you add. A preview brings the blocks it needs and a response the actions
+it runs. Give the pack an ID (such as `org.example.my-pack`), a name, a version and a description,
+and choose a **Zip…** or a new or empty **Folder…**. CILogg writes `plugin.json` with
+`"kind": "config-pack"` and the content files in the formats it imports; responses are written
+switched off, so on another computer they send nothing until turned on. Nothing from your
+preferences or session is included. Install the zip on another computer with **Install ZIP…** on
+the Installed tab, or publish the folder in a repository with `build_catalog.py` (`--os any --arch any`), as
+sections 2 and 3 describe. From the CLI, MCP or Python, `plugin_manage --plugin-operation
+pack_export` takes the same choices (see the [plugin SDK](docs/plugin-sdk.md#configuration-packs)).
+
 ### 2. Create your own repository
 
 **Public.** Any HTTPS static host serves `plugins.json` and the ZIPs: a GitHub repository

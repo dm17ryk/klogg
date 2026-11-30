@@ -101,13 +101,19 @@ HighlightersDialog::HighlightersDialog( QWidget* parent )
             "when they change the same lines." ) );
     packsButton_ = textButton( "packsButton", tr( "Packs..." ),
                                tr( "Install, update and manage configuration packs." ) );
+    exportPackButton_ = textButton(
+        "exportPackButton", tr( "Export as Pack..." ),
+        tr( "Share highlighter sets, yours or the packs' as they are now, as a configuration "
+            "pack." ) );
     copyPackSetButton_->setEnabled( false );
     editPackSetButton_->setVisible( false );
     packsButton_->setVisible( false );
+    exportPackButton_->setVisible( false );
     auto* packButtons = new QHBoxLayout;
     packButtons->addWidget( copyPackSetButton_ );
     packButtons->addWidget( editPackSetButton_ );
     packButtons->addWidget( packsButton_ );
+    packButtons->addWidget( exportPackButton_ );
     packButtons->addStretch();
     ui_->verticalLayout->addLayout( packButtons );
     connect( copyPackSetButton_, &QToolButton::clicked, this, &HighlightersDialog::copyPackSet );
@@ -115,6 +121,11 @@ HighlightersDialog::HighlightersDialog( QWidget* parent )
     connect( packsButton_, &QToolButton::clicked, this, [ this ] {
         if ( packsOpener_ ) {
             packsOpener_();
+        }
+    } );
+    connect( exportPackButton_, &QToolButton::clicked, this, [ this ] {
+        if ( packExporter_ ) {
+            packExporter_();
         }
     } );
     // A pack enabled, disabled, updated or edited meanwhile: its rows follow.
@@ -252,6 +263,12 @@ void HighlightersDialog::setPackItemEditor( PackItemEditor editor )
     packItemEditor_ = std::move( editor );
     editPackSetButton_->setVisible( static_cast<bool>( packItemEditor_ ) );
     updatePackButtons();
+}
+
+void HighlightersDialog::setPackExporter( std::function<void()> exporter )
+{
+    packExporter_ = std::move( exporter );
+    exportPackButton_->setVisible( static_cast<bool>( packExporter_ ) );
 }
 
 void HighlightersDialog::setPacksOpener( std::function<void()> opener )

@@ -19,6 +19,8 @@ public:
     explicit ImportPreviewsDialog( QWidget* parent = nullptr );
     // Shows Edit... for pack previews (design 4.6); without an editor the button stays hidden.
     void setPackItemEditor( PackItemEditor editor );
+    // Shows Export as Pack... (E16d, design 4.7); without an exporter the button stays hidden.
+    void setPackExporter( std::function<void()> exporter );
 
 private Q_SLOTS:
     void importPreviews();
@@ -44,6 +46,8 @@ private:
     QToolButton* clearButton_ = nullptr;
     QToolButton* copyButton_ = nullptr;
     QToolButton* editButton_ = nullptr;
+    QToolButton* exportPackButton_ = nullptr;
     PackItemEditor packItemEditor_;
+    std::function<void()> packExporter_;
     int pendingSelectionRow_ = -1;
 };

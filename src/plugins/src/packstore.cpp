@@ -4,6 +4,7 @@
 #include "log.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QStandardPaths>
 #include <QFile>
 #include <QFileInfo>
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <git2.h>
 #include <git2/sys/errors.h>
+#include <kzip.h>
 
 namespace cilogg::plugins {
 namespace {
@@ -621,6 +623,104 @@ QString PackStore::publish( const PackFiles& stored ) const
                            : QStringLiteral( "The change is saved, but the pack's files could not "
                                              "be written yet: %1" )
                                  .arg( error );
+}
+
+QByteArray PackStore::unifiedDiff( const QString& path, const std::optional<QByteArray>& before,
+                                   const std::optional<QByteArray>& after )
+{
+    if ( before == after ) {
+        return {};
+    }
+    ensureLibgit2();
+    git_diff_options options;
+    git_diff_options_init( &options, GIT_DIFF_OPTIONS_VERSION );
+    // Bytes that are not text still apply, as Git's binary patch.
+    options.flags = GIT_DIFF_SHOW_BINARY;
+    const auto name = path.toUtf8();
+    git_patch* patch = nullptr;
+    // A missing side (no buffer) makes the file added or deleted.
+    if ( git_patch_from_buffers( &patch, before ? before->constData() : nullptr,
+                                 before ? static_cast<size_t>( before->size() ) : 0, name.constData(),
+                                 after ? after->constData() : nullptr,
+                                 after ? static_cast<size_t>( after->size() ) : 0, name.constData(),
+                                 &options )
+         != 0 ) {
+        LOG_WARNING << "Pack diff failed path=" << path.toStdString() << " "
+                    << lastError( QStringLiteral( "diff" ) ).toStdString();
+        return {};
+    }
+    git_buf buffer = GIT_BUF_INIT;
+    QByteArray text;
+    if ( git_patch_to_buf( &buffer, patch ) == 0 ) {
+        text = QByteArray( buffer.ptr, static_cast<qsizetype>( buffer.size ) );
+    }
+    git_buf_dispose( &buffer );
+    git_patch_free( patch );
+    return text;
+}
+
+QString PackStore::checkOutput( const QString& output, const QString& suffix, bool folderAllowed,
+                                bool* isFile )
+{
+    if ( output.isEmpty() || !QDir::isAbsolutePath( output ) ) {
+        return folderAllowed
+                   ? QStringLiteral( "output is the absolute path of a folder or a %1 file." )
+                         .arg( suffix )
+                   : QStringLiteral( "output is the absolute path of a %1 file." ).arg( suffix );
+    }
+    const QFileInfo target( output );
+    *isFile = output.endsWith( suffix, Qt::CaseInsensitive );
+    if ( *isFile ) {
+        if ( target.isDir() ) {
+            return QStringLiteral( "The output is a folder: %1" )
+                .arg( QDir::toNativeSeparators( output ) );
+        }
+        return {};
+    }
+    if ( !folderAllowed ) {
+        return QStringLiteral( "The output must be a %1 file: %2" )
+            .arg( suffix, QDir::toNativeSeparators( output ) );
+    }
+    // A folder output is new or empty: nothing the user has there is replaced.
+    if ( target.exists()
+         && ( !target.isDir() || target.isSymLink()
+              || !QDir( output ).isEmpty( QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden
+                                          | QDir::System ) ) ) {
+        return QStringLiteral( "The output folder must be new or empty: %1" )
+            .arg( QDir::toNativeSeparators( output ) );
+    }
+    return {};
+}
+
+QString PackStore::writeOutput( const QString& staged, const QString& output, bool zip )
+{
+    if ( zip ) {
+        KZip archive( output );
+        if ( !archive.open( QIODevice::WriteOnly ) ) {
+            return QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) );
+        }
+        const QDir root( staged );
+        QDirIterator it( staged, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories );
+        QStringList paths;
+        while ( it.hasNext() ) {
+            paths.append( root.relativeFilePath( it.next() ) );
+        }
+        paths.sort();
+        bool ok = true;
+        for ( const auto& relative : paths ) {
+            ok = archive.addLocalFile( root.filePath( relative ), relative ) && ok;
+        }
+        ok = archive.close() && ok;
+        return ok ? QString{}
+                  : QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) );
+    }
+    if ( QFileInfo::exists( output ) && !clearFolder( output ) ) {
+        return QStringLiteral( "Cannot replace the empty folder %1." )
+            .arg( QDir::toNativeSeparators( output ) );
+    }
+    return renameFolder( staged, output )
+               ? QString{}
+               : QStringLiteral( "Cannot write %1." ).arg( QDir::toNativeSeparators( output ) );
 }
 
 QString PackStore::repairContent()

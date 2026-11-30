@@ -71,6 +71,8 @@ class HighlightersDialog : public QDialog {
     void setPackItemEditor( PackItemEditor editor );
     // Packs... opens the Plugins and Packs window.
     void setPacksOpener( std::function<void()> opener );
+    // Export as Pack... (E16d) opens Export as Pack at the highlighter sets.
+    void setPackExporter( std::function<void()> exporter );
 
   Q_SIGNALS:
     // Is emitted when new settings must be used
@@ -114,8 +116,10 @@ class HighlightersDialog : public QDialog {
     QToolButton* copyPackSetButton_ = nullptr;
     QToolButton* editPackSetButton_ = nullptr;
     QToolButton* packsButton_ = nullptr;
+    QToolButton* exportPackButton_ = nullptr;
     PackItemEditor packItemEditor_;
     std::function<void()> packsOpener_;
+    std::function<void()> packExporter_;
     // The pack sets the pack rows show, in row order.
     QList<ListedHighlighterSet> packRows_;
 
