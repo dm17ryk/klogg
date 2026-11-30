@@ -416,6 +416,23 @@ def exercise_repositories(cli, command, catalog, artifacts, run_python):
     if PATCH_HEADER not in patch_text or "^DEMO2 " not in patch_text:
         raise ParityError("changes_patch_missing_the_edit")
     compare_json(changes["patch"], patch_text, "$.changes.patchText")
+    # E16e1: Propose Changes is refused, the same on every surface, without confirm, for a pack
+    # installed from a folder (no source repository), and a GitHub token is refused from MCP.
+    for options in ({}, {"confirm": True}):
+        options_file = artifacts / f"e16e-propose-{len(options)}.json"
+        options_file.write_text(json.dumps(options), encoding="utf-8")
+        for name, refused in (
+                ("cli", cli("plugin_manage", "--plugin-operation", "pack_propose", "--plugin-id",
+                            PACK_ID, "--json-file", str(options_file), success=False)),
+                ("mcp", command("plugin_manage", {"plugin_operation": "pack_propose",
+                                                  "plugin_id": PACK_ID, "definition": options},
+                                success=False))):
+            if not refused:
+                raise ParityError(f"propose_not_refused: {name} {options}")
+    if not command("plugin_manage", {"plugin_operation": "github_sign_in",
+                                     "definition": {"method": "personal-access-token",
+                                                    "token": "x"}}, success=False):
+        raise ParityError("github_token_accepted_from_mcp")
     export_button = wait_until(lambda: ui_object(command, "pluginManage_exportPack"), 20,
                                "gui_export_pack_button_missing")
     if not export_button.get("accessibleName"):

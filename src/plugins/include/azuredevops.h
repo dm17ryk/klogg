@@ -55,6 +55,9 @@ QUrl azureDevOpsDownloadUrl( const QUrl& address );
 class CredentialScope {
 public:
     static CredentialScope forAzureDevOps( const AzureDevOpsLocation& location );
+    // E16e: one HTTPS host (and port), any path without "." or ".." segments; for the GitHub REST
+    // host, api.github.com.
+    static CredentialScope forHost( const QString& host, int port = 443 );
     bool contains( const QUrl& target ) const;
 
 private:

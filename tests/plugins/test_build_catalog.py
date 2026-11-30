@@ -146,6 +146,56 @@ class BuildCatalogTests(unittest.TestCase):
         with zipfile.ZipFile(self.root / "catalog/packages/org.example.other-2.1.0-beta.1.zip") as package:
             self.assertNotIn("tests/test_main.py", package.namelist())
 
+    def test_sources_json_writes_where_a_pack_is_authored(self):
+        # E16e: source_repository from sources.json reaches the catalog entry as it is.
+        repository = self.root / "repo"
+        plugin(repository / "packs/tool")
+        plugin(repository / "packs/plain", identifier="org.example.plain")
+        authored = {"url": "https://github.com/example/packs", "path": "packs/tool",
+                    "branch": "main"}
+        sources = repository / "sources.json"
+        write(sources, json.dumps({"packages": [
+            {"path": "packs/tool", "source_repository": authored},
+            {"path": "packs/plain"},
+        ]}))
+        self.assertEqual(self.run_script("--sources", sources, "--catalog", self.root / "catalog",
+                                         "--base-url", "https://example.com"), 0)
+        entries = {entry["id"]: entry for entry in self.catalog()["plugins"]}
+        self.assertEqual(entries["org.example.tool"]["source_repository"], authored)
+        self.assertNotIn("source_repository", entries["org.example.plain"])
+
+    def test_sources_json_refuses_a_source_repository_cilogg_would_refuse(self):
+        repository = self.root / "repo"
+        plugin(repository / "packs/tool")
+        good = {"url": "https://dev.azure.com/org/proj/_git/packs", "path": "", "branch": "main"}
+        bad = [
+            "https://github.com/example/packs",
+            dict(good, url="http://github.com/example/packs"),
+            dict(good, url="https://user@github.com/example/packs"),
+            dict(good, url="https://github.com/example/packs?x=1"),
+            dict(good, path="../outside"),
+            dict(good, path="/packs"),
+            dict(good, path="packs/"),
+            dict(good, branch="has space"),
+            dict(good, branch="a..b"),
+            dict(good, branch="-leading"),
+            dict(good, branch="topic.lock"),
+            dict(good, branch=""),
+            dict(good, extra="x"),
+            {"url": good["url"], "path": ""},
+        ]
+        sources = repository / "sources.json"
+        for value in bad:
+            with self.subTest(value=value):
+                write(sources, json.dumps({"packages": [
+                    {"path": "packs/tool", "source_repository": value}]}))
+                self.assertEqual(self.run_script("--sources", sources,
+                                                 "--catalog", self.root / "catalog",
+                                                 "--base-url", "https://example.com"), 1)
+        write(sources, json.dumps({"packages": [{"path": "packs/tool", "source_repository": good}]}))
+        self.assertEqual(self.run_script("--sources", sources, "--catalog", self.root / "catalog",
+                                         "--base-url", "https://example.com"), 0)
+
     def test_configuration_pack_lists_its_contents(self):
         folder = self.root / "pack"
         write(folder / "plugin.json", json.dumps({

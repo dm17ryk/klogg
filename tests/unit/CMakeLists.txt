@@ -32,6 +32,7 @@ add_executable(cilogg_tests
     configpack_test.cpp
     packmerge_test.cpp
     packexport_test.cpp
+    packpropose_test.cpp
     packeditors_test.cpp
     mcp_test.cpp
     configuration_test.cpp

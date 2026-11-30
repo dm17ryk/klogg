@@ -21,7 +21,9 @@
 #include <QSslSocket>
 #include <QTimer>
 #include <QtGlobal>
+#include <functional>
 #include <memory>
+#include <optional>
 
 #if QT_VERSION >= QT_VERSION_CHECK( 6, 4, 0 ) && QT_CONFIG( ssl )
 #include <QSslServer>
@@ -100,6 +102,7 @@ struct RecordedRequest {
     QByteArray method;
     QByteArray target;
     QMap<QByteArray, QByteArray> headers; // names in lower case
+    QByteArray body;                      // E16e: what a POST, PUT or PATCH sent
 };
 
 // Trusts the test certificate for the requests of the manager under test.
@@ -151,6 +154,9 @@ protected:
 class CatalogServer {
 public:
     QList<RecordedRequest> requests;
+    // E16e: answers before the routes when it gives one (a REST host whose answer depends on the
+    // query or the body); nothing falls back to the routes.
+    std::function<std::optional<Route>( const RecordedRequest& )> handler;
 
     CatalogServer()
     {
@@ -185,6 +191,13 @@ public:
         routes_[ path.toUtf8() ] = std::move( answer );
     }
 
+    // A route for one method only ("POST", "PATCH", ...), matched before the routes of any method
+    // (E16e: a REST host answers GET and POST of one path differently).
+    void route( const QByteArray& method, const QString& path, Route answer )
+    {
+        routes_[ method + ' ' + path.toUtf8() ] = std::move( answer );
+    }
+
     QList<RecordedRequest> requestsFor( const QByteArray& target ) const
     {
         QList<RecordedRequest> found;
@@ -203,10 +216,28 @@ private:
             auto buffer = std::make_shared<QByteArray>();
             QObject::connect( socket, &QSslSocket::readyRead, socket, [ this, socket, buffer ] {
                 buffer->append( socket->readAll() );
-                const auto end = buffer->indexOf( "\r\n\r\n" );
-                if ( end >= 0 ) {
-                    respond( socket, buffer->left( end ) );
-                    buffer->clear();
+                // Every complete request in the buffer: a client may send the next one on the same
+                // connection once an answer came.
+                for ( ;; ) {
+                    const auto end = buffer->indexOf( "\r\n\r\n" );
+                    if ( end < 0 ) {
+                        return;
+                    }
+                    // The body, as long as Content-Length says (none without it).
+                    const auto head = buffer->left( end );
+                    qsizetype length = 0;
+                    for ( const auto& line : head.split( '\n' ) ) {
+                        const auto trimmed = line.trimmed();
+                        if ( trimmed.toLower().startsWith( "content-length:" ) ) {
+                            length = trimmed.mid( 15 ).trimmed().toLongLong();
+                        }
+                    }
+                    if ( buffer->size() < end + 4 + length ) {
+                        return;
+                    }
+                    const auto body = buffer->mid( end + 4, length );
+                    buffer->remove( 0, end + 4 + length );
+                    respond( socket, head, body );
                 }
             } );
             QObject::connect( socket, &QSslSocket::disconnected, socket, &QObject::deleteLater );
@@ -216,9 +247,10 @@ private:
         }
     }
 
-    void respond( QSslSocket* socket, const QByteArray& head )
+    void respond( QSslSocket* socket, const QByteArray& head, const QByteArray& body = {} )
     {
         RecordedRequest request;
+        request.body = body;
         const auto lines = head.split( '\n' );
         const auto first = lines.value( 0 ).trimmed().split( ' ' );
         request.method = first.value( 0 );
@@ -232,17 +264,37 @@ private:
             }
         }
         requests.append( request );
-        auto path = request.target;
-        if ( !routes_.contains( path ) && path.contains( '?' ) ) {
-            path = path.left( path.indexOf( '?' ) );
+        // A route of this method, then of any method; each with the query string, then without.
+        const auto bare = request.target.contains( '?' )
+                              ? request.target.left( request.target.indexOf( '?' ) )
+                              : request.target;
+        Route answer{ 404, "not found", "text/plain", 0 };
+        const auto handled = handler ? handler( request ) : std::optional<Route>{};
+        if ( handled ) {
+            answer = *handled;
         }
-        const auto answer = routes_.value( path, Route{ 404, "not found", "text/plain", 0 } );
-        const auto send = [ socket, answer ] {
+        else {
+            for ( const auto& key : { request.method + ' ' + request.target,
+                                      request.method + ' ' + bare, request.target, bare } ) {
+                if ( routes_.contains( key ) ) {
+                    answer = routes_.value( key );
+                    break;
+                }
+            }
+        }
+        // A connection stays open for the client's next request (a new TLS handshake for every
+        // request made the HTTPS tests slow); an answer that redirects or refuses still closes it.
+        const auto keepOpen = answer.status < 300 && request.headers.value( "connection" ).toLower() != "close";
+        const auto send = [ socket, answer, keepOpen ] {
             const QByteArray reason = answer.status == 200   ? "OK"
+                                      : answer.status == 201 ? "Created"
                                       : answer.status == 203 ? "Non-Authoritative Information"
                                       : answer.status == 302 ? "Found"
                                       : answer.status == 401 ? "Unauthorized"
+                                      : answer.status == 403 ? "Forbidden"
                                       : answer.status == 404 ? "Not Found"
+                                      : answer.status == 409 ? "Conflict"
+                                      : answer.status == 422 ? "Unprocessable Entity"
                                                              : "Status";
             QByteArray extra;
             for ( const auto& [ name, value ] : answer.headers ) {
@@ -252,10 +304,13 @@ private:
                 = "HTTP/1.1 " + QByteArray::number( answer.status ) + ' ' + reason
                   + "\r\nContent-Type: " + answer.contentType
                   + "\r\nContent-Length: " + QByteArray::number( answer.body.size() ) + extra
-                  + "\r\nConnection: close\r\n\r\n" + answer.body;
+                  + ( keepOpen ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n" )
+                  + answer.body;
             socket->write( response );
             socket->flush();
-            socket->disconnectFromHost();
+            if ( !keepOpen ) {
+                socket->disconnectFromHost();
+            }
         };
         if ( answer.delayMs > 0 ) {
             QTimer::singleShot( answer.delayMs, socket, send );

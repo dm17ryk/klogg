@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "packexportdialog.h"
 
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -19,7 +20,9 @@
 #include <QRegularExpression>
 #include <QSplitter>
 #include <QTreeWidget>
+#include <QUrl>
 #include <QVBoxLayout>
+#include <optional>
 
 #include "log.h"
 #include "packexport.h"
@@ -491,5 +494,248 @@ void openPackChanges( QWidget* parent, Executor executor, const QString& packId,
                       } );
     dialog.resize( 900, 600 );
     dialog.exec();
+}
+
+namespace {
+// Sign In to GitHub (decided on 2026-11-30): the Git Credential Manager, or a fine-grained token
+// with Contents and Pull requests read and write. Runs github_sign_in; `done` gets true on success.
+void signInToGitHub( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
+                     Executor executor, std::function<void( bool )> done )
+{
+    QMessageBox choice( QMessageBox::Question, PackExportDialog::tr( "Sign In to GitHub" ),
+                        PackExportDialog::tr( "Propose Changes needs a GitHub sign-in with write "
+                                              "access to the pack's repository. Sign in through "
+                                              "the Git Credential Manager, or with a fine-grained "
+                                              "personal access token that has Contents and Pull "
+                                              "requests read and write on that repository." ),
+                        QMessageBox::Cancel, parent );
+    choice.setObjectName( QStringLiteral( "githubSignInChoice" ) );
+    auto* manager_ = choice.addButton( PackExportDialog::tr( "Git Credential Manager" ),
+                                       QMessageBox::AcceptRole );
+    auto* token = choice.addButton( PackExportDialog::tr( "Personal Access Token..." ),
+                                    QMessageBox::AcceptRole );
+    choice.exec();
+    QVariantMap options;
+    if ( choice.clickedButton() == manager_ ) {
+        options = { { "method", "git-credential-manager" } };
+    }
+    else if ( choice.clickedButton() == token ) {
+        bool ok = false;
+        const auto entered = QInputDialog::getText( parent, PackExportDialog::tr( "GitHub Token" ),
+                                                    PackExportDialog::tr( "Personal access token:" ),
+                                                    QLineEdit::Password, {}, &ok );
+        if ( !ok || entered.trimmed().isEmpty() ) {
+            done( false );
+            return;
+        }
+        options = { { "method", "personal-access-token" }, { "token", entered.trimmed() } };
+    }
+    else {
+        done( false );
+        return;
+    }
+    const auto started = executor( changesRequest( "github_sign_in", {}, options ) );
+    if ( !started.ok() ) {
+        QMessageBox::warning( parent, PackExportDialog::tr( "Sign In to GitHub" ), started.message );
+        done( false );
+        return;
+    }
+    QPointer<QWidget> owner( parent );
+    followJob( parent, manager, started.payload.value( "jobId" ).toString(),
+               [ owner, done ]( const QVariantMap& job ) {
+                   // Nothing more once the window is gone (Codex review of #237).
+                   if ( !owner ) {
+                       return;
+                   }
+                   const bool ok = job.value( "state" ) == QLatin1String( "completed" );
+                   if ( !ok ) {
+                       QMessageBox::warning( owner, PackExportDialog::tr( "Sign In to GitHub" ),
+                                             job.value( "error" ).toString() );
+                   }
+                   done( ok );
+               } );
+}
+
+// The confirmation (design 4.8: target repository, branch name, changed items); the title and
+// description as edited, or nothing when cancelled.
+std::optional<QPair<QString, QString>> confirmProposal( QWidget* parent, const QString& packName,
+                                                        const QVariantMap& plan )
+{
+    QDialog dialog( parent );
+    dialog.setObjectName( QStringLiteral( "packProposeDialog" ) );
+    dialog.setWindowTitle( PackExportDialog::tr( "Propose Changes to %1" ).arg( packName ) );
+    auto* layout = new QVBoxLayout( &dialog );
+    const auto path = plan.value( "path" ).toString();
+    auto* where = new QLabel(
+        PackExportDialog::tr( "A new branch <b>%1</b> in <b>%2</b>%3, from <b>%4</b>, with one "
+                              "commit of these changes, and a pull request into <b>%4</b>:" )
+            .arg( plan.value( "branch" ).toString().toHtmlEscaped(),
+                  plan.value( "repository" ).toString().toHtmlEscaped(),
+                  path.isEmpty() ? QString{}
+                                 : PackExportDialog::tr( " (folder %1)" ).arg( path.toHtmlEscaped() ),
+                  plan.value( "baseBranch" ).toString().toHtmlEscaped() ),
+        &dialog );
+    where->setWordWrap( true );
+    layout->addWidget( where );
+    auto* items = new QListWidget( &dialog );
+    items->setObjectName( QStringLiteral( "packProposeItems" ) );
+    items->setAccessibleName( PackExportDialog::tr( "Changed items" ) );
+    for ( const auto& entry : plan.value( "items" ).toList() ) {
+        const auto item = entry.toMap();
+        items->addItem( QStringLiteral( "%1 %2 (%3)" ).arg( item.value( "kind" ).toString(),
+                                                            item.value( "item" ).toString(),
+                                                            item.value( "state" ).toString() ) );
+    }
+    layout->addWidget( items );
+    auto* form = new QFormLayout;
+    auto* title = new QLineEdit( plan.value( "title" ).toString(), &dialog );
+    title->setObjectName( QStringLiteral( "packProposeTitle" ) );
+    title->setAccessibleName( PackExportDialog::tr( "Pull request title" ) );
+    auto* description = new QPlainTextEdit( plan.value( "description" ).toString(), &dialog );
+    description->setObjectName( QStringLiteral( "packProposeDescription" ) );
+    description->setAccessibleName( PackExportDialog::tr( "Pull request description" ) );
+    form->addRow( PackExportDialog::tr( "Title:" ), title );
+    form->addRow( PackExportDialog::tr( "Description:" ), description );
+    layout->addLayout( form );
+    auto* buttons = new QDialogButtonBox( QDialogButtonBox::Cancel, &dialog );
+    auto* propose = buttons->addButton( PackExportDialog::tr( "Propose" ), QDialogButtonBox::AcceptRole );
+    propose->setObjectName( QStringLiteral( "packProposeConfirm" ) );
+    propose->setDefault( true );
+    QObject::connect( buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept );
+    QObject::connect( buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject );
+    layout->addWidget( buttons );
+    dialog.resize( 640, 520 );
+    if ( dialog.exec() != QDialog::Accepted ) {
+        return std::nullopt;
+    }
+    return QPair<QString, QString>{ title->text().trimmed(), description->toPlainText() };
+}
+} // namespace
+
+void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
+                         Executor executor, const QString& packId, const QString& packName,
+                         const QString& version, std::function<void( const QString& )> status )
+{
+    QPointer<QWidget> owner( parent );
+    // What failed, said once: sign in and try again, offer Export Changes, or update first.
+    const auto failed = [ owner, manager, executor, packId, packName, version,
+                          status ]( const QVariantMap& job, auto retry ) {
+        if ( !owner ) {
+            return;
+        }
+        const auto result = job.value( "result" ).toMap();
+        const auto error = job.value( "error" ).toString();
+        if ( result.value( "signInNeeded" ).toBool()
+             && result.value( "host" ) == QLatin1String( "github.com" ) ) {
+            signInToGitHub( owner, manager, executor, [ owner, retry ]( bool signedIn ) {
+                if ( signedIn && owner ) {
+                    retry();
+                }
+            } );
+            return;
+        }
+        if ( result.value( "previewOutdated" ).toBool() ) {
+            QMessageBox::information( owner, PackExportDialog::tr( "Propose Changes" ),
+                                      PackExportDialog::tr( "The pack's source changed since the "
+                                                            "preview. Review the proposal again." ) );
+            retry();
+            return;
+        }
+        if ( result.value( "exportChanges" ).toBool() ) {
+            if ( QMessageBox::question( owner, PackExportDialog::tr( "Propose Changes" ),
+                                        error + QStringLiteral( "\n\n" )
+                                            + PackExportDialog::tr( "Export your changes now?" ) )
+                 == QMessageBox::Yes ) {
+                const auto done = exportPackChanges( owner, executor, packId, packName, version );
+                if ( !done.isEmpty() ) {
+                    status( done );
+                }
+            }
+            return;
+        }
+        QString details;
+        for ( const auto& entry : result.value( "conflicts" ).toList() ) {
+            const auto conflict = entry.toMap();
+            details += QStringLiteral( "\n- %1 %2" ).arg( conflict.value( "item" ).toString(),
+                                                          conflict.value( "field" ).toString() );
+        }
+        QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), error + details );
+        status( error );
+    };
+    // The flow keeps itself alive only through the jobs it waits for: the function holds a weak
+    // reference to itself, each pending callback a strong one (Codex review of #237).
+    const auto flow = std::make_shared<std::function<void()>>();
+    const std::weak_ptr<std::function<void()>> weakPropose = flow;
+    *flow = [ owner, manager, executor, packId, packName, status, failed, weakPropose ] {
+        const auto propose = weakPropose.lock();
+        if ( !propose || !owner ) {
+            return;
+        }
+        const auto preview = executor( changesRequest( "pack_propose", packId, { { "preview", true } } ) );
+        if ( !preview.ok() ) {
+            if ( owner ) {
+                QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), preview.message );
+            }
+            status( preview.message );
+            return;
+        }
+        status( PackExportDialog::tr( "Reading the pack's source repository..." ) );
+        followJob( owner, manager, preview.payload.value( "jobId" ).toString(),
+                   [ owner, manager, executor, packId, packName, status, failed,
+                     propose ]( const QVariantMap& job ) {
+                       if ( !owner ) {
+                           return;
+                       }
+                       if ( job.value( "state" ) != QLatin1String( "completed" ) ) {
+                           failed( job, [ propose ] { ( *propose )(); } );
+                           return;
+                       }
+                       const auto chosen = confirmProposal( owner, packName, job.value( "result" ).toMap() );
+                       if ( !chosen ) {
+                           status( {} );
+                           return;
+                       }
+                       // Bound to what the confirmation showed: a source that moved since makes
+                       // the proposal stop and preview again (Codex review of #237).
+                       const auto started = executor( changesRequest(
+                           "pack_propose", packId,
+                           { { "confirm", true },
+                             { "title", chosen->first },
+                             { "description", chosen->second },
+                             { "plan", job.value( "result" ).toMap().value( "plan" ) } } ) );
+                       if ( !started.ok() ) {
+                           QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), started.message );
+                           return;
+                       }
+                       status( PackExportDialog::tr( "Proposing your changes..." ) );
+                       followJob( owner, manager, started.payload.value( "jobId" ).toString(),
+                                  [ owner, status, failed, propose ]( const QVariantMap& done ) {
+                                      if ( !owner ) {
+                                          return;
+                                      }
+                                      if ( done.value( "state" ) != QLatin1String( "completed" ) ) {
+                                          failed( done, [ propose ] { ( *propose )(); } );
+                                          return;
+                                      }
+                                      const auto url = done.value( "result" ).toMap().value( "pullRequest" ).toString();
+                                      status( PackExportDialog::tr( "Pull request opened: %1" ).arg( url ) );
+                                      QMessageBox box( QMessageBox::Information,
+                                                       PackExportDialog::tr( "Propose Changes" ),
+                                                       PackExportDialog::tr( "The pull request is open:<br><a href=\"%1\">%1</a>" )
+                                                           .arg( url.toHtmlEscaped() ),
+                                                       QMessageBox::Ok, owner );
+                                      box.setObjectName( QStringLiteral( "packProposeDone" ) );
+                                      box.setTextFormat( Qt::RichText );
+                                      box.setTextInteractionFlags( Qt::TextBrowserInteraction );
+                                      auto* open = box.addButton( PackExportDialog::tr( "Open Pull Request" ),
+                                                                  QMessageBox::ActionRole );
+                                      box.exec();
+                                      if ( box.clickedButton() == open ) {
+                                          QDesktopServices::openUrl( QUrl( url ) );
+                                      }
+                                  } );
+                   } );
+    };
+    ( *flow )();
 }
 } // namespace pluginsui
