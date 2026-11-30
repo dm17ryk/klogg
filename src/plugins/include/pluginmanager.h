@@ -347,15 +347,24 @@ private:
     void proposeFetchFiles( const std::shared_ptr<ProposeState>& state, ProposeStep next );
     void proposePlan( const std::shared_ptr<ProposeState>& state, ProposeStep next );
     void proposeFreeBranch( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void noteBranchInJob( const std::shared_ptr<ProposeState>& state );
     void proposeWriteGitHub( const std::shared_ptr<ProposeState>& state );
     void proposeWriteAzure( const std::shared_ptr<ProposeState>& state );
+    // No default for `outcome`: a nested struct with member initializers cannot be a default
+    // argument inside its own class on GCC and Clang (independent review of #237).
+    void proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error );
     void proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error,
-                      const RestOutcome& outcome = {}, const QVariantMap& extra = {} );
+                      const RestOutcome& outcome, const QVariantMap& extra = {} );
     // A REST call of the proposal: its error ends the job; otherwise `next` gets the JSON object.
     void proposeCall( const std::shared_ptr<ProposeState>& state, const QByteArray& method,
                       const QString& url, const QJsonObject& body, qint64 limit,
                       std::function<void( const QJsonObject& answer, int status )> next,
                       const QList<int>& acceptedErrors = {} );
+    // The call that creates the branch (GitHub ref, Azure DevOps push): without a definitive answer
+    // the branch may exist, so the outcome is reported as unknown with the branch's name.
+    void proposeBranchWrite( const std::shared_ptr<ProposeState>& state, const QString& url,
+                             const QJsonObject& body,
+                             std::function<void( const QJsonObject& answer )> written );
     // After the branch is written: the pull request, or, when the host refuses it, the branch
     // removed again (`removeBranch` gets a callback with its outcome) before the job fails.
     void proposePullRequest( const std::shared_ptr<ProposeState>& state, const QString& url,

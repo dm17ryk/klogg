@@ -150,6 +150,9 @@ TEST_CASE( "GitHub addresses and the branch names Propose gives", "[plugins][E16
     CHECK( authorizationForGitHubToken( "abc" ) == "Bearer abc" );
 }
 
+// The fixture needs the local TLS server (Qt 6.4 or newer with SSL): without it, only the cases
+// above build (independent review of #237).
+#ifdef CILOGG_TEST_HTTPS_SERVER
 namespace {
 constexpr auto ProposedPack = "org.example.pack";
 
@@ -240,6 +243,10 @@ struct ProposeFixture {
     int failPulls = 0;             // a status the pull request request answers with
     QString otherBranch;           // another source branch with the same tip as main
     bool refuseRefUpdate = false;  // Azure DevOps answers 200 with success: false to a ref update
+    QString extraTreeEntry;        // another file name in the pack's folder on GitHub
+    int failBranchWrite = 0;       // a status the GitHub ref or Azure DevOps push answers with
+    bool redirectWrites = false;   // GitHub answers every write with a redirect to another host
+    int failReads = 0;             // a status the GitHub commit read answers with
 
     explicit ProposeFixture( const QJsonValue& sourceRepository )
     {
@@ -385,11 +392,27 @@ struct ProposeFixture {
                        ? std::optional<testhttps::Route>( json( 200, { { "ref", branch } } ) )
                        : std::optional<testhttps::Route>( json( 404, { { "message", "Not Found" } } ) );
         }
+        if ( failReads && path == repo + "/git/commits/c1" ) {
+            return json( failReads, { { "message", "API rate limit exceeded" } } );
+        }
+        if ( redirectWrites && request.method == "POST" && path.startsWith( repo ) ) {
+            return testhttps::Route{ 302, {}, "text/plain", 0,
+                                     { { "Location", "https://redirect.example.test/stolen" } } };
+        }
+        if ( failBranchWrite && request.method == "POST"
+             && ( path == repo + "/git/refs" || path == "/org/proj/_apis/git/repositories/packs/pushes" ) ) {
+            return json( failBranchWrite, { { "message", "branch write failed" } } );
+        }
         if ( path == repo + "/git/commits/c1" ) {
             return json( 200, { { "tree", QJsonObject{ { "sha", "t1" } } } } );
         }
         if ( path == repo + "/git/trees/t1" ) {
             QJsonArray tree{ QJsonObject{ { "path", "README.md" }, { "type", "blob" }, { "sha", "r" } } };
+            if ( !extraTreeEntry.isEmpty() ) {
+                tree.append( QJsonObject{ { "path", "packs/example/" + extraTreeEntry },
+                                          { "type", "blob" },
+                                          { "sha", "x" } } );
+            }
             for ( auto file = tip.cbegin(); file != tip.cend(); ++file ) {
                 tree.append( QJsonObject{ { "path", "packs/example/" + file.key() },
                                           { "type", "blob" },
@@ -488,6 +511,7 @@ QString todaysBranch( int attempt = 1 )
     return proposeBranchName( "Jane.Doe", ProposedPack, QDate::currentDate(), attempt );
 }
 } // namespace
+#endif // CILOGG_TEST_HTTPS_SERVER
 
 TEST_CASE( "Propose Changes opens a pull request on GitHub with the changed pack files",
            "[plugins][E16][E16e][https]" )
@@ -834,5 +858,115 @@ TEST_CASE( "Propose Changes pushes a branch and opens a pull request on Azure De
                                                    RequestOriginGui ) );
     CHECK( expired[ "state" ] == "failed" );
     REQUIRE( waitUntil( [ &git ] { return git.verbs().contains( "reject" ); } ) );
+#endif
+}
+
+#ifdef CILOGG_TEST_HTTPS_SERVER
+namespace {
+// A credential store whose writes fail (a locked keychain, say).
+class FailingPatStore final : public MemoryPatStore {
+public:
+    void write( const QString&, const QByteArray&, Done done ) override
+    {
+        done( { QStringLiteral( "The credential store is locked." ), false } );
+    }
+};
+} // namespace
+#endif
+
+TEST_CASE( "Propose Changes refuses unsafe source names and redirects, and tells what it cannot know",
+           "[plugins][E16][E16e][https]" )
+{
+#ifdef CILOGG_TEST_HTTPS_SERVER
+    // Independent review of #237.
+    ProposeFixture fixture( GitHubSource );
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    fixture.editFilter( "edited" );
+    fixture.signInToGitHub();
+    const auto preview = [ &fixture ] {
+        return finishedJob( *fixture.manager,
+                            fixture.manager->manage( "pack_propose", ProposedPack, { { "preview", true } } ) );
+    };
+    const auto confirm = [ &fixture ] {
+        return finishedJob( *fixture.manager,
+                            fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
+    };
+    // A file name of the source that would write outside the temporary folder, or to a device or
+    // an alternate data stream, refuses the proposal before anything is written to disk.
+    for ( const auto* unsafe : { "lua\\..\\..\\..\\evil.bat", "CON.lua", "notes.txt:stream", "a/../b",
+                                 "trailing." } ) {
+        INFO( unsafe );
+        fixture.extraTreeEntry = QString::fromLatin1( unsafe );
+        const auto refused = preview();
+        CHECK( refused[ "state" ] == "failed" );
+        CHECK( refused[ "error" ].toString().contains( "does not accept" ) );
+    }
+    CHECK( !QFileInfo::exists( QDir( fixture.temp.path() ).filePath( "evil.bat" ) ) );
+    fixture.extraTreeEntry.clear();
+
+    // A 403 to a read (a rate limit) is not "no write access".
+    fixture.failReads = 403;
+    const auto limited = preview();
+    CHECK( limited[ "state" ] == "failed" );
+    CHECK( !limited[ "result" ].toMap().contains( "forbidden" ) );
+    CHECK( limited[ "error" ].toString().contains( "403" ) );
+    CHECK( !limited[ "error" ].toString().contains( "Export Changes" ) );
+    fixture.failReads = 0;
+
+    // A write answered with a redirect is not sent on, and the token never reaches the other host.
+    fixture.network.hostToLocalPort.insert( "redirect.example.test", fixture.server.port() );
+    fixture.redirectWrites = true;
+    const auto redirected = confirm();
+    CHECK( redirected[ "state" ] == "failed" );
+    CHECK( redirected[ "error" ].toString().contains( "redirect" ) );
+    CHECK( fixture.server.requestsFor( "/stolen" ).isEmpty() );
+    fixture.redirectWrites = false;
+
+    // The branch write without a definitive answer: the branch may exist, so it is named; a
+    // refusal created nothing.
+    fixture.failBranchWrite = 502;
+    const auto unknown = confirm();
+    CHECK( unknown[ "state" ] == "failed" );
+    CHECK( unknown[ "result" ].toMap()[ "branchUnknown" ] == true );
+    CHECK( unknown[ "result" ].toMap()[ "leftBranch" ] == todaysBranch() );
+    fixture.failBranchWrite = 422;
+    const auto refusedWrite = confirm();
+    CHECK( refusedWrite[ "state" ] == "failed" );
+    CHECK( !refusedWrite[ "result" ].toMap().contains( "branchUnknown" ) );
+    fixture.failBranchWrite = 0;
+#endif
+}
+
+TEST_CASE( "A GitHub token the store cannot keep leaves the sign-in that worked",
+           "[plugins][E16][E16e][https]" )
+{
+#ifdef CILOGG_TEST_HTTPS_SERVER
+    // Independent review of #237: the sign-in method switches only once the token is stored.
+    ProposeFixture fixture( GitHubSource );
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    fixture.editFilter( "edited" );
+    testgit::FakeGit git( "basic", "gcm-token" );
+    const auto gcm = finishedJob(
+        *fixture.manager, fixture.manager->manage( "github_sign_in", {}, { { "method", "git-credential-manager" } },
+                                                   RequestOriginGui ) );
+    REQUIRE( gcm[ "state" ] == "completed" );
+    fixture.manager->setPatStore( std::make_unique<FailingPatStore>() );
+    const auto token = finishedJob(
+        *fixture.manager, fixture.manager->manage( "github_sign_in", {},
+                                                   { { "method", "personal-access-token" }, { "token", "new" } },
+                                                   RequestOriginCli ) );
+    CHECK( token[ "state" ] == "failed" );
+    CHECK( token[ "error" ].toString().contains( "locked" ) );
+    // The proposal still signs in through the Git Credential Manager.
+    const auto preview = finishedJob(
+        *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "preview", true } } ) );
+    INFO( preview.value( "error" ).toString().toStdString() );
+    CHECK( preview[ "state" ] == "completed" );
 #endif
 }

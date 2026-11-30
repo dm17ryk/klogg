@@ -109,7 +109,9 @@ void PluginManager::restCall( const QByteArray& method, const QString& url, cons
                      outcome.signInNeeded = true;
                      outcome.error = QStringLiteral( "Sign-in needed." );
                  }
-                 else if ( outcome.status == 403 ) {
+                 // "No write access" only for a write: a 403 to a read is a rate limit, single
+                 // sign-on enforcement or a missing read permission (independent review of #237).
+                 else if ( outcome.status == 403 && method != "GET" ) {
                      outcome.forbidden = true;
                      outcome.error = QStringLiteral( "No write access (HTTP 403)." );
                  }

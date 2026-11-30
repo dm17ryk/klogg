@@ -22,11 +22,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+#include <algorithm>
 
 namespace cilogg::plugins {
 namespace {
@@ -88,10 +90,37 @@ QMap<QString, QByteArray> folderFiles( const QString& folder )
     return files;
 }
 
+// A file name from the source repository that is safe to write below a local folder (independent
+// review of #237): relative, "/"-separated, no "\" (a separator on Windows), ":" (drives,
+// alternate data streams), "." or ".." parts, control characters or Windows device names.
+bool safeRemotePath( const QString& path )
+{
+    if ( path.isEmpty() || path.size() > 512 || path.startsWith( '/' ) || path.contains( '\\' )
+         || path.contains( ':' ) ) {
+        return false;
+    }
+    static const QRegularExpression device( QStringLiteral( "^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?$" ),
+                                            QRegularExpression::CaseInsensitiveOption );
+    const auto parts = path.split( '/' );
+    return std::none_of( parts.cbegin(), parts.cend(), []( const QString& part ) {
+        return part.isEmpty() || part == QLatin1String( "." ) || part == QLatin1String( ".." )
+               || part.endsWith( '.' ) || part.endsWith( ' ' ) || device.match( part ).hasMatch()
+               || std::any_of( part.cbegin(), part.cend(),
+                               []( QChar c ) { return c.unicode() < 0x20 || c.unicode() == 0x7f; } );
+    } );
+}
+
 QString writeFiles( const QString& folder, const QMap<QString, QByteArray>& files )
 {
+    const auto root = QDir::cleanPath( QDir( folder ).absolutePath() ) + '/';
     for ( auto file = files.cbegin(); file != files.cend(); ++file ) {
         const auto path = QDir( folder ).filePath( file.key() );
+        // Never outside the folder, whatever a name says.
+        if ( !safeRemotePath( file.key() )
+             || !QDir::cleanPath( QFileInfo( path ).absoluteFilePath() ).startsWith( root ) ) {
+            return QStringLiteral( "The source holds a file name CILogg does not accept: %1" )
+                .arg( file.key().left( 128 ) );
+        }
         QDir().mkpath( QFileInfo( path ).absolutePath() );
         QFile out( path );
         if ( !out.open( QIODevice::WriteOnly ) || out.write( file.value() ) != file.value().size() ) {
@@ -328,6 +357,11 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
     return job( state->jobId );
 }
 
+void PluginManager::proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error )
+{
+    proposeFail( state, error, RestOutcome{}, {} );
+}
+
 void PluginManager::proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error,
                                  const RestOutcome& outcome, const QVariantMap& extra )
 {
@@ -538,6 +572,13 @@ void PluginManager::proposeReadTip( const std::shared_ptr<ProposeState>& state, 
                                     const auto path = item.value( "path" ).toString();
                                     if ( item.value( "type" ) == QLatin1String( "blob" )
                                          && path.startsWith( prefix ) ) {
+                                        if ( !safeRemotePath( path.mid( prefix.size() ) ) ) {
+                                            proposeFail( state, QStringLiteral( "The source holds a file "
+                                                                                "name CILogg does not "
+                                                                                "accept: %1" )
+                                                                    .arg( path.left( 128 ) ) );
+                                            return;
+                                        }
                                         state->fileRefs.insert( path.mid( prefix.size() ),
                                                                 item.value( "sha" ).toString() );
                                         state->fileModes.insert( path.mid( prefix.size() ),
@@ -588,6 +629,13 @@ void PluginManager::proposeReadTip( const std::shared_ptr<ProposeState>& state, 
                                      path.remove( 0, 1 );
                                  }
                                  if ( !item.value( "isFolder" ).toBool() && path.startsWith( prefix ) ) {
+                                     if ( !safeRemotePath( path.mid( prefix.size() ) ) ) {
+                                         proposeFail( state, QStringLiteral( "The source holds a file "
+                                                                             "name CILogg does not "
+                                                                             "accept: %1" )
+                                                                 .arg( path.left( 128 ) ) );
+                                         return;
+                                     }
                                      state->fileRefs.insert( path.mid( prefix.size() ),
                                                              item.value( "path" ).toString() );
                                  }
@@ -845,8 +893,19 @@ void PluginManager::proposeFreeBranch( const std::shared_ptr<ProposeState>& stat
                  } );
 }
 
+void PluginManager::noteBranchInJob( const std::shared_ptr<ProposeState>& state )
+{
+    // A job cancelled while it writes still says which branch it was writing (independent review
+    // of #237): get_plugin_job shows its context.
+    const auto it = jobs_.find( state->jobId );
+    if ( it != jobs_.end() ) {
+        it->second.context.insert( QStringLiteral( "branch" ), state->branch );
+    }
+}
+
 void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& state )
 {
+    noteBranchInJob( state );
     const auto api = state->github->apiAddress();
     // One blob per changed file, then the tree on the tip's, the commit, the branch and the PR.
     const auto pending = state->changed.keys();
@@ -881,11 +940,10 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                   { "parents", QJsonArray{ state->tipCommit } } },
                 MaxAnswerBytes, [ this, state, api ]( const QJsonObject& commit, int ) {
                     const auto sha = commit.value( "sha" ).toString();
-                    proposeCall(
-                        state, "POST", api + QStringLiteral( "/git/refs" ),
+                    proposeBranchWrite(
+                        state, api + QStringLiteral( "/git/refs" ),
                         { { "ref", QStringLiteral( "refs/heads/" ) + state->branch }, { "sha", sha } },
-                        MaxAnswerBytes,
-                        [ this, state, api ]( const QJsonObject&, int ) {
+                        [ this, state, api ]( const QJsonObject& ) {
                             proposePullRequest(
                                 state, api + QStringLiteral( "/pulls" ),
                                 { { "title", state->title },
@@ -915,6 +973,34 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                         } );
                 } );
         } );
+}
+
+void PluginManager::proposeBranchWrite( const std::shared_ptr<ProposeState>& state,
+                                        const QString& url, const QJsonObject& body,
+                                        std::function<void( const QJsonObject& )> written )
+{
+    restCall( "POST", url, QJsonDocument( body ).toJson( QJsonDocument::Compact ), MaxAnswerBytes,
+              state->jobId,
+              [ this, state, written ]( const QByteArray& bytes, const RestOutcome& outcome ) {
+                  if ( outcome.error.isEmpty() ) {
+                      written( QJsonDocument::fromJson( bytes ).object() );
+                      return;
+                  }
+                  rejectRefusedCredential( state, outcome );
+                  // A refusal (4xx) created nothing. Without an answer, or with a server error,
+                  // the branch may exist (independent review of #237).
+                  if ( outcome.status >= 400 && outcome.status < 500 ) {
+                      proposeFail( state, outcome.error, outcome );
+                      return;
+                  }
+                  proposeFail( state,
+                               QStringLiteral( "It is not known whether the branch %1 was created "
+                                               "(%2): look for it in the repository before proposing "
+                                               "again." )
+                                   .arg( state->branch, outcome.error ),
+                               RestOutcome{}, { { "branchUnknown", true }, { "leftBranch", state->branch } } );
+              },
+              state->auth );
 }
 
 void PluginManager::proposePullRequest( const std::shared_ptr<ProposeState>& state,
@@ -989,9 +1075,10 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                          { "comment", state->title + QStringLiteral( "\n\n" ) + state->description },
                          { "parents", QJsonArray{ state->tipCommit } },
                          { "changes", changes } } } } };
-    proposeCall(
-        state, "POST", state->azureApi + QStringLiteral( "/pushes?api-version=7.1" ), push,
-        MaxAnswerBytes, [ this, state ]( const QJsonObject& pushed, int ) {
+    noteBranchInJob( state );
+    proposeBranchWrite(
+        state, state->azureApi + QStringLiteral( "/pushes?api-version=7.1" ), push,
+        [ this, state ]( const QJsonObject& pushed ) {
             const auto newCommit = pushed.value( "refUpdates" )
                                        .toArray()
                                        .first()
@@ -1110,19 +1197,25 @@ Result PluginManager::githubSignIn( const QVariantMap& options, const QString& o
                           return;
                       }
                       const auto login = QJsonDocument::fromJson( bytes ).object().value( "login" ).toString();
-                      settings_.setValue( GitHubCredentialKey, method );
                       if ( method == CredentialSourceGitCredentialManager ) {
+                          settings_.setValue( GitHubCredentialKey, method );
                           GitCredentialHelper::approve( gitExecutable(), *credential, this );
                           finishJob( jobId, {}, { { "login", login }, { "method", method } } );
                           return;
                       }
                       if ( keep.isEmpty() ) {
+                          settings_.setValue( GitHubCredentialKey, method );
                           finishJob( jobId, {}, { { "login", login }, { "method", method } } );
                           return;
                       }
-                      // The token is stored only once it works.
+                      // The token is stored only once it works, and the method switches only once
+                      // it is stored (independent review of #237): a failed store keeps the sign-in
+                      // that worked before.
                       patStore_->write( gitHubTokenKey(), keep,
                                         [ this, jobId, login, method ]( PatStore::Status status ) {
+                                            if ( status.error.isEmpty() ) {
+                                                settings_.setValue( GitHubCredentialKey, method );
+                                            }
                                             finishJob( jobId, status.error,
                                                        { { "login", login },
                                                          { "method", method },
