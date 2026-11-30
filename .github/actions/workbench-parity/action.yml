@@ -80,6 +80,15 @@ runs:
             --cache "$CILOGG_BUILD_ROOT/CMakeCache.txt" --backend "$EXPECTED_BACKEND" \
             --artifacts "$CILOGG_BUILD_ROOT/reports/workbench-native"
         fi
+    - name: Commander thin client and call latency
+      if: ${{ runner.os == 'Windows' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        # #245: a Commander call starts no GUI and answers within its budget.
+        python tests/mcp/commander_latency.py \
+          --executable "$CILOGG_BUILD_ROOT/output/cilogg.exe" \
+          --artifacts "$CILOGG_BUILD_ROOT/reports/workbench-commander-latency"
     - name: Native GUI service and sampled-memory budgets
       if: ${{ inputs.native-benchmarks == 'true' }}
       shell: bash
