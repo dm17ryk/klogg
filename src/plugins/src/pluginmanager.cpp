@@ -1289,14 +1289,29 @@ Result PluginManager::manage( const QString& operation, const QString& id,
     }
     // How a pack install or update merges with the local edits: refused elsewhere rather than
     // ignored, so a call never reports success without the merge it asked for.
-    if ( operation != "install" && operation != "update" && operation != "reinstall" ) {
+    // pack_propose merges the edits onto the pack's source the same way (E16e2).
+    if ( operation != "install" && operation != "update" && operation != "reinstall"
+         && operation != "pack_propose" ) {
         for ( const auto* key : { "strategy", "resolutions", "revision" } ) {
             if ( options.contains( QLatin1String( key ) ) ) {
-                return { QStringLiteral( "%1 applies only to install and update." )
+                return { QStringLiteral( "%1 applies only to install, update and pack_propose." )
                              .arg( QLatin1String( key ) ),
                          {} };
             }
         }
+    }
+    // How a pack update (or proposal) resolves conflicts with local edits outside the merge window.
+    const auto strategy = options.value( "strategy" ).toString();
+    if ( options.contains( "strategy" ) && strategy != QLatin1String( "fail" )
+         && strategy != QLatin1String( "keep_mine" ) && strategy != QLatin1String( "take_theirs" ) ) {
+        return { "strategy is fail, keep_mine or take_theirs.", {} };
+    }
+    if ( options.contains( "resolutions" ) && !options.value( "resolutions" ).canConvert<QVariantList>() ) {
+        return { "resolutions is a list.", {} };
+    }
+    // The pack's edits the resolutions were chosen for (the failed job's result `revision`).
+    if ( options.contains( "revision" ) && options.value( "revision" ).typeId() != QMetaType::QString ) {
+        return { "revision is the revision from the failed job's result.", {} };
     }
     if ( repositoryOperation( operation ) ) {
         return manageRepositories( operation, options, origin );
@@ -1347,19 +1362,6 @@ Result PluginManager::manage( const QString& operation, const QString& id,
     // Configuration packs edited in place (design 4.6).
     if ( packOperation( operation ) ) {
         return managePack( operation, id, options );
-    }
-    // How a pack update resolves conflicts with local edits outside the merge window.
-    const auto strategy = options.value( "strategy" ).toString();
-    if ( options.contains( "strategy" ) && strategy != QLatin1String( "fail" )
-         && strategy != QLatin1String( "keep_mine" ) && strategy != QLatin1String( "take_theirs" ) ) {
-        return { "strategy is fail, keep_mine or take_theirs.", {} };
-    }
-    if ( options.contains( "resolutions" ) && !options.value( "resolutions" ).canConvert<QVariantList>() ) {
-        return { "resolutions is a list.", {} };
-    }
-    // The pack's edits the resolutions were chosen for (the failed job's result `revision`).
-    if ( options.contains( "revision" ) && options.value( "revision" ).typeId() != QMetaType::QString ) {
-        return { "revision is the revision from the failed update's result.", {} };
     }
     QVariantMap mergeContext;
     for ( const auto* key : { "strategy", "resolutions", "revision" } ) {

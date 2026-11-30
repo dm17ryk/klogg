@@ -278,10 +278,15 @@ Changes…** on the Installed tab does the rest:
   requests read and write on that repository. Azure DevOps uses the sign-in of the repository you
   installed from, or the Git Credential Manager.
 - Without write access it says so and offers **Export Changes** instead.
-- If the repository changed the same items you edited, update the pack first (Update shows the
-  merge window), then propose again.
-- From the CLI, MCP or Python: `pack_propose` with `"confirm": true` (`"preview": true` only shows
-  the plan), and `github_sign_in`.
+- If the repository changed the same items you edited, the **merge window** opens, as for an
+  update. **Apply** shows the proposal with your choices, and **Propose** sends that result.
+  - **Keep Both** proposes the repository's version. Yours stays in your pack.
+  - Proposing never changes your installed pack.
+- From the CLI, MCP or Python:
+  - `pack_propose` with `"confirm": true`. `"preview": true` only shows the plan.
+  - When it stops with `needsMerge`, run it again with `"strategy"` (`keep_mine` or
+    `take_theirs`), or with `"resolutions"` and the `"revision"` from that result, as for an update.
+  - `github_sign_in` signs in to GitHub.
 
 **Export as Pack.** To share your own items, click **Export as Pack…** on the Installed tab or in
 the previews dialog, the Predefined Filters dialog, the Highlighters dialog or the Actions and

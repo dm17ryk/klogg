@@ -2688,8 +2688,8 @@ TEST_CASE( "Packs install, edit and update through their local store", "[packmer
         CHECK( previewRegex( content, "Second" ) == "^MINE$" );
     }
     CHECK( !manager.manage( "install", {}, { { "path", v3 }, { "strategy", "both" } } ).ok() );
-    // Merge options belong to install and update: any other operation refuses them instead of
-    // reporting success without the merge it asked for.
+    // Merge options belong to install, update and pack_propose (E16e2): any other operation
+    // refuses them instead of reporting success without the merge it asked for.
     for ( const auto& [ operation, option ] :
           { std::pair<QString, QString>{ "disable", "strategy" },
             std::pair<QString, QString>{ "pack_reset", "resolutions" },
@@ -2699,7 +2699,7 @@ TEST_CASE( "Packs install, edit and update through their local store", "[packmer
             operation, id,
             { { option, option == "resolutions" ? QVariant( QVariantList{} ) : QVariant( "fail" ) } } );
         CHECK( !refusal.ok() );
-        CHECK( refusal.error == option + " applies only to install and update." );
+        CHECK( refusal.error == option + " applies only to install, update and pack_propose." );
     }
     REQUIRE( manager.plugins().size() == 1 ); // the refused remove left it installed
 

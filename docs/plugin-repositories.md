@@ -1295,8 +1295,7 @@ Users can send their edits and additions of an installed pack back to the people
     1. It reads the pack folder at the tip of the source branch: the GitHub Git data API (ref,
        commit, recursive tree, blobs), or the Azure DevOps refs and items APIs.
     2. It merges the local edits onto it, as an update merges them. When that merge has
-       conflicts it stops with `conflicts`, `updateFirst: true` and "update the pack first". The
-       merge window inside Propose is E16e2 (#236).
+       conflicts left open, the job fails with what the merge window needs (see E16e2 below).
     3. It writes only the pack documents and files that change, as CILogg writes them. The
        version is not raised; the maintainer raises it when publishing.
     4. GitHub: blobs, a tree on the tip's, a commit, the branch and the pull request. Azure
@@ -1334,6 +1333,28 @@ Users can send their edits and additions of an installed pack back to the people
   - **Tests.** The REST flows are tested against a local fake GitHub and Azure DevOps host that
     records the branch, the commit and the pull request request. They were not run against the
     real hosts.
+- As built (E16e2, issue #236): **the merge window inside Propose.**
+  - **Same merge as an update.** When the source branch moved past the installed version, the
+    edits merge onto its tip with the code an update uses. That code handles the strategy,
+    resolutions and revision, drops the edits of items the source no longer has (with a
+    `warning`), and takes the source's previews settings.
+  - **Open conflicts.** When conflicts stay open, `pack_propose` fails with `needsMerge`,
+    `conflicts`, `items` and `revision`, the same result an update gives. Nothing is written.
+  - **From automation.** `pack_propose` takes `strategy` (`fail`, `keep_mine` or `take_theirs`)
+    and `resolutions` with the `revision` of the failed job's result, as `install` and `update` do.
+    - Resolutions chosen for another revision are not applied, and the merge is asked for again.
+      This happens when the source or the edits changed since the merge was shown.
+    - With a source that has not moved, there is nothing to merge, so resolutions and revision
+      are refused rather than ignored.
+  - **In the GUI.** Propose Changes opens the update's merge window over the conflicts. Apply
+    previews the proposal again with its choices, and the confirmation proposes that result.
+    - `plan` covers the merged bytes, so other choices at confirmation stop with
+      `previewOutdated`.
+    - Keep Both proposes the source's version of the preview. Yours stays in your pack, which a
+      proposal never changes, so no copy is made.
+  - The proposal never changes the local pack. Once the pull request is merged and published, the
+    next update brings the merged result. Where that differs from your edit (Take Theirs or a value
+    of your own), that update asks for the merge again, as any update does.
 
 ## 5. Security
 
