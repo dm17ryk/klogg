@@ -70,8 +70,13 @@ QString proposeBranchName( const QString& login, const QString& packId, const QD
     if ( user.isEmpty() || user == QLatin1String( "-" ) ) {
         user = QStringLiteral( "user" );
     }
+    // Git refuses ".." anywhere in a ref name; a pack ID may have it (Codex review of #237).
+    static const QRegularExpression dots( QStringLiteral( "\\.{2,}" ) );
+    user.replace( dots, QStringLiteral( "." ) );
+    auto pack = packId;
+    pack.replace( dots, QStringLiteral( "." ) );
     auto name = QStringLiteral( "cilogg/%1/%2-%3" )
-                    .arg( user.left( 64 ), packId, date.toString( QStringLiteral( "yyyyMMdd" ) ) );
+                    .arg( user.left( 64 ), pack, date.toString( QStringLiteral( "yyyyMMdd" ) ) );
     if ( attempt > 1 ) {
         name += QStringLiteral( "-%1" ).arg( attempt );
     }

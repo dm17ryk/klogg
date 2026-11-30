@@ -1006,9 +1006,28 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                         { "name", QStringLiteral( "refs/heads/" ) + state->branch },
                         { "oldObjectId", newCommit },
                         { "newObjectId", ZeroObjectId } } };
+                    // Azure DevOps answers 200 and says per ref whether it was updated (Codex
+                    // review of #237): a refused update leaves the branch.
                     restCall( "POST", state->azureApi + QStringLiteral( "/refs?api-version=7.1" ),
                               QJsonDocument( update ).toJson( QJsonDocument::Compact ), MaxAnswerBytes,
-                              state->jobId, std::move( removed ), state->auth );
+                              state->jobId,
+                              [ removed ]( const QByteArray& bytes, const RestOutcome& outcome ) {
+                                  auto checked = outcome;
+                                  if ( checked.error.isEmpty() ) {
+                                      const auto result = QJsonDocument::fromJson( bytes )
+                                                              .object()
+                                                              .value( "value" )
+                                                              .toArray()
+                                                              .first()
+                                                              .toObject();
+                                      if ( !result.value( "success" ).toBool() ) {
+                                          checked.error = QStringLiteral( "The branch was not removed (%1)." )
+                                                              .arg( result.value( "updateStatus" ).toString() );
+                                      }
+                                  }
+                                  removed( bytes, checked );
+                              },
+                              state->auth );
                 } );
         } );
 }

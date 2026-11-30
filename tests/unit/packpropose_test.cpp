@@ -144,6 +144,9 @@ TEST_CASE( "GitHub addresses and the branch names Propose gives", "[plugins][E16
     CHECK( proposeBranchName( "Ann Lee (Lab)", "p", date ) == "cilogg/ann-lee--lab-/p-20261130" );
     CHECK( proposeBranchName( ".x.lock", "p", date ) == "cilogg/x/p-20261130" );
     CHECK( proposeBranchName( "", "p", date ) == "cilogg/user/p-20261130" );
+    // Codex review of #237: Git refuses ".." in a ref; a pack ID may hold it.
+    CHECK( proposeBranchName( "a..b", "org..example...pack", date )
+           == "cilogg/a.b/org.example.pack-20261130" );
     CHECK( authorizationForGitHubToken( "abc" ) == "Bearer abc" );
 }
 
@@ -236,6 +239,7 @@ struct ProposeFixture {
     bool refuseCredential = false; // GitHub answers 401 to every request
     int failPulls = 0;             // a status the pull request request answers with
     QString otherBranch;           // another source branch with the same tip as main
+    bool refuseRefUpdate = false;  // Azure DevOps answers 200 with success: false to a ref update
 
     explicit ProposeFixture( const QJsonValue& sourceRepository )
     {
@@ -431,7 +435,7 @@ struct ProposeFixture {
                                                  QJsonObject{ { "Account", QJsonObject{ { "$value",
                                                                                           "jane.doe@example.com" } } } } } } } } );
         }
-        if ( path == ado + "/refs" ) {
+        if ( request.method == "GET" && path == ado + "/refs" ) {
             const auto wanted = query.queryItemValue( "filter", QUrl::FullyDecoded ).mid( 6 ); // heads/
             QJsonArray refs;
             if ( wanted == "main" ) {
@@ -463,7 +467,10 @@ struct ProposeFixture {
                                     { "repository", QJsonObject{ { "webUrl", "https://dev.azure.com/org/proj/_git/packs" } } } } );
             }
             if ( path == ado + "/refs" ) {
-                return json( 200, { { "value", QJsonArray{ QJsonObject{ { "success", true } } } } } );
+                return json( 200, { { "value", QJsonArray{ refuseRefUpdate
+                                                               ? QJsonObject{ { "success", false },
+                                                                              { "updateStatus", "staleOldObjectId" } }
+                                                               : QJsonObject{ { "success", true } } } } } );
             }
             return json( 201, { { "pushId", 3 },
                                 { "refUpdates", QJsonArray{ QJsonObject{ { "newObjectId", "p1" } } } } } );
@@ -807,5 +814,13 @@ TEST_CASE( "Propose Changes pushes a branch and opens a pull request on Azure De
     const auto removal = QJsonDocument::fromJson( last.body ).array().first().toObject();
     CHECK( removal.value( "oldObjectId" ) == "p1" );
     CHECK( removal.value( "newObjectId" ) == QString( 40, QLatin1Char( '0' ) ) );
+    CHECK( !noPull[ "result" ].toMap().contains( "leftBranch" ) );
+    // Codex review of #237: a ref update Azure DevOps refuses inside a 200 answer leaves the
+    // branch, and the proposal names it.
+    fixture.refuseRefUpdate = true;
+    const auto left = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
+    CHECK( left[ "state" ] == "failed" );
+    CHECK( left[ "result" ].toMap()[ "leftBranch" ] == todaysBranch() );
+    CHECK( left[ "error" ].toString().contains( "is left in the repository" ) );
 #endif
 }
