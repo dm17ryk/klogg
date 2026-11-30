@@ -281,7 +281,11 @@ PreviewPackSource PreviewManager::namespaced( const PreviewPackSource& pack )
     }
     result.blocks.clear();
     for ( auto block = pack.blocks.cbegin(); block != pack.blocks.cend(); ++block ) {
-        result.blocks.insert( rename( block.key() ), rewriteBlock( block.value(), rename ) );
+        // The block's own name goes with its key: the definitions the decoder parses are written
+        // from each block's name, and its references use the namespaced key (#233).
+        auto renamed = rewriteBlock( block.value(), rename );
+        renamed.name = rename( block.key() );
+        result.blocks.insert( renamed.name, renamed );
     }
     return result;
 }

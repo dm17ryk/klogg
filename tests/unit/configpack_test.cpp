@@ -523,8 +523,16 @@ TEST_CASE( "Pack previews are namespaced, preceded by the user's and never saved
         // A pack's own blocks win inside its namespace.
         CHECK( manager.effectiveBlocks().value( "org.example.pack/body_ping_block" ).regex
                == pack.blocks.value( "body_ping_block" ).regex );
-        CHECK( !PreviewService::definitionsFor( manager.effective(), manager.effectiveBlocks() )
-                    .isEmpty() );
+        const auto definitions
+            = PreviewService::definitionsFor( manager.effective(), manager.effectiveBlocks() );
+        CHECK( !definitions.isEmpty() );
+        // The decoder parses these definitions again: a pack block must keep the namespaced name
+        // its references use (#233), or every pack preview fails with "Missing block".
+        const auto decoded = PreviewConfigParser().parseJson( definitions );
+        CHECK( decoded.errors.isEmpty() );
+        CHECK( decoded.blocks.contains( "org.example.pack/frame_header_block" ) );
+        CHECK( decoded.blocks.contains( "org.example.pack/body_ping_block" ) );
+        CHECK_FALSE( decoded.blocks.contains( "frame_header_block" ) );
 
         importUserPreviews( QString::fromUtf8( PackPreviews )
                                 .replace( "%NAME%", "Pack frame" )
