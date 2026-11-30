@@ -282,6 +282,7 @@ PreviewPackRegistry::Contribution PreviewPackRegistry::read( const QString& id,
     pack.luaFiles = content.luaFiles( directory );
     pack.previewRoutes = content.previewRoutes.toVariantMap();
     pack.protocolRoutes = content.protocolRoutes.toVariantMap();
+    pack.assemblyCarriers = content.assemblyCarriers.toVariantList();
     pack.pythonDecoders = static_cast<int>( content.pythonDecoders.size() );
     pack.root = QDir::cleanPath( QDir( directory ).absolutePath() );
     for ( const auto& decoder : content.pythonDecoders ) {
@@ -378,6 +379,16 @@ void PreviewPackRegistry::refresh()
         }
         // Between packs there is no precedence; the pack check refuses a shared route key, so
         // this keeps the first pack's route only if a check was bypassed.
+        // The same for stream carriers, by name.
+        for ( const auto& carrier : pack.assemblyCarriers ) {
+            const auto name = carrier.toMap().value( "name" );
+            const bool taken = std::any_of(
+                decoder.assemblyCarriers.cbegin(), decoder.assemblyCarriers.cend(),
+                [ &name ]( const QVariant& other ) { return other.toMap().value( "name" ) == name; } );
+            if ( !taken ) {
+                decoder.assemblyCarriers.append( carrier );
+            }
+        }
         for ( const auto* key : { "previewRoutes", "protocolRoutes" } ) {
             auto& merged = QLatin1String( key ) == QLatin1String( "previewRoutes" )
                                ? decoder.previewRoutes

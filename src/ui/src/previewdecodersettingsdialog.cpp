@@ -986,7 +986,12 @@ bool PreviewDecoderSettingsDialog::apply()
                               { "inputEncoding", encoding_->currentText() },
                               { "previewRoutes", preview },
                               { "protocolRoutes", protocol },
-                              { "assemblyHttpHosts", hosts } };
+                              { "assemblyHttpHosts", hosts },
+                              // Set through the configuration (no editor here): kept as saved.
+                              { "assemblyCarriers", PreviewDecoderSettings::instance()
+                                                        .configuration()
+                                                        .value( "assemblyCarriers" )
+                                                        .toList() } };
     const bool ok
         = error.isEmpty() && PreviewDecoderSettings::instance().setConfiguration( config, &error );
     error_->setText( ok ? tr( "Settings applied." )

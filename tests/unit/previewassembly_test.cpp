@@ -202,3 +202,155 @@ TEST_CASE( "Explicit private log snapshot reassembly qualification", "[.private-
     CHECK( result.expectedBytes == 3242 );
     CHECK( result.receivedBytes == 3242 );
 }
+
+namespace {
+// A synthetic stream carrier: writes start with "@<writer>" (an optional blank follows), and
+// the request line follows the writer's marker.
+QVariantMap streamCarrier()
+{
+    return { { "name", "stream" },
+             { "start", R"(@(?<writer>[0-9]+) (?<request>.*))" },
+             { "writeMarker", R"(@(?<writer>[0-9]+) ?)" },
+             { "protocol", "SAMPLE" },
+             { "bodyPrefix", "MSG" },
+             { "trailer", "END[0-9]{4}" } };
+}
+const QString StreamBody = QStringLiteral( "MSG001 first partsecondpart continuedEND1234" );
+// Writer @3 sends the request; writer @9 interleaves; "@5" is an empty write of another writer
+// that ends the last row.
+QStringList streamRows( qint64 length = StreamBody.size(),
+                        const QString& host = QStringLiteral( "Host: example.host" ),
+                        const QString& lengthField = QStringLiteral( "Content-Length: %1" ) )
+{
+    QStringList payload{ "@3 PUT file.dat HTTP/1.1" };
+    if ( !host.isEmpty() )
+        payload << host;
+    if ( !lengthField.isEmpty() )
+        payload << lengthField.arg( length, 6, 10, QLatin1Char( '0' ) );
+    payload << "" << "MSG001 first part" << "@9 unrelated diagnostic" << "@3 second@3 part"
+            << " continued" << "@9 noise" << "@3 END1234@5";
+    QStringList rows;
+    for ( const auto& line : payload )
+        rows << wrapped( line );
+    return rows;
+}
+} // namespace
+
+TEST_CASE( "A stream carrier joins one writer's writes across interleaved rows",
+           "[previewassembly]" )
+{
+    const auto rows = streamRows();
+    const QVariantList carriers{ streamCarrier() };
+    const QVector<quint64> bodyRows{ 104, 106, 107, 109 };
+    for ( const auto target : bodyRows ) {
+        const auto result = assemblePreviewMessage(
+            rows, static_cast<int>( target - 100 ), 100, { "example.host" }, carriers );
+        INFO( result.reason.toStdString() );
+        CHECK( result.state == "complete" );
+        CHECK( result.text == StreamBody );
+        CHECK( result.protocol == "SAMPLE" );
+        CHECK( result.flow == "stream:3" );
+        CHECK( result.expectedBytes == StreamBody.toUtf8().size() );
+        CHECK( result.receivedBytes == result.expectedBytes );
+        CHECK( result.physicalLines == bodyRows );
+    }
+    // The header and the other writer's rows are not part of the message.
+    CHECK( assemblePreviewMessage( rows, 5, 100, {}, carriers ).state == "unavailable" );
+    CHECK( assemblePreviewMessage( rows, 0, 100, {}, carriers ).state == "unavailable" );
+    // The carriers' protocols follow the built-in ones.
+    CHECK( assembledPreviewProtocols( carriers )
+           == assembledPreviewProtocols() + QStringList{ "SAMPLE" } );
+    CHECK_FALSE( assembledPreviewProtocols().contains( "SAMPLE" ) );
+}
+
+TEST_CASE( "Stream carrier messages that do not fit never become complete", "[previewassembly]" )
+{
+    const QVariantList carriers{ streamCarrier() };
+    const auto at = []( const QStringList& rows, const QVariantList& list,
+                        const QStringList& hosts = {} ) {
+        return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, hosts,
+                                       list );
+    };
+    SECTION( "a longer Content-Length leaves the message incomplete" )
+    {
+        const auto result = at( streamRows( StreamBody.size() + 6 ), carriers );
+        CHECK( result.state == "incomplete" );
+        CHECK( result.receivedBytes == StreamBody.size() );
+    }
+    SECTION( "a shorter Content-Length is an overrun" )
+    {
+        const auto result = at( streamRows( StreamBody.size() - 4 ), carriers );
+        CHECK( result.state == "incomplete" );
+        CHECK( result.reason == "message_overrun" );
+    }
+    SECTION( "a request without a single Content-Length is no message" )
+    {
+        CHECK( at( streamRows( 0, "Host: example.host", {} ), carriers ).state == "unavailable" );
+        auto twice = streamRows();
+        twice.insert( 2, wrapped( "Content-Length: 44" ) );
+        CHECK( at( twice, carriers ).state == "unavailable" );
+    }
+    SECTION( "the Host rule applies" )
+    {
+        CHECK( at( streamRows(), carriers, { "other.host" } ).state == "unavailable" );
+        CHECK( at( streamRows( StreamBody.size(), {} ), carriers ).state == "unavailable" );
+        CHECK( at( streamRows(), carriers, { "EXAMPLE.HOST" } ).state == "complete" );
+    }
+    SECTION( "the body prefix and the trailer are checked" )
+    {
+        auto prefix = streamCarrier();
+        prefix[ "bodyPrefix" ] = "XYZ";
+        const auto wrongPrefix = at( streamRows(), { prefix } );
+        CHECK( wrongPrefix.state == "incomplete" );
+        CHECK( wrongPrefix.reason == "invalid_message_prefix" );
+        auto trailer = streamCarrier();
+        trailer[ "trailer" ] = "END[0-9]{5}";
+        const auto wrongTrailer = at( streamRows(), { trailer } );
+        CHECK( wrongTrailer.state == "incomplete" );
+        CHECK( wrongTrailer.reason == "invalid_message_trailer" );
+        // Without both checks the length alone completes the message.
+        auto plain = streamCarrier();
+        plain.remove( "bodyPrefix" );
+        plain.remove( "trailer" );
+        CHECK( at( streamRows(), { plain } ).state == "complete" );
+    }
+    SECTION( "rows of the other direction do not continue a stream" )
+    {
+        auto rows = streamRows();
+        for ( int row = 5; row < rows.size(); ++row )
+            rows[ row ].replace( "[RX]", "[TX]" );
+        const auto result = assemblePreviewMessage( rows, 4, 0, {}, carriers );
+        CHECK( result.state == "incomplete" );
+        CHECK( result.text == "MSG001 first part" );
+        CHECK( at( rows, carriers ).state == "unavailable" );
+    }
+    SECTION( "a second start ends the stream" )
+    {
+        auto rows = streamRows();
+        rows.insert( 7, wrapped( "@3 PUT other.dat HTTP/1.1" ) );
+        const auto result = assemblePreviewMessage( rows, 4, 0, {}, carriers );
+        CHECK( result.state == "incomplete" );
+        CHECK( result.reason == "new_message" );
+    }
+    SECTION( "a request line must be HTTP" )
+    {
+        auto rows = streamRows();
+        rows[ 0 ] = wrapped( "@3 PUT file.dat" );
+        CHECK( at( rows, carriers ).state == "unavailable" );
+    }
+}
+
+TEST_CASE( "Without valid stream carriers the stream rows are not assembled",
+           "[previewassembly]" )
+{
+    const auto rows = streamRows();
+    const auto last = static_cast<int>( rows.size() ) - 1;
+    CHECK( assemblePreviewMessage( rows, last ).state == "unavailable" );
+    auto broken = streamCarrier();
+    broken[ "start" ] = "(unclosed";
+    auto empty = streamCarrier();
+    empty[ "writeMarker" ] = "(?<writer>[0-9]*)";
+    const auto result = assemblePreviewMessage( rows, last, 0, {}, { broken, empty, 7 } );
+    CHECK( result.state == "unavailable" );
+    CHECK( assembledPreviewProtocols( { broken } ) == assembledPreviewProtocols() );
+}

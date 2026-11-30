@@ -3,6 +3,7 @@
 #include "configpack.h"
 #include "log.h"
 #include "persistentinfo.h"
+#include "previewassembly.h"
 #include "previewmanager.h"
 #include <QDateTime>
 #include <QDir>
@@ -10,6 +11,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <QUuid>
 #include <utility>
@@ -81,7 +83,8 @@ bool normalize( const QVariantMap& input, QVariantMap* output, QString* error )
                         { "inputEncoding", "utf8" },
                         { "previewRoutes", QVariantMap{} },
                         { "protocolRoutes", QVariantMap{} },
-                        { "assemblyHttpHosts", QVariantList{} } };
+                        { "assemblyHttpHosts", QVariantList{} },
+                        { "assemblyCarriers", QVariantList{} } };
     const auto reject = [ error ]( const QString& reason ) {
         if ( error )
             *error = reason;
@@ -117,6 +120,16 @@ bool normalize( const QVariantMap& input, QVariantMap* output, QString* error )
     for ( const auto& host : hosts )
         if ( !httpHost( host ) )
             return reject( "invalid_assembly_host" );
+    const auto carriers = config.value( "assemblyCarriers" ).toList();
+    if ( carriers.size() > MaxAssemblyCarriers )
+        return reject( "assembly_carrier_limit" );
+    QSet<QString> carrierNames;
+    for ( const auto& carrier : carriers ) {
+        const auto name = carrier.toMap().value( "name" ).toString();
+        if ( !validAssemblyCarrier( carrier ) || carrierNames.contains( name ) )
+            return reject( "invalid_assembly_carrier" );
+        carrierNames.insert( name );
+    }
     for ( const auto* key : { "previewRoutes", "protocolRoutes" } ) {
         auto routes = config.value( key ).toMap();
         const bool protocol = QString::fromLatin1( key ) == "protocolRoutes";
@@ -272,10 +285,36 @@ PreviewDecoderSnapshot PreviewDecoderSettings::snapshot() const
         }
         effective[ key ] = merged;
     }
+    effective[ "assemblyCarriers" ] = assemblyCarriers();
     effective[ "packLua" ] = packs_.lua;
     // MD03b: the packs' Python decoder modules, as `{id, root, decoders: [{id, module}]}`.
     effective[ "packPython" ] = packs_.python;
     return { effective, revision_ };
+}
+QVariantList PreviewDecoderSettings::assemblyCarriers() const
+{
+    auto merged = configuration_.value( "assemblyCarriers" ).toList();
+    QSet<QString> names;
+    for ( const auto& carrier : std::as_const( merged ) )
+        names.insert( carrier.toMap().value( "name" ).toString() );
+    for ( const auto& carrier : packs_.assemblyCarriers ) {
+        const auto name = carrier.toMap().value( "name" ).toString();
+        if ( !validAssemblyCarrier( carrier ) ) {
+            LOG_WARNING << "Preview decoder pack assembly carrier left out: invalid definition name="
+                        << name.left( 64 ).toStdString();
+            continue;
+        }
+        if ( names.contains( name ) )
+            continue;
+        if ( merged.size() >= MaxAssemblyCarriers ) {
+            LOG_WARNING << "Preview decoder pack assembly carrier left out at the limit name="
+                        << name.toStdString();
+            continue;
+        }
+        names.insert( name );
+        merged << carrier;
+    }
+    return merged;
 }
 PreviewDecoderPacks PreviewDecoderSettings::packs() const
 {
@@ -318,7 +357,8 @@ void PreviewDecoderSettings::setPacks( const PreviewDecoderPacks& packs )
     LOG_INFO << "Preview decoder pack contributions changed packs=" << packs_.lua.size()
              << " python_packs=" << packs_.python.size()
              << " preview_routes=" << packs_.previewRoutes.size()
-             << " protocol_routes=" << packs_.protocolRoutes.size();
+             << " protocol_routes=" << packs_.protocolRoutes.size()
+             << " assembly_carriers=" << packs_.assemblyCarriers.size();
     invalidate();
 }
 bool PreviewDecoderSettings::setConfiguration( const QVariantMap& value, QString* error )

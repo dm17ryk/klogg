@@ -72,6 +72,42 @@ QString validateRoutes( const QJsonObject& routes, bool protocol )
     return {};
 }
 
+// decoder_routes.assemblyCarriers: at most 8 objects of strings with the carrier keys, the
+// required ones present, names unique. The patterns are compiled by the preview decoder (the ui
+// library), which leaves out a carrier that fails there.
+QString validateAssemblyCarriers( const QJsonValue& value, PackContent* content )
+{
+    static const QStringList keys{ "name",     "start",      "writeMarker",
+                                   "protocol", "bodyPrefix", "trailer" };
+    static const QStringList required{ "name", "start", "writeMarker", "protocol" };
+    const auto carriers = value.toArray();
+    if ( !value.isArray() || carriers.size() > MaxPackAssemblyCarriers ) {
+        return QStringLiteral( "decoder_routes.assemblyCarriers is a list of at most %1 carriers." )
+            .arg( MaxPackAssemblyCarriers );
+    }
+    QSet<QString> names;
+    for ( const auto& item : carriers ) {
+        const auto carrier = item.toObject();
+        bool valid = item.isObject();
+        for ( auto field = carrier.begin(); valid && field != carrier.end(); ++field ) {
+            valid = keys.contains( field.key() ) && field.value().isString()
+                    && field.value().toString().size() <= 512;
+        }
+        for ( const auto& key : required ) {
+            valid = valid && !carrier.value( key ).toString().isEmpty();
+        }
+        const auto name = carrier.value( "name" ).toString();
+        if ( !valid || name.size() > 64 || names.contains( name )
+             || !dissectorName( carrier.value( "protocol" ).toString() ) ) {
+            return QStringLiteral( "Invalid or repeated decoder_routes.assemblyCarriers entry: %1" )
+                .arg( name.left( 64 ) );
+        }
+        names.insert( name );
+    }
+    content->assemblyCarriers = carriers;
+    return {};
+}
+
 // A pack's Python routes name its own listed decoders (design 4.4).
 QString checkPythonRoutes( const QString& packId, const PackContent& content )
 {
@@ -324,6 +360,9 @@ QString validatePackManifest( const QJsonObject& manifest, PackContent* content 
             return QStringLiteral( "content.decoder_routes must be an object." );
         }
         for ( auto item = routes.begin(); item != routes.end(); ++item ) {
+            if ( item.key() == "assemblyCarriers" ) {
+                continue;
+            }
             if ( ( item.key() != "previewRoutes" && item.key() != "protocolRoutes" )
                  || !item.value().isObject() ) {
                 return QStringLiteral( "Invalid content.decoder_routes key: %1" )
@@ -335,6 +374,13 @@ QString validatePackManifest( const QJsonObject& manifest, PackContent* content 
         for ( const bool protocol : { false, true } ) {
             const auto error
                 = validateRoutes( protocol ? parsed.protocolRoutes : parsed.previewRoutes, protocol );
+            if ( !error.isEmpty() ) {
+                return error;
+            }
+        }
+        if ( routes.contains( "assemblyCarriers" ) ) {
+            const auto error
+                = validateAssemblyCarriers( routes.value( "assemblyCarriers" ), &parsed );
             if ( !error.isEmpty() ) {
                 return error;
             }

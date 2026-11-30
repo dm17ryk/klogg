@@ -386,6 +386,111 @@ TEST_CASE( "Assembly HTTP hosts are validated and select carriers for text previ
     CHECK( prepared.text == body );
 }
 
+namespace {
+QVariantMap sampleCarrier( const QString& name = QStringLiteral( "stream" ) )
+{
+    return { { "name", name },
+             { "start", R"(@(?<writer>[0-9]+) (?<request>.*))" },
+             { "writeMarker", R"(@(?<writer>[0-9]+) ?)" },
+             { "protocol", "SAMPLE" },
+             { "bodyPrefix", "MSG" },
+             { "trailer", "END[0-9]{4}" } };
+}
+} // namespace
+
+TEST_CASE( "Assembly carriers are validated", "[previewdecoder][previewassembly]" )
+{
+    RestoreDecoder restore;
+    auto& settings = PreviewDecoderSettings::instance();
+    REQUIRE( settings.setConfiguration( {} ) );
+    CHECK( settings.configuration().value( "assemblyCarriers" ).toList().isEmpty() );
+    QString error;
+    REQUIRE( settings.setConfiguration(
+                 { { "assemblyCarriers", QVariantList{ sampleCarrier() } } }, &error ) );
+    CHECK( settings.configuration().value( "assemblyCarriers" ).toList()
+           == QVariantList{ sampleCarrier() } );
+    auto minimal = sampleCarrier();
+    minimal.remove( "bodyPrefix" );
+    minimal.remove( "trailer" );
+    CHECK( settings.setConfiguration( { { "assemblyCarriers", QVariantList{ minimal } } }, &error ) );
+
+    CHECK_FALSE( settings.setConfiguration( { { "assemblyCarriers", sampleCarrier() } }, &error ) );
+    CHECK( error == "invalid_type" );
+    QVariantList many;
+    for ( int i = 0; i < 9; ++i )
+        many << sampleCarrier( QString( "stream%1" ).arg( i ) );
+    CHECK_FALSE( settings.setConfiguration( { { "assemblyCarriers", many } }, &error ) );
+    CHECK( error == "assembly_carrier_limit" );
+    CHECK_FALSE( settings.setConfiguration(
+        { { "assemblyCarriers", QVariantList{ sampleCarrier(), sampleCarrier() } } }, &error ) );
+    CHECK( error == "invalid_assembly_carrier" );
+
+    const auto with = []( const QString& key, const QVariant& value ) {
+        auto carrier = sampleCarrier();
+        if ( value.isValid() )
+            carrier[ key ] = value;
+        else
+            carrier.remove( key );
+        return carrier;
+    };
+    const QVector<QVariant> bad{
+        QVariant( "not a carrier" ),
+        with( "unknown", "x" ),
+        with( "name", QVariant() ),
+        with( "name", "" ),
+        with( "name", QString( 65, QLatin1Char( 'n' ) ) ),
+        with( "name", "tab\there" ),
+        with( "name", 7 ),
+        with( "start", QVariant() ),
+        with( "start", "(unclosed" ),
+        with( "start", "@(?<writer>[0-9]+) .*" ),
+        with( "start", "(?<request>.*)" ),
+        with( "start", QString( "(?<writer>x)(?<request>y)" ) + QString( 500, QLatin1Char( 'z' ) ) ),
+        with( "writeMarker", QVariant() ),
+        with( "writeMarker", "@[0-9]+ " ),
+        with( "writeMarker", "(?:@(?<writer>[0-9]*))?" ),
+        with( "writeMarker", "(?<writer>" ),
+        with( "protocol", QVariant() ),
+        with( "protocol", "1bad" ),
+        with( "bodyPrefix", QString( 65, QLatin1Char( 'p' ) ) ),
+        with( "trailer", "(unclosed" ),
+        with( "trailer", QString( 513, QLatin1Char( 't' ) ) ),
+    };
+    for ( const auto& carrier : bad ) {
+        INFO( QJsonDocument::fromVariant( carrier ).toJson().toStdString() );
+        CHECK_FALSE( settings.setConfiguration( { { "assemblyCarriers", QVariantList{ carrier } } },
+                                                &error ) );
+        CHECK( error == "invalid_assembly_carrier" );
+    }
+    CHECK( settings.configuration().value( "assemblyCarriers" ).toList()
+           == QVariantList{ minimal } );
+}
+
+TEST_CASE( "A configured stream carrier assembles text previews", "[previewdecoder][previewassembly]" )
+{
+    RestoreDecoder restore;
+    auto& settings = PreviewDecoderSettings::instance();
+    const QString body = "MSG001 first partsecondEND1234";
+    const QStringList rows{ "@3 PUT file.dat HTTP/1.1",
+                            "Host: example.host",
+                            QString( "Content-Length: %1" ).arg( body.size() ),
+                            "",
+                            "MSG001 first part",
+                            "@9 unrelated diagnostic",
+                            "@3 second@9 x",
+                            "@3 END1234@5" };
+    const auto text = rows.join( '\n' );
+    REQUIRE( settings.setConfiguration( {} ) );
+    CHECK( preparePreviewText( text ).assembly.value( "state" ) == "unavailable" );
+    REQUIRE( settings.setConfiguration(
+        { { "assemblyCarriers", QVariantList{ sampleCarrier() } } } ) );
+    // Without a line the target is the first row that starts with the carrier's body prefix.
+    const auto prepared = preparePreviewText( text );
+    CHECK( prepared.assembly.value( "state" ) == "complete" );
+    CHECK( prepared.assembly.value( "protocol" ) == "SAMPLE" );
+    CHECK( prepared.text == body );
+}
+
 TEST_CASE( "Native decoder routes retain named carrier precedence", "[previewdecoder]" )
 {
     if ( qEnvironmentVariable( "CILOGG_TSHARK" ).isEmpty()

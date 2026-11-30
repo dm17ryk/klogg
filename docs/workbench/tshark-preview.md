@@ -130,6 +130,63 @@ printable ASCII without spaces or commas (a port may follow a colon), and the
 comparison ignores case. The empty default accepts any host. Message assembly
 uses the list even while the decoder is disabled.
 
+**Assembly carriers** (`assemblyCarriers`) describe *stream carriers*: HTTP
+requests logged as a stream of writes, each started by a writer marker. One log
+row may hold several writes, a write may continue on the next row (text before
+a row's first marker continues the previous write), and rows of other writers
+are interleaved. The list has no editor in the dialog; set it with
+`set_preview_decoder` or through a configuration pack (its
+`decoder_routes.assemblyCarriers`). Apply in the dialog keeps the saved list.
+It holds up to 8 objects; every value is a string, and other keys are refused:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | 1-64 printable characters, unique in the list. The message flow is `<name>:<writer>`. |
+| `start` | yes | A regular expression (at most 512 characters) matched against a whole row payload (the text after the timestamp/direction envelope; a row without it is used as is). Its named group `writer` is the stream's writer and `request` the HTTP request line, such as `PUT file.dat HTTP/1.1`. |
+| `writeMarker` | yes | A regular expression (at most 512 characters) for a write marker inside a row, with a named group `writer`. It must not match the empty string. |
+| `protocol` | yes | The assembled protocol name protocol routes use (`[A-Za-z][A-Za-z0-9_.-]{0,127}`). |
+| `bodyPrefix` | no | Text (at most 64 characters) the assembled body must start with. Without a line, a text preview also starts its search at a row starting with it. |
+| `trailer` | no | A regular expression (at most 512 characters) that must match at the end of the assembled body. |
+
+Only the writes of the stream's writer count, markers removed. Each row with
+its text adds one header line until an empty one; the header then needs one
+`Content-Length` and passes the Host rule above. The body is the writer's text
+joined without separators. The message is complete when its length equals
+`Content-Length` and the prefix and trailer match. A stream continues only in
+its own direction (RX or TX), and a new start of the same carrier ends the
+previous stream (`new_message`). A message that does not fit says why:
+`missing_content_length`, `invalid_content_length`, `host_not_accepted`,
+`message_overrun`, `invalid_message_prefix`, `invalid_message_trailer`,
+`message_incomplete` (the snapshot ends first) or `message_limit`. Invalid
+settings are refused with `invalid_assembly_carrier` or
+`assembly_carrier_limit`. The user's carriers come first; a pack's carrier
+whose name the user does not use follows, up to 8 in all, and a pack carrier
+that is not valid is left out with a warning in the log.
+
+Example: writer `@3` sends a request while writer `@9` interleaves.
+
+```json
+{ "assemblyCarriers": [ {
+    "name": "stream", "protocol": "SAMPLE",
+    "start": "@(?<writer>[0-9]+) (?<request>.*)",
+    "writeMarker": "@(?<writer>[0-9]+) ?",
+    "bodyPrefix": "MSG", "trailer": "END[0-9]{4}" } ] }
+```
+
+```
+@3 PUT file.dat HTTP/1.1
+Host: example.host
+Content-Length: 34
+
+MSG001 first part
+@9 unrelated diagnostic
+@3 second@3 part@3 END1234@5
+```
+
+The assembled body is `MSG001 first partsecondpartEND1234`; the trailing `@5`
+is an empty write of another writer. A protocol route for `SAMPLE` then
+decodes it.
+
 The preview pane offers **Automatic (TShark first)**, **TShark/Lua**, and
 **JSON**. Auto first tries an assembly protocol route, then mapped matching
 carriers even when an earlier JSON-only definition matches. It next tries the

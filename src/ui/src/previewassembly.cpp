@@ -4,6 +4,8 @@
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
+#include <optional>
 
 namespace {
 constexpr int MaxRows = 1024;
@@ -33,11 +35,283 @@ bool acceptedHost( const QString& header, const QStringList& hosts )
     return host.hasMatch()
            && ( hosts.isEmpty() || hosts.contains( host.captured( 1 ), Qt::CaseInsensitive ) );
 }
+
+constexpr int MaxFrames = 64;
+constexpr int MaxCarrierPatternLength = 512;
+constexpr int MaxCarrierNameLength = 64;
+constexpr int MaxCarrierPrefixLength = 64;
+const QStringList CarrierKeys{ "name",     "start",      "writeMarker",
+                               "protocol", "bodyPrefix", "trailer" };
+
+// A stream carrier with its regular expressions compiled (validAssemblyCarrier).
+struct Carrier {
+    QString name;
+    QString protocol;
+    QByteArray bodyPrefix;
+    QRegularExpression start;   // anchored: matches a whole row payload
+    QRegularExpression marker;  // a write marker inside a row payload
+    QRegularExpression trailer; // anchored at the end of the body
+    bool hasTrailer = false;
+};
+
+bool compiledPattern( const QVariant& value, QRegularExpression* compiled )
+{
+    const auto pattern = value.toString();
+    if ( pattern.isEmpty() || pattern.size() > MaxCarrierPatternLength )
+        return false;
+    const QRegularExpression expression( pattern );
+    if ( !expression.isValid() )
+        return false;
+    *compiled = expression;
+    return true;
+}
+
+bool printableName( const QString& name )
+{
+    if ( name.isEmpty() || name.size() > MaxCarrierNameLength )
+        return false;
+    return std::all_of( name.cbegin(), name.cend(), []( QChar c ) { return c.isPrint(); } );
+}
+
+// The protocol route names (PreviewDecoderSettings::isDissectorName).
+bool protocolName( const QString& value )
+{
+    static const QRegularExpression pattern( "\\A[A-Za-z][A-Za-z0-9_.-]{0,127}\\z" );
+    return pattern.match( value ).hasMatch();
+}
+
+std::optional<Carrier> parseCarrier( const QVariant& value )
+{
+    if ( value.userType() != QMetaType::QVariantMap )
+        return std::nullopt;
+    const auto map = value.toMap();
+    for ( auto item = map.cbegin(); item != map.cend(); ++item ) {
+        if ( !CarrierKeys.contains( item.key() ) || item.value().userType() != QMetaType::QString )
+            return std::nullopt;
+    }
+    Carrier carrier;
+    carrier.name = map.value( "name" ).toString();
+    carrier.protocol = map.value( "protocol" ).toString();
+    const auto prefix = map.value( "bodyPrefix" ).toString();
+    carrier.bodyPrefix = prefix.toUtf8();
+    QRegularExpression start;
+    if ( !printableName( carrier.name ) || !protocolName( carrier.protocol )
+         || prefix.size() > MaxCarrierPrefixLength || !compiledPattern( map.value( "start" ), &start )
+         || !compiledPattern( map.value( "writeMarker" ), &carrier.marker ) )
+        return std::nullopt;
+    const auto startGroups = start.namedCaptureGroups();
+    if ( !startGroups.contains( "writer" ) || !startGroups.contains( "request" )
+         || !carrier.marker.namedCaptureGroups().contains( "writer" )
+         || carrier.marker.match( QString() ).hasMatch() )
+        return std::nullopt;
+    carrier.start
+        = QRegularExpression( QRegularExpression::anchoredPattern( start.pattern() ) );
+    if ( map.contains( "trailer" ) ) {
+        QRegularExpression trailer;
+        if ( !compiledPattern( map.value( "trailer" ), &trailer ) )
+            return std::nullopt;
+        carrier.trailer = QRegularExpression( "(?:" + trailer.pattern() + ")\\z" );
+        carrier.hasTrailer = true;
+    }
+    if ( !carrier.start.isValid() || ( carrier.hasTrailer && !carrier.trailer.isValid() ) )
+        return std::nullopt;
+    return carrier;
+}
+
+QVector<Carrier> parseCarriers( const QVariantList& values )
+{
+    QVector<Carrier> carriers;
+    for ( const auto& value : values ) {
+        if ( carriers.size() >= MaxAssemblyCarriers )
+            break;
+        if ( auto carrier = parseCarrier( value ) )
+            carriers.push_back( *carrier );
+        else
+            LOG_DEBUG << "Preview assembly carrier skipped: invalid definition";
+    }
+    return carriers;
+}
+
+// A row of the snapshot: its direction (RX, TX, or raw without the envelope) and payload.
+struct Row {
+    QString direction;
+    QString payload;
+};
+
+// One write of a row: the writer that wrote it and its text (markers removed).
+struct Write {
+    QString writer;
+    QString text;
+};
+
+// Splits a row payload at the write markers. Text before the first marker continues the write
+// of `last` (the writer that wrote last); `last` becomes the writer of the row's last write.
+QVector<Write> splitWrites( const QString& payload, const QRegularExpression& marker,
+                            QString* last )
+{
+    QVector<Write> writes;
+    QString writer = *last;
+    qsizetype position = 0;
+    bool marked = false;
+    auto matches = marker.globalMatch( payload );
+    while ( matches.hasNext() ) {
+        const auto match = matches.next();
+        if ( match.capturedLength() == 0 )
+            continue;
+        if ( marked || match.capturedStart() > 0 )
+            writes.push_back( { writer, payload.mid( position, match.capturedStart() - position ) } );
+        marked = true;
+        writer = match.captured( "writer" );
+        position = match.capturedEnd();
+    }
+    writes.push_back( { writer, payload.mid( position ) } );
+    *last = writer;
+    return writes;
+}
+
+// The messages of one stream carrier in `rows`, appended to `frames`. False at the frame limit.
+bool scanCarrier( const Carrier& carrier, const QVector<Row>& rows, quint64 firstPhysicalLine,
+                  const QStringList& httpHosts, QVector<Frame>& frames )
+{
+    static const QRegularExpression requestLine( R"(^[A-Z]+ \S+ HTTP/1\.[01]$)" );
+    static const QRegularExpression contentLength( R"(^Content-Length:\s*([0-9]{1,8})\s*$)",
+                                                   QRegularExpression::CaseInsensitiveOption );
+    bool active = false;
+    bool inBody = false;
+    int frame = -1;
+    QString writer;
+    QString direction;
+    QString last;
+    QString flow;
+    QStringList header;
+    const auto stop = [ & ]( const QString& reason ) {
+        if ( frame >= 0 )
+            frames[ frame ].result.reason = reason;
+        LOG_DEBUG << "Preview assembly stream stopped flow=" << flow << " reason=" << reason;
+        active = false;
+    };
+    for ( int row = 0; row < rows.size(); ++row ) {
+        const auto& payload = rows[ row ].payload;
+        const auto start = carrier.start.match( payload );
+        if ( start.hasMatch() && requestLine.match( start.captured( "request" ) ).hasMatch() ) {
+            if ( active )
+                stop( "new_message" );
+            active = true;
+            inBody = false;
+            frame = -1;
+            writer = start.captured( "writer" );
+            last = writer;
+            direction = rows[ row ].direction;
+            flow = carrier.name + ":" + writer;
+            header = QStringList{ start.captured( "request" ) };
+            continue;
+        }
+        // A stream continues only in its own direction; other rows are interleaved.
+        if ( !active || rows[ row ].direction != direction )
+            continue;
+        bool involved = false;
+        QString text;
+        for ( const auto& write : splitWrites( payload, carrier.marker, &last ) ) {
+            if ( write.writer == writer ) {
+                involved = true;
+                text += write.text;
+            }
+        }
+        if ( !involved )
+            continue;
+        if ( !inBody ) {
+            const auto line = trimRecordEnd( text );
+            if ( !line.isEmpty() ) {
+                header << line;
+                continue;
+            }
+            qint64 expected = -1;
+            int lengths = 0;
+            bool host = false;
+            for ( int i = 1; i < header.size(); ++i ) {
+                const auto field = contentLength.match( header[ i ] );
+                if ( field.hasMatch() ) {
+                    ++lengths;
+                    expected = field.captured( 1 ).toLongLong();
+                }
+                host = host || acceptedHost( header[ i ], httpHosts );
+            }
+            if ( lengths == 0 ) {
+                stop( "missing_content_length" );
+                continue;
+            }
+            if ( lengths > 1 || expected <= 0 ) {
+                stop( "invalid_content_length" );
+                continue;
+            }
+            if ( !host ) {
+                stop( "host_not_accepted" );
+                continue;
+            }
+            if ( frames.size() >= MaxFrames )
+                return false;
+            Frame created;
+            created.result.state = "incomplete";
+            created.result.protocol = carrier.protocol;
+            created.result.flow = flow;
+            created.result.expectedBytes = expected;
+            frames.push_back( created );
+            frame = static_cast<int>( frames.size() ) - 1;
+            inBody = true;
+            if ( expected > MaxBodyBytes ) {
+                frames[ frame ].result.state = "limited";
+                stop( "message_limit" );
+            }
+            continue;
+        }
+        if ( text.isEmpty() )
+            continue;
+        auto& current = frames[ frame ];
+        current.body += text.toUtf8();
+        current.result.physicalLines << firstPhysicalLine + static_cast<quint64>( row );
+        current.result.receivedBytes = current.body.size();
+        current.result.text = QString::fromUtf8( current.body );
+        if ( current.result.receivedBytes > current.result.expectedBytes ) {
+            stop( "message_overrun" );
+        }
+        else if ( current.result.receivedBytes == current.result.expectedBytes ) {
+            if ( !current.body.startsWith( carrier.bodyPrefix ) )
+                stop( "invalid_message_prefix" );
+            else if ( carrier.hasTrailer
+                      && !carrier.trailer.match( current.result.text ).hasMatch() )
+                stop( "invalid_message_trailer" );
+            else {
+                current.result.state = "complete";
+                LOG_DEBUG << "Preview assembly stream complete flow=" << flow
+                          << " bytes=" << current.body.size();
+                active = false;
+            }
+        }
+    }
+    if ( active )
+        stop( inBody ? "message_incomplete" : "header_incomplete" );
+    return true;
+}
 } // namespace
 
 QStringList assembledPreviewProtocols()
 {
     return { EhciProtocol };
+}
+
+QStringList assembledPreviewProtocols( const QVariantList& carriers )
+{
+    auto protocols = assembledPreviewProtocols();
+    for ( const auto& carrier : parseCarriers( carriers ) ) {
+        if ( !protocols.contains( carrier.protocol ) )
+            protocols << carrier.protocol;
+    }
+    return protocols;
+}
+
+bool validAssemblyCarrier( const QVariant& carrier )
+{
+    return parseCarrier( carrier ).has_value();
 }
 
 QVariantMap PreviewAssembly::metadata() const
@@ -59,7 +333,8 @@ QVariantMap PreviewAssembly::metadata() const
 }
 
 PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetIndex,
-                                        quint64 firstPhysicalLine, const QStringList& httpHosts )
+                                        quint64 firstPhysicalLine, const QStringList& httpHosts,
+                                        const QVariantList& carriers )
 {
     PreviewAssembly unavailable;
     if ( lines.size() > MaxRows ) {
@@ -287,6 +562,24 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
         }
         pending.clear();
         pendingRows.clear();
+    }
+    const auto streamCarriers = parseCarriers( carriers );
+    if ( !streamCarriers.isEmpty() ) {
+        QVector<Row> rows;
+        rows.reserve( lines.size() );
+        for ( const auto& line : lines ) {
+            const auto text = trimRecordEnd( line );
+            const auto wrapper = envelope.match( text );
+            rows.push_back( wrapper.hasMatch() ? Row{ wrapper.captured( 1 ), wrapper.captured( 2 ) }
+                                               : Row{ QStringLiteral( "raw" ), text } );
+        }
+        for ( const auto& carrier : streamCarriers ) {
+            if ( !scanCarrier( carrier, rows, firstPhysicalLine, httpHosts, frames ) ) {
+                unavailable.state = "limited";
+                unavailable.reason = "message_count_limit";
+                return unavailable;
+            }
+        }
     }
     const auto target = firstPhysicalLine + static_cast<quint64>( targetIndex );
     for ( const auto& frame : frames ) {

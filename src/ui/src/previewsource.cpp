@@ -16,6 +16,23 @@ QStringList assemblyHttpHosts()
         .value( "assemblyHttpHosts" )
         .toStringList();
 }
+// The effective stream carriers: the user's and the enabled packs' (snapshot()).
+QVariantList assemblyCarriers()
+{
+    return PreviewDecoderSettings::instance().assemblyCarriers();
+}
+// Whether `row` (with or without the timestamp/direction envelope) starts a message body.
+bool startsMessage( const QString& row, const QVariantList& carriers )
+{
+    if ( row.startsWith( "EHCI" ) || row.contains( "] - EHCI" ) )
+        return true;
+    for ( const auto& carrier : carriers ) {
+        const auto prefix = carrier.toMap().value( "bodyPrefix" ).toString();
+        if ( !prefix.isEmpty() && ( row.startsWith( prefix ) || row.contains( "] - " + prefix ) ) )
+            return true;
+    }
+    return false;
+}
 QStringList readRows( const std::shared_ptr<LogData>& source, const SourceSnapshot& snapshot,
                       quint64 first, int count, QString* error )
 {
@@ -95,16 +112,18 @@ PreparedPreview preparePreviewText( const QString& text, std::optional<quint64> 
         return result;
     }
     int target = lineOneBased ? static_cast<int>( *lineOneBased - 1 ) : 0;
+    const auto carriers = reassemble ? assemblyCarriers() : QVariantList{};
     if ( !lineOneBased && reassemble ) {
         for ( int i = 0; i < rows.size(); ++i )
-            if ( rows[ i ].startsWith( "EHCI" ) || rows[ i ].contains( "] - EHCI" ) ) {
+            if ( startsMessage( rows[ i ], carriers ) ) {
                 target = i;
                 break;
             }
     }
     result.text = lineOneBased ? withoutRecordEnd( rows[ target ] ) : text;
     if ( reassemble ) {
-        const auto assembled = assemblePreviewMessage( rows, target, 0, assemblyHttpHosts() );
+        const auto assembled
+            = assemblePreviewMessage( rows, target, 0, assemblyHttpHosts(), carriers );
         result.assembly = assembled.metadata();
         if ( assembled.state == "complete" )
             result.text = assembled.text;
@@ -146,8 +165,9 @@ PreparedPreview preparePreviewSource( const std::shared_ptr<LogData>& source, qu
         QString contextError;
         const auto rows = readRows( source, snapshot, first, 1024, &contextError );
         if ( contextError.isEmpty() ) {
-            const auto assembled = assemblePreviewMessage(
-                rows, static_cast<int>( physicalLine - first ), first, assemblyHttpHosts() );
+            const auto assembled
+                = assemblePreviewMessage( rows, static_cast<int>( physicalLine - first ), first,
+                                          assemblyHttpHosts(), assemblyCarriers() );
             result.assembly = assembled.metadata();
             if ( !assembled.physicalLines.isEmpty() )
                 result.validationPhysicalLine

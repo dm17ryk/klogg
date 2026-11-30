@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -19,6 +20,8 @@ constexpr qint64 MaxPackFileBytes = 1024 * 1024;
 constexpr int MaxPackPreviewRoutes = 128;
 constexpr int MaxPackProtocolRoutes = 32;
 constexpr int MaxPackPythonDecoders = 32;
+// Stream carriers for message assembly (PreviewDecoderSettings `assemblyCarriers`).
+constexpr int MaxPackAssemblyCarriers = 8;
 
 struct PackPythonDecoder {
     QString id;
@@ -36,6 +39,9 @@ struct PackContent {
     QStringList luaLoad;
     QJsonObject previewRoutes;
     QJsonObject protocolRoutes;
+    // decoder_routes.assemblyCarriers: objects of strings, checked for structure only here; the
+    // preview decoder leaves out one whose patterns do not compile.
+    QJsonArray assemblyCarriers;
     QVector<PackPythonDecoder> pythonDecoders;
 
     // Absolute Lua file paths of a pack installed in `directory`, in loading order.

@@ -540,6 +540,12 @@ optional, and a pack may carry only previews, only Lua, or everything:
   the user's routes. Each list keeps the decoder's limits (128 preview routes, 32 protocol routes).
   A route goes to a TShark `dissector` or, with `{ "python": "<pack-id>/<decoder-id>" }`, to one of
   the pack's own `python_decoders` (section 4.4).
+  `decoder_routes.assemblyCarriers` may add stream carriers for message assembly: a list of at most
+  8 objects of strings with the keys of the decoder's `assemblyCarriers` setting (`name`, `start`,
+  `writeMarker`, `protocol`, optional `bodyPrefix` and `trailer`; see
+  [TShark preview](workbench/tshark-preview.md)). The pack check reads their structure; the decoder
+  leaves out, with a warning in the log, a carrier whose patterns do not compile or lack their
+  named groups.
 - `python_decoders` is described in section 4.4; actions, highlighters and filters in section 4.5.
 
 Packs install, update, enable, disable and remove exactly like plugins, from the same repositories
@@ -610,7 +616,9 @@ for packs. Packs are platform independent, so their catalog entries use `os: any
   loads the current scripts.
 - `decoder_routes` are merged below the user's routes when the profile is built: a user route with
   the same key wins. Enabling a pack whose routes would take a merged list past 128 preview routes
-  or 32 protocol routes is refused with a message.
+  or 32 protocol routes is refused with a message. A pack's `assemblyCarriers` follow the user's:
+  a carrier whose name the user's carriers (or an earlier pack's) already use is left out, and so
+  are those past 8 in all.
 - If the decoder is disabled or TShark is not configured, the pack's Lua is idle, previews fall
   back to JSON, and the Plugins window shows "Needs TShark (Preview Decoder Settings)".
 
