@@ -623,6 +623,57 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "Messages kept before the count limit still assemble", "[previewassembly]" )
+{
+    SECTION( "stream carriers" )
+    {
+        // 70 messages of five rows each; the body row is the fifth.
+        QStringList rows;
+        for ( int i = 0; i < 70; ++i ) {
+            const auto body = QString( "MSG%1END1234" ).arg( i, 3, 10, QLatin1Char( '0' ) );
+            for ( const auto& line :
+                  { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                    QStringLiteral( "Host: example.host" ),
+                    QString( "Content-Length: %1" ).arg( body.size() ), QString(), "@3 " + body } )
+                rows << wrapped( line );
+        }
+        const auto bodyRow = []( int message ) { return message * 5 + 4; };
+        for ( const int message : { 0, 63 } ) {
+            INFO( "message=" << message );
+            const auto result
+                = assemblePreviewMessage( rows, bodyRow( message ), 0, {}, { streamCarrier() } );
+            CHECK( result.state == "complete" );
+            CHECK( result.text
+                   == QString( "MSG%1END1234" ).arg( message, 3, 10, QLatin1Char( '0' ) ) );
+        }
+        const auto later
+            = assemblePreviewMessage( rows, bodyRow( 66 ), 0, {}, { streamCarrier() } );
+        CHECK( later.state == "limited" );
+        CHECK( later.reason == "message_count_limit" );
+    }
+    SECTION( "the built-in fragment framing" )
+    {
+        QStringList rows;
+        QVector<int> bodies;
+        for ( int i = 0; i < 66; ++i ) {
+            auto payload = headers( Message.size(), Host );
+            const auto headerBytes = payload.join( "\r\n" ).toUtf8().size() + 2;
+            payload << Message;
+            bodies << static_cast<int>( rows.size() ) + static_cast<int>( payload.size() ) - 1;
+            chunk( rows, payload, headerBytes + Message.size(), 5000 + i );
+        }
+        for ( const int frame : { 0, 63 } ) {
+            INFO( "frame=" << frame );
+            const auto result = assemblePreviewMessage( rows, bodies[ frame ] );
+            CHECK( result.state == "complete" );
+            CHECK( result.text == Message );
+        }
+        const auto later = assemblePreviewMessage( rows, bodies[ 65 ] );
+        CHECK( later.state == "limited" );
+        CHECK( later.reason == "message_count_limit" );
+    }
+}
+
 TEST_CASE( "A stream cut off in its header says so", "[previewassembly]" )
 {
     // The snapshot ends before the header's empty line.

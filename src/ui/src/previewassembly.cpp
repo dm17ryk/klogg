@@ -100,6 +100,7 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
     QStringList pending;
     QVector<int> pendingRows;
     QString pendingDirection;
+    bool countLimited = false;
     const auto stop = [ & ]( const QString& flow, const QString& reason ) {
         const auto found = active.find( flow );
         if ( found == active.end() )
@@ -185,10 +186,10 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
                 }
                 if ( host && expected > 0 && body > 0 && body < payload.size()
                      && payload[ body ].startsWith( "EHCI" ) ) {
-                    if ( frames.size() >= 64 ) {
-                        unavailable.state = "limited";
-                        unavailable.reason = "message_count_limit";
-                        return unavailable;
+                    if ( frames.size() >= MaxFrames ) {
+                        // The frames kept so far are still searched for the target below.
+                        countLimited = true;
+                        break;
                     }
                     Frame frame;
                     frame.result.state = "incomplete";
@@ -297,23 +298,22 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
         if ( frame.result.physicalLines.contains( target ) )
             return frame.result;
     }
+    // A limit says why only a target that no kept message holds is not assembled.
+    const auto limited = [ &unavailable ]( const QString& reason ) {
+        unavailable.state = "limited";
+        unavailable.reason = reason;
+        return unavailable;
+    };
+    if ( countLimited )
+        return limited( "message_count_limit" );
     if ( carriers.isEmpty() )
         return unavailable;
     const auto scan = scanAssemblyCarriers( lines, firstPhysicalLine, httpHosts, carriers,
                                             MaxFrames - static_cast<int>( frames.size() ) );
-    if ( scan.limit == "message_count_limit" ) {
-        unavailable.state = "limited";
-        unavailable.reason = scan.limit;
-        return unavailable;
-    }
     for ( const auto& message : scan.messages ) {
         if ( message.physicalLines.contains( target ) )
             return message;
     }
-    if ( !scan.limit.isEmpty() ) {
-        // The scan ran out of time before it reached the target's message, if it has one.
-        unavailable.state = "limited";
-        unavailable.reason = scan.limit;
-    }
-    return unavailable;
+    // A count or time limit ended the scan before it reached the target's message, if any.
+    return scan.limit.isEmpty() ? unavailable : limited( scan.limit );
 }
