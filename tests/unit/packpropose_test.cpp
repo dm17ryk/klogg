@@ -235,6 +235,7 @@ struct ProposeFixture {
     int written = 0;
     bool refuseCredential = false; // GitHub answers 401 to every request
     int failPulls = 0;             // a status the pull request request answers with
+    QString otherBranch;           // another source branch with the same tip as main
 
     explicit ProposeFixture( const QJsonValue& sourceRepository )
     {
@@ -373,7 +374,7 @@ struct ProposeFixture {
         }
         if ( path.startsWith( repo + "/git/ref/heads/" ) ) {
             const auto branch = path.mid( ( repo + "/git/ref/heads/" ).size() );
-            if ( branch == "main" ) {
+            if ( branch == "main" || ( !otherBranch.isEmpty() && branch == otherBranch ) ) {
                 return json( 200, { { "object", QJsonObject{ { "sha", "c1" } } } } );
             }
             return existingBranches.contains( branch )
@@ -624,7 +625,30 @@ TEST_CASE( "Propose Changes takes a free branch name, refuses without write acce
         REQUIRE( !writes.isEmpty() );
         CHECK( writes.last().method == "DELETE" );
         CHECK( writes.last().target == "/repos/example/packs/git/refs/heads/" + todaysBranch( 3 ).toUtf8() );
+        // Without a definitive refusal (a server error), the pull request may exist: the branch is
+        // kept and the outcome is unknown.
+        fixture.failPulls = 502;
+        const auto unknown = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
+        CHECK( unknown[ "state" ] == "failed" );
+        CHECK( unknown[ "result" ].toMap()[ "pullRequestUnknown" ] == true );
+        CHECK( unknown[ "result" ].toMap()[ "leftBranch" ] == todaysBranch( 3 ) );
+        CHECK( fixture.writes().last().method == "POST" );
+        CHECK( fixture.writes().last().target == "/repos/example/packs/pulls" );
         fixture.failPulls = 0;
+        // A catalog that now names another base branch (same history): the preview is outdated.
+        fixture.otherBranch = "release";
+        const auto shown = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "preview", true } } ) );
+        REQUIRE( shown[ "state" ] == "completed" );
+        auto moved = GitHubSource;
+        moved.insert( "branch", "release" );
+        fixture.publishOnlyNewerVersion( moved );
+        const auto elsewhere = finishedJob(
+            *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack,
+                                                       { { "confirm", true },
+                                                         { "plan", shown[ "result" ].toMap()[ "plan" ] } } ) );
+        CHECK( elsewhere[ "state" ] == "failed" );
+        CHECK( elsewhere[ "result" ].toMap()[ "previewOutdated" ] == true );
+        fixture.publishOnlyNewerVersion( GitHubSource );
         // 403: signed in, without write access: Export Changes still works.
         fixture.failWrites = 403;
         const auto refused = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );

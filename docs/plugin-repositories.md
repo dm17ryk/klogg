@@ -1314,7 +1314,10 @@ Users can send their edits and additions of an installed pack back to the people
     `previewOutdated` and the GUI previews again.
   - **A refused pull request.** When the host refuses the pull request after the branch was
     written, the branch is removed again (`pullRequestRefused`), so a retry starts clean; a branch
-    that cannot be removed is named (`leftBranch`).
+    that cannot be removed is named (`leftBranch`). Only a definitive refusal (4xx) removes it: without an
+    answer or with a server error the pull request may exist, so the branch stays and the outcome is
+    reported as unknown (`pullRequestUnknown`, `leftBranch`). `plan` also covers the source shown
+    (address, path and base branch).
   - **No write access.** A 403 answers "no write access", with `forbidden` and `exportChanges` set.
   - **GitHub sign-in.** `github_sign_in` (`method` `git-credential-manager` or
     `personal-access-token`) tests the credential with `GET /user` before keeping it. The

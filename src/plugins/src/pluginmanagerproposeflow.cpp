@@ -280,7 +280,11 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                         proposeFreeBranch( state, [ this, state ] {
                             // What is written is what the preview showed, or nothing.
                             QCryptographicHash hash( QCryptographicHash::Sha256 );
-                            hash.addData( ( state->tipCommit + '\n' + state->branch + '\n' ).toUtf8() );
+                            // The source shown (Codex review of #237), the tip, the branch, the bytes.
+                            hash.addData( ( state->source.url + '\n' + state->source.path + '\n'
+                                            + state->source.branch + '\n' + state->tipCommit + '\n'
+                                            + state->branch + '\n' )
+                                              .toUtf8() );
                             for ( auto file = state->changed.cbegin(); file != state->changed.cend(); ++file ) {
                                 hash.addData( file.key().toUtf8() + '\n' );
                                 hash.addData( QCryptographicHash::hash( file.value(), QCryptographicHash::Sha256 ) );
@@ -905,6 +909,20 @@ void PluginManager::proposePullRequest( const std::shared_ptr<ProposeState>& sta
         [ this, state, opened, removeBranch ]( const QByteArray& bytes, const RestOutcome& outcome ) {
             if ( outcome.error.isEmpty() ) {
                 opened( QJsonDocument::fromJson( bytes ).object() );
+                return;
+            }
+            // Only a definitive refusal (4xx) removes the branch. Without an answer, or with a
+            // server error, the pull request may have been opened, so the branch stays and the
+            // outcome is unknown (Codex review of #237).
+            if ( outcome.status < 400 || outcome.status >= 500 ) {
+                LOG_WARNING << "Pack proposal pull request outcome unknown id="
+                            << state->packId.toStdString() << " status=" << outcome.status;
+                proposeFail( state,
+                             QStringLiteral( "It is not known whether the pull request was opened "
+                                             "(%1). The branch %2 is kept: look for the pull request "
+                                             "in the repository before proposing again." )
+                                 .arg( outcome.error, state->branch ),
+                             {}, { { "pullRequestUnknown", true }, { "leftBranch", state->branch } } );
                 return;
             }
             // No branch is left behind for a pull request that was not opened (Codex review of
