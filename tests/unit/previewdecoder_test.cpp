@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "previewdecodersettings.h"
+#include "previewmessagetab.h"
 #include "previewservice.h"
 #include "previewsource.h"
 #include "previewtree.h"
@@ -17,6 +18,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QThread>
 #include <QTimer>
 #include <catch2/catch.hpp>
@@ -484,11 +486,39 @@ TEST_CASE( "A configured stream carrier assembles text previews", "[previewdecod
     CHECK( preparePreviewText( text ).assembly.value( "state" ) == "unavailable" );
     REQUIRE( settings.setConfiguration(
         { { "assemblyCarriers", QVariantList{ sampleCarrier() } } } ) );
-    // Without a line the target is the first row that starts with the carrier's body prefix.
+    // Without a line the target is the first body row of an assembled carrier message.
     const auto prepared = preparePreviewText( text );
     CHECK( prepared.assembly.value( "state" ) == "complete" );
     CHECK( prepared.assembly.value( "protocol" ) == "SAMPLE" );
     CHECK( prepared.text == body );
+
+    // Also when the body's first row starts with the writer's marker, with envelopes.
+    QStringList marked;
+    for ( auto row : rows ) {
+        if ( row == "MSG001 first part" )
+            row = "@3 MSG001 first part";
+        marked << "01/11/2026 09:51:00.175 [RX] - " + row;
+    }
+    const auto fromMarker = preparePreviewText( marked.join( '\n' ) );
+    CHECK( fromMarker.assembly.value( "state" ) == "complete" );
+    CHECK( fromMarker.text == body );
+}
+
+TEST_CASE( "An incomplete carrier message is not sent to its decoder",
+           "[previewdecoder][previewassembly]" )
+{
+    PreparedPreview prepared;
+    prepared.text = "@3 MSG001 first part";
+    prepared.assembly = { { "protocol", "SAMPLE" },
+                          { "state", "incomplete" },
+                          { "reason", "invalid_message_trailer" } };
+    PreviewMessageTab tab( prepared, "Auto", 1 );
+    CHECK( tab.result().value( "state" ) == "incomplete" );
+    CHECK( tab.result().value( "reason" ) == "invalid_message_trailer" );
+    CHECK_FALSE( tab.result().value( "available" ).toBool() );
+    CHECK( PreviewService::activeRequestCount() == 0 );
+    // Nothing is left running for the next test, also when the guard let the request through.
+    REQUIRE( QTest::qWaitFor( [] { return PreviewService::activeRequestCount() == 0; }, 10000 ) );
 }
 
 TEST_CASE( "Native decoder routes retain named carrier precedence", "[previewdecoder]" )

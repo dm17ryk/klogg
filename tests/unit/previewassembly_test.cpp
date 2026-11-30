@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "previewassembly.h"
 #include <QCryptographicHash>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -353,4 +354,131 @@ TEST_CASE( "Without valid stream carriers the stream rows are not assembled",
     const auto result = assemblePreviewMessage( rows, last, 0, {}, { broken, empty, 7 } );
     CHECK( result.state == "unavailable" );
     CHECK( assembledPreviewProtocols( { broken } ) == assembledPreviewProtocols() );
+}
+
+namespace {
+QVariantMap carrierWith( const QString& key, const QString& value )
+{
+    auto carrier = streamCarrier();
+    carrier[ key ] = value;
+    return carrier;
+}
+} // namespace
+
+TEST_CASE( "Stream carrier patterns that backtrack without bound are refused",
+           "[previewassembly]" )
+{
+    CHECK( validAssemblyCarrier( streamCarrier() ) );
+    CHECK_FALSE( validAssemblyCarrier( carrierWith( "writeMarker", R"((?<writer>(a+)+)\d)" ) ) );
+    CHECK_FALSE( validAssemblyCarrier(
+        carrierWith( "start", R"(@(?<writer>(\w*)*) (?<request>.*))" ) ) );
+    CHECK_FALSE( validAssemblyCarrier( carrierWith( "trailer", R"((?:x+)*END)" ) ) );
+    CHECK_FALSE( validAssemblyCarrier( carrierWith( "trailer", R"((?:[a-z]+|x){2,}END)" ) ) );
+    // Bounded inner repeats, possessive and atomic groups do not backtrack without bound.
+    CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?:[A-Z]{3}[0-9]+)?END[0-9]{4})" ) ) );
+    CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?:x{1,3})+END)" ) ) );
+    CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?>x+)+END)" ) ) );
+    CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?:x++)*END)" ) ) );
+    CHECK( validAssemblyCarrier( carrierWith( "start", R"([(+*]?@(?<writer>[0-9]+) (?<request>.*))" ) ) );
+}
+
+TEST_CASE( "A stream carrier scan stops at its time budget", "[previewassembly]" )
+{
+    // Past validation (the engine is called directly), a pattern that backtracks on every row:
+    // nested repeats with no required character after them, on rows that almost match.
+    const auto slow = carrierWith( "start", R"((?<writer>(a+)+)(?<request>))" );
+    QStringList rows;
+    for ( int i = 0; i < 1024; ++i )
+        rows << wrapped( QString( 30, QLatin1Char( 'a' ) ) + '!' );
+    QElapsedTimer timer;
+    timer.start();
+    const auto result = assemblePreviewMessage( rows, 5, 0, {}, { slow } );
+    CHECK( timer.elapsed() < 3000 );
+    CHECK( result.state == "limited" );
+    CHECK( result.reason == "assembly_time_limit" );
+}
+
+TEST_CASE( "Stream carriers skip rows longer than the record limit", "[previewassembly]" )
+{
+    auto rows = streamRows();
+    rows.insert( 5, wrapped( "@3 " + QString( 70000, QLatin1Char( 'x' ) ) ) );
+    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
+    CHECK( result.state == "complete" );
+    CHECK( result.text == StreamBody );
+}
+
+TEST_CASE( "A start in the other direction leaves a stream running", "[previewassembly]" )
+{
+    auto rows = streamRows();
+    rows.insert( 7, QStringLiteral( "01/11/2026 09:51:00.175 [TX] - @9 PUT other.dat HTTP/1.1" ) );
+    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
+    INFO( result.reason.toStdString() );
+    CHECK( result.state == "complete" );
+    CHECK( result.text == StreamBody );
+}
+
+TEST_CASE( "Every Content-Length field of a stream request counts", "[previewassembly]" )
+{
+    const auto at = []( const QStringList& rows ) {
+        return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, {},
+                                       { streamCarrier() } );
+    };
+    for ( const auto& extra : { QStringLiteral( "Content-Length: invalid" ),
+                                QStringLiteral( "content-length: 44" ),
+                                QStringLiteral( "CONTENT-LENGTH : 44" ),
+                                QStringLiteral( "Content-Length:" ) } ) {
+        auto rows = streamRows();
+        rows.insert( 3, wrapped( extra ) );
+        INFO( extra.toStdString() );
+        CHECK( at( rows ).state == "unavailable" );
+    }
+    auto malformed = streamRows( StreamBody.size(), "Host: example.host",
+                                 QStringLiteral( "Content-Length: 4%1x" ) );
+    CHECK( at( malformed ).state == "unavailable" );
+    auto spaced = streamRows( StreamBody.size(), "Host: example.host",
+                              QStringLiteral( "content-length : %1" ) );
+    CHECK( at( spaced ).state == "complete" );
+}
+
+TEST_CASE( "An oversized stream keeps its rows and says so", "[previewassembly]" )
+{
+    const auto rows = streamRows( 70000 );
+    const auto result = assemblePreviewMessage( rows, 6, 0, {}, { streamCarrier() } );
+    CHECK( result.state == "limited" );
+    CHECK( result.reason == "message_limit" );
+    CHECK( result.physicalLines.contains( 6 ) );
+    CHECK( result.expectedBytes == 70000 );
+    CHECK( result.text.isEmpty() );
+}
+
+TEST_CASE( "Write markers must consume text", "[previewassembly]" )
+{
+    const auto lookahead = carrierWith( "writeMarker", R"((?=@(?<writer>[0-9]+)))" );
+    CHECK_FALSE( validAssemblyCarrier( lookahead ) );
+    CHECK_FALSE( validAssemblyCarrier( carrierWith( "writeMarker", R"(\b(?<writer>)|@)" ) ) );
+    // Past validation, a marker that matches no text never completes a message with markers in it.
+    const auto rows = streamRows();
+    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { lookahead } );
+    CHECK( result.state != "complete" );
+}
+
+TEST_CASE( "The message start row comes from the assembled carrier body", "[previewassembly]" )
+{
+    QStringList rows{ "noise", "@3 PUT file.dat HTTP/1.1", "Host: example.host",
+                      "Content-Length: 30", "", "@3 MSG001 first part", "@9 x",
+                      "@3 second@3 END1234@5" };
+    CHECK( previewMessageStartRow( rows, {}, { streamCarrier() } ) == 5 );
+    CHECK( previewMessageStartRow( rows, {}, {} ) == -1 );
+    CHECK( previewMessageStartRow( rows, { "other.host" }, { streamCarrier() } ) == -1 );
+}
+
+TEST_CASE( "Any recognized assembly that is not complete blocks decoding", "[previewassembly]" )
+{
+    CHECK( assemblyBlocksDecoding( { { "protocol", "SAMPLE" }, { "state", "incomplete" } } ) );
+    CHECK( assemblyBlocksDecoding( { { "protocol", "SAMPLE" }, { "state", "limited" } } ) );
+    CHECK_FALSE( assemblyBlocksDecoding( { { "protocol", "SAMPLE" }, { "state", "complete" } } ) );
+    CHECK_FALSE( assemblyBlocksDecoding( { { "state", "unavailable" } } ) );
+    CHECK_FALSE( assemblyBlocksDecoding( {} ) );
+    for ( const auto& protocol : assembledPreviewProtocols() )
+        CHECK( assemblyBlocksDecoding( { { "protocol", protocol }, { "state", "incomplete" } } ) );
 }

@@ -544,8 +544,9 @@ optional, and a pack may carry only previews, only Lua, or everything:
   8 objects of strings with the keys of the decoder's `assemblyCarriers` setting (`name`, `start`,
   `writeMarker`, `protocol`, optional `bodyPrefix` and `trailer`; see
   [TShark preview](workbench/tshark-preview.md)). The pack check reads their structure; the decoder
-  leaves out, with a warning in the log, a carrier whose patterns do not compile or lack their
-  named groups.
+  leaves out, with a warning in the log, a carrier that fails its full checks (patterns that do
+  not compile, lack their named groups or could backtrack without bound). A carrier's patterns run
+  on the log rows of every preview, so a pack's carriers are trusted configuration like its Lua.
 - `python_decoders` is described in section 4.4; actions, highlighters and filters in section 4.5.
 
 Packs install, update, enable, disable and remove exactly like plugins, from the same repositories

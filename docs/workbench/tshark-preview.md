@@ -145,23 +145,41 @@ It holds up to 8 objects; every value is a string, and other keys are refused:
 | `start` | yes | A regular expression (at most 512 characters) matched against a whole row payload (the text after the timestamp/direction envelope; a row without it is used as is). Its named group `writer` is the stream's writer and `request` the HTTP request line, such as `PUT file.dat HTTP/1.1`. |
 | `writeMarker` | yes | A regular expression (at most 512 characters) for a write marker inside a row, with a named group `writer`. It must not match the empty string. |
 | `protocol` | yes | The assembled protocol name protocol routes use (`[A-Za-z][A-Za-z0-9_.-]{0,127}`). |
-| `bodyPrefix` | no | Text (at most 64 characters) the assembled body must start with. Without a line, a text preview also starts its search at a row starting with it. |
+| `bodyPrefix` | no | Text (at most 64 characters) the assembled body must start with. |
 | `trailer` | no | A regular expression (at most 512 characters) that must match at the end of the assembled body. |
 
 Only the writes of the stream's writer count, markers removed. Each row with
-its text adds one header line until an empty one; the header then needs one
-`Content-Length` and passes the Host rule above. The body is the writer's text
-joined without separators. The message is complete when its length equals
-`Content-Length` and the prefix and trailer match. A stream continues only in
-its own direction (RX or TX), and a new start of the same carrier ends the
-previous stream (`new_message`). A message that does not fit says why:
-`missing_content_length`, `invalid_content_length`, `host_not_accepted`,
-`message_overrun`, `invalid_message_prefix`, `invalid_message_trailer`,
-`message_incomplete` (the snapshot ends first) or `message_limit`. Invalid
+its text adds one header line until an empty one; the header then needs exactly
+one well-formed `Content-Length` (every field of that name counts, in any case)
+and passes the Host rule above. The body is the writer's text joined without
+separators. The message is complete when its length equals `Content-Length`
+and the prefix and trailer match. A stream continues only in its own direction
+(RX or TX), and a new start of the same carrier in the same direction ends the
+previous stream (`new_message`); a start in the other direction is a stream of
+its own. A message that does not fit says why: `missing_content_length`,
+`invalid_content_length`, `host_not_accepted`, `message_overrun`,
+`invalid_message_prefix`, `invalid_message_trailer`, `message_incomplete` (the
+snapshot ends first), `zero_width_write_marker` or `message_limit` (a body
+larger than 64 KiB: its rows are still found, its text is not kept). Invalid
 settings are refused with `invalid_assembly_carrier` or
 `assembly_carrier_limit`. The user's carriers come first; a pack's carrier
 whose name the user does not use follows, up to 8 in all, and a pack carrier
-that is not valid is left out with a warning in the log.
+that is not valid is left out with a warning in the log (it does not take its
+name from another pack's valid carrier).
+
+Carriers are trusted configuration: their regular expressions run on every
+row of the assembly context (up to 1,024 rows) when a preview is prepared,
+also for a hover. To keep a badly written pattern from freezing the window,
+the settings refuse patterns whose repeated groups repeat something unbounded
+inside (such as `(a+)+`, `(\w*)*` or `(?:x+)*`; possessive and atomic forms
+are accepted), and a write marker that can match without taking any text.
+The scan of all carriers also stops after 250 ms (`assembly_time_limit`, with
+a warning in the log), and rows longer than 64 KiB are never matched against
+carrier patterns.
+
+Without a line, a text preview starts where it did before (a body row of the
+built-in fragment framing), else at the first body row of an assembled carrier
+message.
 
 Example: writer `@3` sends a request while writer `@9` interleaves.
 

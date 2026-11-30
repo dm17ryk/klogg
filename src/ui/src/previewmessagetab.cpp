@@ -1,4 +1,5 @@
 #include "previewmessagetab.h"
+#include "previewassembly.h"
 #include "previewtree.h"
 #include "previewservice.h"
 #include "previewdecodersettings.h"
@@ -1749,8 +1750,7 @@ void PreviewMessageTab::renderPreview( const QString& previewName )
     const auto mode = decoderMode_->currentData().toString();
     updateTitle( previewName.isEmpty() ? tr( "Auto" ) : previewName );
     if ( !prepared_.error.isEmpty()
-         || ( prepared_.assembly.value( "protocol" ) == "EHCI"
-              && prepared_.assembly.value( "state" ) != "complete" ) ) {
+         || assemblyBlocksDecoding( prepared_.assembly ) ) {
         const auto reason
             = prepared_.error.isEmpty()
                   ? prepared_.assembly.value( "reason", "more_data_required" ).toString()

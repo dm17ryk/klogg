@@ -379,16 +379,9 @@ void PreviewPackRegistry::refresh()
         }
         // Between packs there is no precedence; the pack check refuses a shared route key, so
         // this keeps the first pack's route only if a check was bypassed.
-        // The same for stream carriers, by name.
-        for ( const auto& carrier : pack.assemblyCarriers ) {
-            const auto name = carrier.toMap().value( "name" );
-            const bool taken = std::any_of(
-                decoder.assemblyCarriers.cbegin(), decoder.assemblyCarriers.cend(),
-                [ &name ]( const QVariant& other ) { return other.toMap().value( "name" ) == name; } );
-            if ( !taken ) {
-                decoder.assemblyCarriers.append( carrier );
-            }
-        }
+        // Stream carriers in pack order, all of them: PreviewDecoderSettings validates each
+        // before its name is taken, so an invalid one never hides another pack's valid one.
+        decoder.assemblyCarriers.append( pack.assemblyCarriers );
         for ( const auto* key : { "previewRoutes", "protocolRoutes" } ) {
             auto& merged = QLatin1String( key ) == QLatin1String( "previewRoutes" )
                                ? decoder.previewRoutes

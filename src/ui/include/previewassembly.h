@@ -33,6 +33,15 @@ constexpr int MaxAssemblyCarriers = 8;
 // `bodyPrefix` of at most 64 characters and an optional `trailer` regular expression.
 bool validAssemblyCarrier( const QVariant& carrier );
 
+// Whether a prepared assembly (PreviewAssembly::metadata) stops decoding: a recognized message
+// (any assembled protocol) that is not complete. Its row alone would be a wrong input.
+bool assemblyBlocksDecoding( const QVariantMap& assembly );
+
+// The row where the first stream carrier message of `lines` starts its body (the first
+// complete one, else the first with body rows), or -1. Text previews without a line use it.
+int previewMessageStartRow( const QStringList& lines, const QStringList& httpHosts,
+                            const QVariantList& carriers );
+
 // A bounded physical-row snapshot of CP NET UART diagnostics, not a TCP decoder.
 // An HTTP carrier needs a Host header. With a nonempty httpHosts list its value must match
 // one entry (case-insensitive); an empty list accepts any host.

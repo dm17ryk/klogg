@@ -21,18 +21,6 @@ QVariantList assemblyCarriers()
 {
     return PreviewDecoderSettings::instance().assemblyCarriers();
 }
-// Whether `row` (with or without the timestamp/direction envelope) starts a message body.
-bool startsMessage( const QString& row, const QVariantList& carriers )
-{
-    if ( row.startsWith( "EHCI" ) || row.contains( "] - EHCI" ) )
-        return true;
-    for ( const auto& carrier : carriers ) {
-        const auto prefix = carrier.toMap().value( "bodyPrefix" ).toString();
-        if ( !prefix.isEmpty() && ( row.startsWith( prefix ) || row.contains( "] - " + prefix ) ) )
-            return true;
-    }
-    return false;
-}
 QStringList readRows( const std::shared_ptr<LogData>& source, const SourceSnapshot& snapshot,
                       quint64 first, int count, QString* error )
 {
@@ -114,11 +102,19 @@ PreparedPreview preparePreviewText( const QString& text, std::optional<quint64> 
     int target = lineOneBased ? static_cast<int>( *lineOneBased - 1 ) : 0;
     const auto carriers = reassemble ? assemblyCarriers() : QVariantList{};
     if ( !lineOneBased && reassemble ) {
-        for ( int i = 0; i < rows.size(); ++i )
-            if ( startsMessage( rows[ i ], carriers ) ) {
+        bool found = false;
+        for ( int i = 0; i < rows.size() && !found; ++i ) {
+            if ( rows[ i ].startsWith( "EHCI" ) || rows[ i ].contains( "] - EHCI" ) ) {
                 target = i;
-                break;
+                found = true;
             }
+        }
+        // Else the first body row of a stream carrier message (envelopes and markers parsed).
+        if ( const auto start = found || carriers.isEmpty()
+                                    ? -1
+                                    : previewMessageStartRow( rows, assemblyHttpHosts(), carriers );
+             start >= 0 )
+            target = start;
     }
     result.text = lineOneBased ? withoutRecordEnd( rows[ target ] ) : text;
     if ( reassemble ) {

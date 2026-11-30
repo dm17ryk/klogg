@@ -964,6 +964,38 @@ TEST_CASE( "An enabled pack passes its assembly carriers to the decoder",
     registry.attach( nullptr );
 }
 
+TEST_CASE( "An invalid pack carrier does not hide another pack's carrier of that name",
+           "[previewdecoder][E16][previewassembly]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    // Packs with carriers only (no previews, so no preview name is shared between them).
+    const auto carrierPack = [ &root ]( const QString& id, const QJsonObject& carrier ) {
+        auto manifest = withContent( packManifest( id, 0 ), "decoder_routes",
+                                     QJsonObject{ { "assemblyCarriers", QJsonArray{ carrier } } } );
+        manifest = withContent( manifest, "previews", QJsonValue::Undefined );
+        manifest = withContent( manifest, "python_decoders", QJsonValue::Undefined );
+        writePack( root.path(), manifest );
+    };
+    auto broken = packCarrier( "shared" );
+    broken[ "start" ] = "(unclosed";
+    broken[ "protocol" ] = "BROKEN";
+    carrierPack( "a.carrier", broken );
+    carrierPack( "b.carrier", packCarrier( "shared" ) );
+    PluginManager manager( root.path(), QDir( root.path() ).filePath( "none" ) );
+    manager.discover();
+    auto& registry = PreviewPackRegistry::instance();
+    registry.attach( &manager );
+    REQUIRE( manager.manage( "enable", "a.carrier", {} ).ok() );
+    REQUIRE( manager.manage( "enable", "b.carrier", {} ).ok() );
+    const auto carriers = PreviewDecoderSettings::instance().assemblyCarriers();
+    REQUIRE( carriers.size() == 1 );
+    CHECK( carriers.at( 0 ).toMap().value( "protocol" ) == "SAMPLE" );
+    REQUIRE( manager.manage( "disable", "a.carrier", {} ).ok() );
+    REQUIRE( manager.manage( "disable", "b.carrier", {} ).ok() );
+    registry.attach( nullptr );
+}
+
 TEST_CASE( "The pack check refuses shared names and merged limits", "[previewdecoder][E16]" )
 {
     QTemporaryDir root;
