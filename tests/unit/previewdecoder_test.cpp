@@ -407,14 +407,15 @@ TEST_CASE( "Assembly carriers are validated", "[previewdecoder][previewassembly]
     REQUIRE( settings.setConfiguration( {} ) );
     CHECK( settings.configuration().value( "assemblyCarriers" ).toList().isEmpty() );
     QString error;
-    REQUIRE( settings.setConfiguration(
-                 { { "assemblyCarriers", QVariantList{ sampleCarrier() } } }, &error ) );
+    REQUIRE( settings.setConfiguration( { { "assemblyCarriers", QVariantList{ sampleCarrier() } } },
+                                        &error ) );
     CHECK( settings.configuration().value( "assemblyCarriers" ).toList()
            == QVariantList{ sampleCarrier() } );
     auto minimal = sampleCarrier();
     minimal.remove( "bodyPrefix" );
     minimal.remove( "trailer" );
-    CHECK( settings.setConfiguration( { { "assemblyCarriers", QVariantList{ minimal } } }, &error ) );
+    CHECK(
+        settings.setConfiguration( { { "assemblyCarriers", QVariantList{ minimal } } }, &error ) );
 
     CHECK_FALSE( settings.setConfiguration( { { "assemblyCarriers", sampleCarrier() } }, &error ) );
     CHECK( error == "invalid_type" );
@@ -447,7 +448,8 @@ TEST_CASE( "Assembly carriers are validated", "[previewdecoder][previewassembly]
         with( "start", "(unclosed" ),
         with( "start", "@(?<writer>[0-9]+) .*" ),
         with( "start", "(?<request>.*)" ),
-        with( "start", QString( "(?<writer>x)(?<request>y)" ) + QString( 500, QLatin1Char( 'z' ) ) ),
+        with( "start",
+              QString( "(?<writer>x)(?<request>y)" ) + QString( 500, QLatin1Char( 'z' ) ) ),
         with( "writeMarker", QVariant() ),
         with( "writeMarker", "@[0-9]+ " ),
         with( "writeMarker", "(?:@(?<writer>[0-9]*))?" ),
@@ -468,7 +470,8 @@ TEST_CASE( "Assembly carriers are validated", "[previewdecoder][previewassembly]
            == QVariantList{ minimal } );
 }
 
-TEST_CASE( "A configured stream carrier assembles text previews", "[previewdecoder][previewassembly]" )
+TEST_CASE( "A configured stream carrier assembles text previews",
+           "[previewdecoder][previewassembly]" )
 {
     RestoreDecoder restore;
     auto& settings = PreviewDecoderSettings::instance();
@@ -484,8 +487,8 @@ TEST_CASE( "A configured stream carrier assembles text previews", "[previewdecod
     const auto text = rows.join( '\n' );
     REQUIRE( settings.setConfiguration( {} ) );
     CHECK( preparePreviewText( text ).assembly.value( "state" ) == "unavailable" );
-    REQUIRE( settings.setConfiguration(
-        { { "assemblyCarriers", QVariantList{ sampleCarrier() } } } ) );
+    REQUIRE(
+        settings.setConfiguration( { { "assemblyCarriers", QVariantList{ sampleCarrier() } } } ) );
     // Without a line the target is the first body row of an assembled carrier message.
     const auto prepared = preparePreviewText( text );
     CHECK( prepared.assembly.value( "state" ) == "complete" );

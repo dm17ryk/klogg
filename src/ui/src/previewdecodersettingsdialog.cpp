@@ -977,21 +977,21 @@ bool PreviewDecoderSettingsDialog::apply()
         if ( !host.trimmed().isEmpty() )
             hosts << host.trimmed();
     }
-    const QVariantMap config{ { "enabled", enabled_->isChecked() },
-                              { "allowExternalLua", approval_->isChecked() },
-                              { "tshark", tshark_->text() },
-                              { "text2pcap", text2pcap_->text() },
-                              { "lua", scripts },
-                              { "defaultDissector", dissector_->currentText() },
-                              { "inputEncoding", encoding_->currentText() },
-                              { "previewRoutes", preview },
-                              { "protocolRoutes", protocol },
-                              { "assemblyHttpHosts", hosts },
-                              // Set through the configuration (no editor here): kept as saved.
-                              { "assemblyCarriers", PreviewDecoderSettings::instance()
-                                                        .configuration()
-                                                        .value( "assemblyCarriers" )
-                                                        .toList() } };
+    const QVariantMap config{
+        { "enabled", enabled_->isChecked() },
+        { "allowExternalLua", approval_->isChecked() },
+        { "tshark", tshark_->text() },
+        { "text2pcap", text2pcap_->text() },
+        { "lua", scripts },
+        { "defaultDissector", dissector_->currentText() },
+        { "inputEncoding", encoding_->currentText() },
+        { "previewRoutes", preview },
+        { "protocolRoutes", protocol },
+        { "assemblyHttpHosts", hosts },
+        // Set through the configuration (no editor here): kept as saved.
+        { "assemblyCarriers",
+          PreviewDecoderSettings::instance().configuration().value( "assemblyCarriers" ).toList() }
+    };
     const bool ok
         = error.isEmpty() && PreviewDecoderSettings::instance().setConfiguration( config, &error );
     error_->setText( ok ? tr( "Settings applied." )

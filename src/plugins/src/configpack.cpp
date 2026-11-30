@@ -97,7 +97,9 @@ QString validateAssemblyCarriers( const QJsonValue& value, PackContent* content 
             valid = valid && !carrier.value( key ).toString().isEmpty();
         }
         const auto name = carrier.value( "name" ).toString();
-        if ( !valid || name.size() > 64 || names.contains( name )
+        // The decoder's limits (previewassemblycarriers.cpp): name and bodyPrefix 64 characters.
+        if ( !valid || name.size() > 64 || carrier.value( "bodyPrefix" ).toString().size() > 64
+             || names.contains( name )
              || !dissectorName( carrier.value( "protocol" ).toString() ) ) {
             return QStringLiteral( "Invalid or repeated decoder_routes.assemblyCarriers entry: %1" )
                 .arg( name.left( 64 ) );

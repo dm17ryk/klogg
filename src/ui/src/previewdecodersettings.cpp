@@ -300,8 +300,9 @@ QVariantList PreviewDecoderSettings::assemblyCarriers() const
     for ( const auto& carrier : packs_.assemblyCarriers ) {
         const auto name = carrier.toMap().value( "name" ).toString();
         if ( !validAssemblyCarrier( carrier ) ) {
-            LOG_WARNING << "Preview decoder pack assembly carrier left out: invalid definition name="
-                        << name.left( 64 ).toStdString();
+            LOG_WARNING
+                << "Preview decoder pack assembly carrier left out: invalid definition name="
+                << name.left( 64 ).toStdString();
             continue;
         }
         if ( names.contains( name ) )

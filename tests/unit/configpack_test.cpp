@@ -862,18 +862,20 @@ QJsonObject packCarrier( const QString& name = QStringLiteral( "stream" ) )
 }
 QJsonObject withCarriers( const QJsonValue& carriers )
 {
-    return withContent( packManifest(), "decoder_routes",
-                        QJsonObject{ { "previewRoutes",
-                                       QJsonObject{ { "Pack frame",
-                                                      QJsonObject{ { "dissector", "packproto" } } } } },
-                                     { "assemblyCarriers", carriers } } );
+    return withContent(
+        packManifest(), "decoder_routes",
+        QJsonObject{
+            { "previewRoutes",
+              QJsonObject{ { "Pack frame", QJsonObject{ { "dissector", "packproto" } } } } },
+            { "assemblyCarriers", carriers } } );
 }
 } // namespace
 
 TEST_CASE( "Pack decoder routes may carry assembly carriers", "[plugins][E16][previewassembly]" )
 {
     PackContent content;
-    REQUIRE( validatePackManifest( withCarriers( QJsonArray{ packCarrier() } ), &content ).isEmpty() );
+    REQUIRE(
+        validatePackManifest( withCarriers( QJsonArray{ packCarrier() } ), &content ).isEmpty() );
     REQUIRE( content.assemblyCarriers.size() == 1 );
     CHECK( content.assemblyCarriers.at( 0 ).toObject().value( "protocol" ) == "SAMPLE" );
     CHECK( validatePackManifest( withCarriers( QJsonArray{} ) ).isEmpty() );
@@ -888,9 +890,15 @@ TEST_CASE( "Pack decoder routes may carry assembly carriers", "[plugins][E16][pr
     number[ "trailer" ] = 4;
     auto missing = packCarrier();
     missing.remove( "writeMarker" );
-    for ( const auto& bad : QVector<QJsonValue>{ packCarrier(), many, QJsonArray{ "stream" },
-                                                QJsonArray{ unknown }, QJsonArray{ number },
-                                                QJsonArray{ missing } } ) {
+    // The decoder's own limits: a bodyPrefix of at most 64 characters.
+    auto prefix = packCarrier();
+    prefix[ "bodyPrefix" ] = QString( 64, QLatin1Char( 'p' ) );
+    CHECK( validatePackManifest( withCarriers( QJsonArray{ prefix } ) ).isEmpty() );
+    auto longPrefix = packCarrier();
+    longPrefix[ "bodyPrefix" ] = QString( 65, QLatin1Char( 'p' ) );
+    for ( const auto& bad : QVector<QJsonValue>{
+              packCarrier(), many, QJsonArray{ "stream" }, QJsonArray{ unknown },
+              QJsonArray{ number }, QJsonArray{ missing }, QJsonArray{ longPrefix } } ) {
         INFO( QJsonDocument( QJsonObject{ { "carriers", bad } } ).toJson().toStdString() );
         CHECK( validatePackManifest( withCarriers( bad ) ).contains( "assemblyCarriers" ) );
     }
@@ -912,7 +920,8 @@ TEST_CASE( "Pack assembly carriers join the decoder snapshot after the user's",
     invalid[ "start" ] = "(unclosed";
     packs.assemblyCarriers << packCarrier( "shared" ).toVariantMap() << invalid;
     for ( int index = 0; index < 9; ++index ) {
-        packs.assemblyCarriers << packCarrier( QStringLiteral( "pack%1" ).arg( index ) ).toVariantMap();
+        packs.assemblyCarriers
+            << packCarrier( QStringLiteral( "pack%1" ).arg( index ) ).toVariantMap();
     }
     const auto before = settings.revision();
     settings.setPacks( packs );
@@ -925,8 +934,9 @@ TEST_CASE( "Pack assembly carriers join the decoder snapshot after the user's",
     for ( const auto& carrier : carriers ) {
         names << carrier.toMap().value( "name" ).toString();
     }
-    CHECK( names
-           == QStringList{ "shared", "pack0", "pack1", "pack2", "pack3", "pack4", "pack5", "pack6" } );
+    CHECK(
+        names
+        == QStringList{ "shared", "pack0", "pack1", "pack2", "pack3", "pack4", "pack5", "pack6" } );
     CHECK( settings.assemblyCarriers() == carriers );
     // The saved configuration never holds pack items.
     CHECK( settings.configuration().value( "assemblyCarriers" ).toList() == QVariantList{ mine } );

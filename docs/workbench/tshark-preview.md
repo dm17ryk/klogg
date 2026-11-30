@@ -156,8 +156,11 @@ separators. The message is complete when its length equals `Content-Length`
 and the prefix and trailer match. A stream continues only in its own direction
 (RX or TX), and a new start of the same carrier in the same direction ends the
 previous stream (`new_message`); a start in the other direction is a stream of
-its own. A message that does not fit says why: `missing_content_length`,
-`invalid_content_length`, `host_not_accepted`, `message_overrun`,
+its own. The request line may use any HTTP method token. A request whose
+header is refused is no carrier message: its rows (and the writer's rows after
+them, until the next start) stay `unavailable` and decode as they are, with
+the reason `missing_content_length`, `invalid_content_length` or
+`host_not_accepted`. A message that does not fit says why: `message_overrun`,
 `invalid_message_prefix`, `invalid_message_trailer`, `message_incomplete` (the
 snapshot ends first), `zero_width_write_marker` or `message_limit` (a body
 larger than 64 KiB: its rows are still found, its text is not kept). Invalid

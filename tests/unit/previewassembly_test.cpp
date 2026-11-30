@@ -244,8 +244,8 @@ TEST_CASE( "A stream carrier joins one writer's writes across interleaved rows",
     const QVariantList carriers{ streamCarrier() };
     const QVector<quint64> bodyRows{ 104, 106, 107, 109 };
     for ( const auto target : bodyRows ) {
-        const auto result = assemblePreviewMessage(
-            rows, static_cast<int>( target - 100 ), 100, { "example.host" }, carriers );
+        const auto result = assemblePreviewMessage( rows, static_cast<int>( target - 100 ), 100,
+                                                    { "example.host" }, carriers );
         INFO( result.reason.toStdString() );
         CHECK( result.state == "complete" );
         CHECK( result.text == StreamBody );
@@ -269,8 +269,7 @@ TEST_CASE( "Stream carrier messages that do not fit never become complete", "[pr
     const QVariantList carriers{ streamCarrier() };
     const auto at = []( const QStringList& rows, const QVariantList& list,
                         const QStringList& hosts = {} ) {
-        return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, hosts,
-                                       list );
+        return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, hosts, list );
     };
     SECTION( "a longer Content-Length leaves the message incomplete" )
     {
@@ -341,8 +340,7 @@ TEST_CASE( "Stream carrier messages that do not fit never become complete", "[pr
     }
 }
 
-TEST_CASE( "Without valid stream carriers the stream rows are not assembled",
-           "[previewassembly]" )
+TEST_CASE( "Without valid stream carriers the stream rows are not assembled", "[previewassembly]" )
 {
     const auto rows = streamRows();
     const auto last = static_cast<int>( rows.size() ) - 1;
@@ -365,13 +363,12 @@ QVariantMap carrierWith( const QString& key, const QString& value )
 }
 } // namespace
 
-TEST_CASE( "Stream carrier patterns that backtrack without bound are refused",
-           "[previewassembly]" )
+TEST_CASE( "Stream carrier patterns that backtrack without bound are refused", "[previewassembly]" )
 {
     CHECK( validAssemblyCarrier( streamCarrier() ) );
     CHECK_FALSE( validAssemblyCarrier( carrierWith( "writeMarker", R"((?<writer>(a+)+)\d)" ) ) );
-    CHECK_FALSE( validAssemblyCarrier(
-        carrierWith( "start", R"(@(?<writer>(\w*)*) (?<request>.*))" ) ) );
+    CHECK_FALSE(
+        validAssemblyCarrier( carrierWith( "start", R"(@(?<writer>(\w*)*) (?<request>.*))" ) ) );
     CHECK_FALSE( validAssemblyCarrier( carrierWith( "trailer", R"((?:x+)*END)" ) ) );
     CHECK_FALSE( validAssemblyCarrier( carrierWith( "trailer", R"((?:[a-z]+|x){2,}END)" ) ) );
     // Bounded inner repeats, possessive and atomic groups do not backtrack without bound.
@@ -379,7 +376,8 @@ TEST_CASE( "Stream carrier patterns that backtrack without bound are refused",
     CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?:x{1,3})+END)" ) ) );
     CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?>x+)+END)" ) ) );
     CHECK( validAssemblyCarrier( carrierWith( "trailer", R"((?:x++)*END)" ) ) );
-    CHECK( validAssemblyCarrier( carrierWith( "start", R"([(+*]?@(?<writer>[0-9]+) (?<request>.*))" ) ) );
+    CHECK( validAssemblyCarrier(
+        carrierWith( "start", R"([(+*]?@(?<writer>[0-9]+) (?<request>.*))" ) ) );
 }
 
 TEST_CASE( "A stream carrier scan stops at its time budget", "[previewassembly]" )
@@ -423,10 +421,9 @@ TEST_CASE( "Every Content-Length field of a stream request counts", "[previewass
         return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, {},
                                        { streamCarrier() } );
     };
-    for ( const auto& extra : { QStringLiteral( "Content-Length: invalid" ),
-                                QStringLiteral( "content-length: 44" ),
-                                QStringLiteral( "CONTENT-LENGTH : 44" ),
-                                QStringLiteral( "Content-Length:" ) } ) {
+    for ( const auto& extra :
+          { QStringLiteral( "Content-Length: invalid" ), QStringLiteral( "content-length: 44" ),
+            QStringLiteral( "CONTENT-LENGTH : 44" ), QStringLiteral( "Content-Length:" ) } ) {
         auto rows = streamRows();
         rows.insert( 3, wrapped( extra ) );
         INFO( extra.toStdString() );
@@ -451,11 +448,63 @@ TEST_CASE( "An oversized stream keeps its rows and says so", "[previewassembly]"
     CHECK( result.text.isEmpty() );
 }
 
+TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewassembly]" )
+{
+    const auto last = []( const QStringList& rows, const QStringList& hosts = {} ) {
+        return assemblePreviewMessage( rows, static_cast<int>( rows.size() ) - 1, 0, hosts,
+                                       { streamCarrier() } );
+    };
+    const auto missing = last( streamRows( 0, "Host: example.host", {} ) );
+    CHECK( missing.state == "unavailable" );
+    CHECK( missing.reason == "missing_content_length" );
+    CHECK( missing.flow == "stream:3" );
+    auto twice = streamRows();
+    twice.insert( 3, wrapped( "Content-Length: invalid" ) );
+    CHECK( last( twice ).reason == "invalid_content_length" );
+    const auto host = last( streamRows(), { "other.host" } );
+    CHECK( host.state == "unavailable" );
+    CHECK( host.reason == "host_not_accepted" );
+    // Such rows are no carrier message: they decode as they are.
+    CHECK_FALSE( assemblyBlocksDecoding( host.metadata() ) );
+    // The header rows of a rejected request carry the reason too.
+    CHECK(
+        assemblePreviewMessage( streamRows(), 1, 0, { "other.host" }, { streamCarrier() } ).reason
+        == "host_not_accepted" );
+    // A rejected request is not where a text preview starts.
+    QStringList raw;
+    for ( const auto& row : streamRows() )
+        raw << row.mid( row.indexOf( "] - " ) + 4 );
+    CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
+}
+
+TEST_CASE( "A stream request may use any HTTP method token", "[previewassembly]" )
+{
+    auto rows = streamRows();
+    rows[ 0 ] = wrapped( "@3 M-SEARCH * HTTP/1.1" );
+    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
+    CHECK( result.state == "complete" );
+    rows[ 0 ] = wrapped( "@3 PU(T file.dat HTTP/1.1" );
+    CHECK( assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } ).state == "unavailable" );
+}
+
+TEST_CASE( "An overrun stream does not keep text past its Content-Length", "[previewassembly]" )
+{
+    const auto rows = streamRows( StreamBody.size() - 4 );
+    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
+    CHECK( result.reason == "message_overrun" );
+    CHECK( result.receivedBytes > result.expectedBytes );
+    CHECK( result.text.toUtf8().size() <= result.expectedBytes );
+}
+
 TEST_CASE( "Write markers must consume text", "[previewassembly]" )
 {
     const auto lookahead = carrierWith( "writeMarker", R"((?=@(?<writer>[0-9]+)))" );
     CHECK_FALSE( validAssemblyCarrier( lookahead ) );
+    CHECK_FALSE(
+        validAssemblyCarrier( carrierWith( "writeMarker", R"((?=(?<writer>@[0-9]+)))" ) ) );
     CHECK_FALSE( validAssemblyCarrier( carrierWith( "writeMarker", R"(\b(?<writer>)|@)" ) ) );
+    // \K drops what was matched so far: the marker would match no text.
+    CHECK_FALSE( validAssemblyCarrier( carrierWith( "writeMarker", R"(@(?<writer>[0-9]+)\K)" ) ) );
     // Past validation, a marker that matches no text never completes a message with markers in it.
     const auto rows = streamRows();
     const auto result = assemblePreviewMessage( rows, 4, 0, {}, { lookahead } );
@@ -464,8 +513,13 @@ TEST_CASE( "Write markers must consume text", "[previewassembly]" )
 
 TEST_CASE( "The message start row comes from the assembled carrier body", "[previewassembly]" )
 {
-    QStringList rows{ "noise", "@3 PUT file.dat HTTP/1.1", "Host: example.host",
-                      "Content-Length: 30", "", "@3 MSG001 first part", "@9 x",
+    QStringList rows{ "noise",
+                      "@3 PUT file.dat HTTP/1.1",
+                      "Host: example.host",
+                      "Content-Length: 30",
+                      "",
+                      "@3 MSG001 first part",
+                      "@9 x",
                       "@3 second@3 END1234@5" };
     CHECK( previewMessageStartRow( rows, {}, { streamCarrier() } ) == 5 );
     CHECK( previewMessageStartRow( rows, {}, {} ) == -1 );

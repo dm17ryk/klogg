@@ -30,5 +30,5 @@ struct CarrierScanResult {
 // carriers among `carriers` (definitions failing the structural checks are skipped; the
 // backtracking and zero-width checks of validAssemblyCarrier are left to the configuration).
 CarrierScanResult scanAssemblyCarriers( const QStringList& lines, quint64 firstPhysicalLine,
-                                        const QStringList& httpHosts,
-                                        const QVariantList& carriers, int messageBudget );
+                                        const QStringList& httpHosts, const QVariantList& carriers,
+                                        int messageBudget );

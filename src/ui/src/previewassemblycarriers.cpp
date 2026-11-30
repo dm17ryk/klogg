@@ -6,14 +6,16 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace {
 constexpr int MaxBodyBytes = 64 * 1024;
 constexpr int MaxCarrierPatternLength = 512;
 constexpr int MaxCarrierNameLength = 64;
 constexpr int MaxCarrierPrefixLength = 64;
-const QStringList CarrierKeys{ "name",     "start",      "writeMarker",
-                               "protocol", "bodyPrefix", "trailer" };
+const QStringList CarrierKeys{
+    "name", "start", "writeMarker", "protocol", "bodyPrefix", "trailer"
+};
 
 // What a regular expression can do, read from its text: the fewest characters a match takes
 // and whether a repeated group repeats something unbounded inside (such as `(a+)+`), which
@@ -33,6 +35,11 @@ public:
     bool nestedRepeat() const
     {
         return nested_;
+    }
+    // `\K` drops what was matched so far: a match may then take no text whatever its minimum.
+    bool resetsStart() const
+    {
+        return resetsStart_;
     }
 
 private:
@@ -122,6 +129,8 @@ private:
         if ( !more() )
             return {};
         const auto e = p_[ i_++ ];
+        if ( e == 'K' )
+            resetsStart_ = true;
         if ( QStringLiteral( "bBAzZGK" ).contains( e ) )
             return {};
         if ( e == 'Q' ) {
@@ -200,8 +209,8 @@ private:
             ++i_;
             const bool call = more()
                               && ( p_[ i_ ].isDigit()
-                                   || ( ( p_[ i_ ] == '+' || p_[ i_ ] == '-' )
-                                        && i_ + 1 < p_.size() && p_[ i_ + 1 ].isDigit() ) );
+                                   || ( ( p_[ i_ ] == '+' || p_[ i_ ] == '-' ) && i_ + 1 < p_.size()
+                                        && p_[ i_ + 1 ].isDigit() ) );
             if ( call ) {
                 skipPast( ')' );
                 return { 0, true };
@@ -269,6 +278,7 @@ private:
     qsizetype i_ = 0;
     qint64 minLength_ = 0;
     bool nested_ = false;
+    bool resetsStart_ = false;
 };
 
 // A stream carrier with its regular expressions compiled.
@@ -280,7 +290,7 @@ struct Carrier {
     QRegularExpression marker;  // a write marker inside a row payload
     QRegularExpression trailer; // anchored at the end of the body
     bool hasTrailer = false;
-    QStringList patterns;       // start, writeMarker and trailer as configured
+    QStringList patterns; // start, writeMarker and trailer as configured
 };
 
 bool compiledPattern( const QVariant& value, QRegularExpression* compiled )
@@ -326,7 +336,8 @@ std::optional<Carrier> parseCarrier( const QVariant& value )
     carrier.bodyPrefix = prefix.toUtf8();
     QRegularExpression start;
     if ( !printableName( carrier.name ) || !protocolName( carrier.protocol )
-         || prefix.size() > MaxCarrierPrefixLength || !compiledPattern( map.value( "start" ), &start )
+         || prefix.size() > MaxCarrierPrefixLength
+         || !compiledPattern( map.value( "start" ), &start )
          || !compiledPattern( map.value( "writeMarker" ), &carrier.marker ) )
         return std::nullopt;
     const auto startGroups = start.namedCaptureGroups();
@@ -334,8 +345,7 @@ std::optional<Carrier> parseCarrier( const QVariant& value )
          || !carrier.marker.namedCaptureGroups().contains( "writer" )
          || carrier.marker.match( QString() ).hasMatch() )
         return std::nullopt;
-    carrier.start
-        = QRegularExpression( QRegularExpression::anchoredPattern( start.pattern() ) );
+    carrier.start = QRegularExpression( QRegularExpression::anchoredPattern( start.pattern() ) );
     carrier.patterns << start.pattern() << carrier.marker.pattern();
     if ( map.contains( "trailer" ) ) {
         QRegularExpression trailer;
@@ -411,8 +421,8 @@ struct Write {
 // Splits a row payload at the write markers. Text before the first marker continues the write
 // of `last` (the writer that wrote last); `last` becomes the writer of the row's last write.
 // A marker that matches no text cannot split a row: `zeroWidth` is then set.
-QVector<Write> splitWrites( const QString& payload, const QRegularExpression& marker,
-                            QString* last, bool* zeroWidth )
+QVector<Write> splitWrites( const QString& payload, const QRegularExpression& marker, QString* last,
+                            bool* zeroWidth )
 {
     QVector<Write> writes;
     QString writer = *last;
@@ -426,7 +436,8 @@ QVector<Write> splitWrites( const QString& payload, const QRegularExpression& ma
             return {};
         }
         if ( marked || match.capturedStart() > 0 )
-            writes.push_back( { writer, payload.mid( position, match.capturedStart() - position ) } );
+            writes.push_back(
+                { writer, payload.mid( position, match.capturedStart() - position ) } );
         marked = true;
         writer = match.captured( "writer" );
         position = match.capturedEnd();
@@ -442,7 +453,9 @@ struct Stream {
     QString last;
     QString flow;
     QStringList header;
+    QVector<int> headerRows; // the start row and the header rows
     bool inBody = false;
+    bool rejected = false; // the header was refused: rows are kept for the reason only
     bool counting = false; // past MaxBodyBytes: rows are kept, the body is not
     int message = -1;
     QByteArray body;
@@ -467,7 +480,8 @@ public:
 
     ScanEnd run()
     {
-        static const QRegularExpression requestLine( R"(^[A-Z]+ \S+ HTTP/1\.[01]$)" );
+        static const QRegularExpression requestLine(
+            R"(^[!#$%&'*+.^_`|~0-9A-Za-z-]+ \S+ HTTP/1\.[01]$)" );
         for ( int row = 0; row < rows_.size(); ++row ) {
             if ( clock_.elapsed() > CarrierScanBudgetMs ) {
                 stopAll( "assembly_time_limit" );
@@ -486,6 +500,7 @@ public:
                 stream.last = stream.writer;
                 stream.flow = carrier_.name + ":" + stream.writer;
                 stream.header = QStringList{ start.captured( "request" ) };
+                stream.headerRows = { row };
                 streams_.insert( direction, stream );
                 continue;
             }
@@ -493,8 +508,8 @@ public:
                 return ScanEnd::MessageLimit;
         }
         for ( const auto& direction : streams_.keys() )
-            stop( direction, streams_.value( direction ).inBody ? "message_incomplete"
-                                                                : "header_incomplete" );
+            stop( direction,
+                  streams_.value( direction ).inBody ? "message_incomplete" : "header_incomplete" );
         return ScanEnd::Done;
     }
 
@@ -504,8 +519,7 @@ private:
         const auto stream = streams_.take( direction );
         if ( stream.message >= 0 && out_.messages[ stream.message ].reason.isEmpty() )
             out_.messages[ stream.message ].reason = reason;
-        LOG_DEBUG << "Preview assembly stream stopped flow=" << stream.flow
-                  << " reason=" << reason;
+        LOG_DEBUG << "Preview assembly stream stopped flow=" << stream.flow << " reason=" << reason;
     }
     void stopAll( const QString& reason )
     {
@@ -534,8 +548,14 @@ private:
         }
         if ( !involved )
             return true; // another writer's row, interleaved
-        if ( !stream.inBody )
+        if ( stream.rejected ) {
+            out_.messages[ stream.message ].physicalLines << first_ + static_cast<quint64>( row );
+            return true;
+        }
+        if ( !stream.inBody ) {
+            stream.headerRows << row;
             return header( direction, trimRecordEnd( text ) );
+        }
         if ( !text.isEmpty() )
             body( direction, row, text );
         return true;
@@ -566,20 +586,14 @@ private:
             }
             host = host || acceptedHost( stream.header[ i ], hosts_ );
         }
-        if ( lengths == 0 ) {
-            stop( direction, "missing_content_length" );
-            return true;
-        }
-        if ( lengths > 1 || malformed || expected <= 0 ) {
-            stop( direction, "invalid_content_length" );
-            return true;
-        }
-        if ( !host ) {
-            stop( direction, "host_not_accepted" );
-            return true;
-        }
         if ( out_.messages.size() >= budget_ )
             return false;
+        if ( lengths == 0 )
+            return reject( direction, "missing_content_length" );
+        if ( lengths > 1 || malformed || expected <= 0 )
+            return reject( direction, "invalid_content_length" );
+        if ( !host )
+            return reject( direction, "host_not_accepted" );
         PreviewAssembly message;
         message.state = "incomplete";
         message.protocol = carrier_.protocol;
@@ -596,6 +610,23 @@ private:
         stream.inBody = true;
         return true;
     }
+    // A refused header: no carrier message (nothing to decode differently), but its rows, and the
+    // writer's rows after them until the next start, say why.
+    bool reject( const QString& direction, const QString& reason )
+    {
+        auto& stream = streams_[ direction ];
+        PreviewAssembly message;
+        message.flow = stream.flow;
+        message.reason = reason;
+        for ( const auto row : std::as_const( stream.headerRows ) )
+            message.physicalLines << first_ + static_cast<quint64>( row );
+        out_.messages.push_back( message );
+        stream.message = static_cast<int>( out_.messages.size() ) - 1;
+        stream.rejected = true;
+        LOG_DEBUG << "Preview assembly stream request refused flow=" << stream.flow
+                  << " reason=" << reason;
+        return true;
+    }
     void body( const QString& direction, int row, const QString& text )
     {
         auto& stream = streams_[ direction ];
@@ -608,13 +639,15 @@ private:
                 stop( direction, "message_limit" );
             return;
         }
+        if ( stream.body.size() + bytes.size() > message.expectedBytes ) {
+            message.receivedBytes = stream.body.size() + bytes.size();
+            stop( direction, "message_overrun" );
+            return;
+        }
         stream.body += bytes;
         message.receivedBytes = stream.body.size();
         message.text = QString::fromUtf8( stream.body );
-        if ( message.receivedBytes > message.expectedBytes ) {
-            stop( direction, "message_overrun" );
-        }
-        else if ( message.receivedBytes == message.expectedBytes ) {
+        if ( message.receivedBytes == message.expectedBytes ) {
             if ( !stream.body.startsWith( carrier_.bodyPrefix ) )
                 stop( direction, "invalid_message_prefix" );
             else if ( carrier_.hasTrailer && !carrier_.trailer.match( message.text ).hasMatch() )
@@ -640,8 +673,8 @@ private:
 } // namespace
 
 CarrierScanResult scanAssemblyCarriers( const QStringList& lines, quint64 firstPhysicalLine,
-                                        const QStringList& httpHosts,
-                                        const QVariantList& carriers, int messageBudget )
+                                        const QStringList& httpHosts, const QVariantList& carriers,
+                                        int messageBudget )
 {
     CarrierScanResult result;
     const auto parsed = parseCarriers( carriers );
@@ -689,7 +722,8 @@ bool validAssemblyCarrier( const QVariant& value )
             return false;
     }
     // A write marker must take at least one character: one that matches none cannot split.
-    return PatternShape( carrier->patterns.at( 1 ) ).minLength() > 0;
+    const PatternShape marker( carrier->patterns.at( 1 ) );
+    return marker.minLength() > 0 && !marker.resetsStart();
 }
 
 bool assemblyBlocksDecoding( const QVariantMap& assembly )
@@ -707,8 +741,8 @@ int previewMessageStartRow( const QStringList& lines, const QStringList& httpHos
     const auto scan = scanAssemblyCarriers( lines, 0, httpHosts, carriers, 64 );
     const PreviewAssembly* chosen = nullptr;
     for ( const auto& message : scan.messages ) {
-        if ( message.physicalLines.isEmpty() )
-            continue;
+        if ( message.physicalLines.isEmpty() || message.protocol.isEmpty() )
+            continue; // no rows, or a refused request
         if ( message.state == "complete" ) {
             chosen = &message;
             break;
