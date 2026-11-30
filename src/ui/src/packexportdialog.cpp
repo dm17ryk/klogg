@@ -637,19 +637,28 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
         const auto result = job.value( "result" ).toMap();
         const auto error = job.value( "error" ).toString();
         if ( needsPackMerge( job ) ) {
-            // The same merge window as an update; Apply proposes again with its choices. Keep
-            // Both proposes the source's version: yours stays in your pack, which a proposal
-            // never changes, so no copy is made.
+            // The update's merge window, worded for the source and without Keep Both; Apply
+            // proposes again with its choices.
             const auto revision = result.value( "revision" ).toString();
             const bool applied = openPackMerge(
                 owner, packName, job,
                 [ merge, revision, retry ]( const QVariantList& resolutions, const AfterPackMerge& ) {
                     *merge = { { "resolutions", resolutions }, { "revision", revision } };
                     retry();
-                } );
+                },
+                PackMergeMode::Proposal );
             if ( !applied ) {
                 status( error );
             }
+            return;
+        }
+        // Choices made for a source that moved again without new conflicts, or that is back at
+        // the installed version, no longer apply: dropped, and the proposal is shown again
+        // (independent review of #239). The merge is empty then, so this happens once.
+        if ( !merge->isEmpty()
+             && ( result.value( "mergeOutdated" ).toBool() || result.value( "nothingToMerge" ).toBool() ) ) {
+            merge->clear();
+            retry();
             return;
         }
         if ( result.value( "signInNeeded" ).toBool()

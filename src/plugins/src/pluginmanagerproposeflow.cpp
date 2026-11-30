@@ -76,6 +76,15 @@ QString documentFor( const QString& storePath, const PackContent& content )
     return kind == QLatin1String( "file" ) ? packcanonical::itemOf( storePath ) : QString{};
 }
 
+// A proposal's result, with the merge's `warning` when it has one (E16e2).
+QVariantMap withMergeWarning( const QString& warning, QVariantMap result )
+{
+    if ( !warning.isEmpty() ) {
+        result.insert( QStringLiteral( "warning" ), warning );
+    }
+    return result;
+}
+
 QMap<QString, QByteArray> folderFiles( const QString& folder )
 {
     QMap<QString, QByteArray> files;
@@ -320,7 +329,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                             }
                             if ( state->preview ) {
                                 QStringList files = state->changed.keys();
-                                finishJob( state->jobId, {},
+                                finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                            { { "plugin", state->packId },
                                              { "repository", state->source.url },
                                              { "path", state->source.path },
@@ -330,8 +339,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                                              { "description", state->description },
                                              { "plan", state->revision },
                                              { "items", state->items },
-                                             { "files", files },
-                                             { "warning", state->mergeWarning } } );
+                                             { "files", files } } ) );
                                 return;
                             }
                             if ( state->github ) {
@@ -772,14 +780,17 @@ void PluginManager::proposePlan( const std::shared_ptr<ProposeState>& state, Pro
             proposeFail( state, failed, {}, mergeResult );
             return;
         }
-        merged = mergedFiles;
+        merged = std::move( mergedFiles );
         state->mergeWarning = mergeResult.value( "warning" ).toString();
     }
     else if ( state->merge.contains( "resolutions" ) || state->merge.contains( "revision" ) ) {
-        // Refused rather than ignored, as for a first install: nothing to merge.
-        proposeFail( state, QStringLiteral( "The pack's source has not changed since the installed "
-                                            "version, so there is nothing to merge: propose without "
-                                            "resolutions and revision." ) );
+        // Refused rather than ignored, as for a first install: nothing to merge. A strategy is
+        // accepted and has nothing to do, as for an update without conflicts.
+        proposeFail( state,
+                     QStringLiteral( "The pack's source has not changed since the installed "
+                                     "version, so there is nothing to merge: propose without "
+                                     "resolutions and revision." ),
+                     {}, { { "nothingToMerge", true } } );
         return;
     }
     // The documents and files whose items differ from the source tip, written as CILogg writes
@@ -937,15 +948,14 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                                     const auto url = pull.value( "html_url" ).toString();
                                     LOG_INFO << "Pack proposal opened id=" << state->packId.toStdString()
                                              << " number=" << pull.value( "number" ).toInt();
-                                    finishJob( state->jobId, {},
+                                    finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                                { { "plugin", state->packId },
                                                  { "pullRequest", url },
                                                  { "number", pull.value( "number" ).toInt() },
                                                  { "branch", state->branch },
                                                  { "baseBranch", state->source.branch },
                                                  { "files", QStringList( state->changed.keys() ) },
-                                                 { "items", state->items },
-                                                 { "warning", state->mergeWarning } } );
+                                                 { "items", state->items } } ) );
                                 },
                                 [ this, state, api ]( RestHandler removed ) {
                                     restCall( "DELETE",
@@ -1084,15 +1094,14 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                     const auto url = QStringLiteral( "%1/pullrequest/%2" ).arg( web ).arg( id );
                     LOG_INFO << "Pack proposal opened id=" << state->packId.toStdString()
                              << " number=" << id;
-                    finishJob( state->jobId, {},
+                    finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                { { "plugin", state->packId },
                                  { "pullRequest", url },
                                  { "number", id },
                                  { "branch", state->branch },
                                  { "baseBranch", state->source.branch },
                                  { "files", QStringList( state->changed.keys() ) },
-                                 { "items", state->items },
-                                 { "warning", state->mergeWarning } } );
+                                 { "items", state->items } } ) );
                 },
                 [ this, state, newCommit ]( RestHandler removed ) {
                     // Deletes the branch: its ref from the pushed commit to none.

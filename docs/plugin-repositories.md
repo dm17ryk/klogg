@@ -1345,13 +1345,19 @@ Users can send their edits and additions of an installed pack back to the people
     - Resolutions chosen for another revision are not applied, and the merge is asked for again.
       This happens when the source or the edits changed since the merge was shown.
     - With a source that has not moved, there is nothing to merge, so resolutions and revision
-      are refused rather than ignored.
+      are refused rather than ignored (`nothingToMerge`). A `strategy` is accepted and has
+      nothing to do, as for an update without conflicts.
+    - Stale resolutions fail the job with `mergeOutdated`.
   - **In the GUI.** Propose Changes opens the update's merge window over the conflicts. Apply
     previews the proposal again with its choices, and the confirmation proposes that result.
     - `plan` covers the merged bytes, so other choices at confirmation stop with
       `previewOutdated`.
-    - Keep Both proposes the source's version of the preview. Yours stays in your pack, which a
-      proposal never changes, so no copy is made.
+    - The window names the source instead of a new version. It offers no Keep Both: a proposal
+      never changes the local pack, so there is nothing to keep both of, and Take Theirs
+      proposes the source's version.
+    - Choices that no longer apply are dropped and the proposal is shown again, once. That
+      happens when the source moved again without new conflicts (`mergeOutdated`) or is back at
+      the installed version (`nothingToMerge`).
   - The proposal never changes the local pack. Once the pull request is merged and published, the
     next update brings the merged result. Where that differs from your edit (Take Theirs or a value
     of your own), that update asks for the merge again, as any update does.

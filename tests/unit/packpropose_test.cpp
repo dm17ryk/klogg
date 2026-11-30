@@ -19,6 +19,7 @@
 #include <kzip.h>
 
 #include <QApplication>
+#include <QDialog>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTimer>
@@ -891,6 +892,7 @@ TEST_CASE( "Propose Changes merges conflicts with the source as an update does (
     CHECK( outdated[ "state" ] == "failed" );
     CHECK( outdated[ "error" ].toString().contains( "nothing was proposed" ) );
     CHECK( outdated[ "result" ].toMap()[ "needsMerge" ] == true );
+    CHECK( outdated[ "result" ].toMap()[ "mergeOutdated" ] == true );
 
     // keep_mine proposes the edit over the source's change.
     fixture.server.requests.clear();
@@ -909,19 +911,27 @@ TEST_CASE( "Propose Changes merges conflicts with the source as an update does (
     const auto unmoved = propose( previewOptions );
     CHECK( unmoved[ "state" ] == "failed" );
     CHECK( unmoved[ "error" ].toString().contains( "nothing to merge" ) );
+    CHECK( unmoved[ "result" ].toMap()[ "nothingToMerge" ] == true );
+    // A strategy has nothing to do then, as for an update without conflicts; no merge warning.
+    const auto plain = propose( { { "preview", true }, { "strategy", "keep_mine" } } );
+    INFO( plain.value( "error" ).toString().toStdString() );
+    REQUIRE( plain[ "state" ] == "completed" );
+    CHECK( !plain[ "result" ].toMap().contains( "warning" ) );
 #endif
 }
 
 #ifdef CILOGG_TEST_HTTPS_SERVER
 namespace {
 // Runs `step` once the modal window named `objectName` is open (the dialogs run their own loop).
-void whenOpen( const QString& objectName, std::function<void( QWidget* )> step )
+// The timer belongs to `context`, so it stops with the test that set it up; a step reports what is
+// wrong through its own checks instead of throwing out of a Qt slot.
+void whenOpen( QObject* context, const QString& objectName, std::function<void( QWidget* )> step )
 {
-    auto* timer = new QTimer;
+    auto* timer = new QTimer( context );
     auto clock = std::make_shared<QElapsedTimer>();
     clock->start();
     timer->setInterval( 20 );
-    QObject::connect( timer, &QTimer::timeout, [ timer, clock, objectName, step ] {
+    QObject::connect( timer, &QTimer::timeout, context, [ timer, clock, objectName, step ] {
         auto* widget = QApplication::activeModalWidget();
         const bool found = widget && widget->objectName() == objectName;
         if ( found || clock->elapsed() > 20000 ) {
@@ -935,11 +945,18 @@ void whenOpen( const QString& objectName, std::function<void( QWidget* )> step )
     timer->start();
 }
 
-QPushButton* buttonIn( QWidget* window, const char* name )
+// Clicks the button, or closes the window when it is missing (the test then fails on what the
+// flow did not reach).
+void clickIn( QWidget* window, const char* name, QStringList* problems )
 {
-    auto* found = window->findChild<QPushButton*>( name );
-    REQUIRE( found );
-    return found;
+    if ( auto* found = window->findChild<QPushButton*>( name ) ) {
+        found->click();
+        return;
+    }
+    problems->append( QStringLiteral( "no button %1" ).arg( QLatin1String( name ) ) );
+    if ( auto* dialog = qobject_cast<QDialog*>( window ) ) {
+        dialog->reject();
+    }
 }
 } // namespace
 #endif
@@ -971,34 +988,49 @@ TEST_CASE( "Propose Changes in the GUI opens the merge window and proposes its r
     // The merge window over the conflict; the field takes the source's value, then Apply. The
     // confirmation shows the merged proposal; Propose, then the pull request's link.
     QStringList seen;
-    whenOpen( "packMergeDialog", [ &seen ]( QWidget* dialog ) {
+    QStringList problems;
+    // The flow ends when its window is gone, so it needs one; it also owns the dialog timers.
+    QWidget window;
+    auto* context = &window;
+    whenOpen( context, "packMergeDialog", [ &seen, &problems, context ]( QWidget* dialog ) {
+        // Worded for the source, without Keep Both: a proposal does not change the local pack.
+        seen << dialog->windowTitle();
+        auto* keepBoth = dialog->findChild<QPushButton*>( "packMergeKeepBoth" );
+        if ( !keepBoth || !keepBoth->isHidden() ) {
+            problems << "Keep Both offered";
+        }
         auto* tree = dialog->findChild<QTreeWidget*>( "packMergeTree" );
-        REQUIRE( tree );
-        REQUIRE( tree->topLevelItemCount() == 1 );
-        seen << tree->topLevelItem( 0 )->text( 0 );
+        if ( !tree || tree->topLevelItemCount() != 1 ) {
+            problems << "no single conflicting item";
+        }
+        else {
+            seen << tree->topLevelItem( 0 )->text( 0 );
+        }
         // Keep Mine is the default choice.
-        whenOpen( "packProposeDialog", [ &seen ]( QWidget* confirm ) {
+        whenOpen( context, "packProposeDialog", [ &seen, &problems, context ]( QWidget* confirm ) {
             seen << "confirm";
-            whenOpen( "packProposeDone", [ &seen ]( QWidget* done ) {
+            whenOpen( context, "packProposeDone", [ &seen ]( QWidget* done ) {
                 seen << "done";
-                qobject_cast<QMessageBox*>( done )->accept();
+                if ( auto* box = qobject_cast<QMessageBox*>( done ) ) {
+                    box->accept();
+                }
             } );
-            buttonIn( confirm, "packProposeConfirm" )->click();
+            clickIn( confirm, "packProposeConfirm", &problems );
         } );
-        buttonIn( dialog, "packMergeApply" )->click();
+        clickIn( dialog, "packMergeApply", &problems );
     } );
     QString status;
-    // The flow ends when its window is gone, so it needs one.
-    QWidget window;
     pluginsui::proposePackChanges( &window, fixture.manager.get(), executor, ProposedPack,
                                    "Example pack", "1.0.0",
                                    [ &status ]( const QString& text ) { status = text; } );
     waitUntil( [ &status ] { return status.startsWith( "Pull request opened" ); }, 30000 );
     INFO( "status: " << status.toStdString() << "; seen: " << seen.join( ", " ).toStdString() );
+    CHECK( problems.isEmpty() );
     REQUIRE( status.startsWith( "Pull request opened" ) );
-    REQUIRE( seen.size() == 3 );
-    CHECK( seen.at( 0 ).contains( "pf" ) );
-    CHECK( seen.mid( 1 ) == QStringList{ "confirm", "done" } );
+    REQUIRE( seen.size() == 4 );
+    CHECK( seen.at( 0 ).contains( "Source" ) );
+    CHECK( seen.at( 1 ).contains( "pf" ) );
+    CHECK( seen.mid( 2 ) == QStringList{ "confirm", "done" } );
     CHECK( proposedFilter( fixture ) == "edited" );
 #endif
 }

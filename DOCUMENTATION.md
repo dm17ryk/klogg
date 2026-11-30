@@ -280,7 +280,7 @@ Changes…** on the Installed tab does the rest:
 - Without write access it says so and offers **Export Changes** instead.
 - If the repository changed the same items you edited, the **merge window** opens, as for an
   update. **Apply** shows the proposal with your choices, and **Propose** sends that result.
-  - **Keep Both** proposes the repository's version. Yours stays in your pack.
+  - It offers no **Keep Both**: **Take Theirs** proposes the repository's version.
   - Proposing never changes your installed pack.
 - From the CLI, MCP or Python:
   - `pack_propose` with `"confirm": true`. `"preview": true` only shows the plan.

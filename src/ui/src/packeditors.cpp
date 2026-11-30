@@ -668,17 +668,23 @@ void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
 }
 
 bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap& job,
-                    const std::function<void( const QVariantList&, const AfterPackMerge& )>& apply )
+                    const std::function<void( const QVariantList&, const AfterPackMerge& )>& apply,
+                    PackMergeMode mode )
 {
+    const bool proposal = mode == PackMergeMode::Proposal;
     const auto result = job.value( "result" ).toMap();
     const auto conflicts = result.value( "conflicts" ).toList();
     const auto items = result.value( "items" ).toMap();
     QDialog dialog( parent );
     dialog.setObjectName( "packMergeDialog" );
-    dialog.setWindowTitle( tr( "Merge Pack Update - %1" ).arg( packName ) );
+    dialog.setWindowTitle( proposal ? tr( "Merge with the Pack's Source - %1" ).arg( packName )
+                                    : tr( "Merge Pack Update - %1" ).arg( packName ) );
     auto* layout = new QVBoxLayout( &dialog );
-    auto* note = new QLabel( tr( "The new version changes items you edited. Choose for each "
-                                 "place; nothing changes until you press Apply." ),
+    auto* note = new QLabel( proposal ? tr( "The pack's source changed items you edited. Choose for "
+                                            "each place what to propose; nothing is proposed until "
+                                            "you press Apply and confirm." )
+                                      : tr( "The new version changes items you edited. Choose for each "
+                                            "place; nothing changes until you press Apply." ),
                              &dialog );
     note->setWordWrap( true );
     layout->addWidget( note );
@@ -692,8 +698,8 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
     auto* tree = new QTreeWidget( itemsPage );
     tree->setObjectName( "packMergeTree" );
     tree->setAccessibleName( tr( "Conflicting fields" ) );
-    tree->setHeaderLabels(
-        { tr( "Item / field" ), tr( "Installed" ), tr( "Yours" ), tr( "New version" ), tr( "Result" ) } );
+    tree->setHeaderLabels( { tr( "Item / field" ), tr( "Installed" ), tr( "Yours" ),
+                             proposal ? tr( "Source" ) : tr( "New version" ), tr( "Result" ) } );
     itemsLayout->addWidget( tree, 1 );
     auto* rowButtons = new QHBoxLayout;
     itemsLayout->addLayout( rowButtons );
@@ -703,6 +709,7 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
     auto* keepBoth = button( rowButtons, itemsPage, tr( "Keep Both" ), "packMergeKeepBoth" );
     keepBoth->setToolTip( tr( "The new version stays the pack's preview; yours becomes one of your "
                               "own previews, named \"<name> (mine)\"." ) );
+    keepBoth->setVisible( !proposal );
     rowButtons->addStretch( 1 );
     auto* allMine = button( rowButtons, itemsPage, tr( "Keep Mine for All" ), "packMergeAllMine" );
     auto* allTheirs = button( rowButtons, itemsPage, tr( "Take Theirs for All" ), "packMergeAllTheirs" );

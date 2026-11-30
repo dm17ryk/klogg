@@ -954,7 +954,7 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
          !failed.isEmpty() ) {
         return failed;
     }
-    *merged = mergedFiles;
+    *merged = std::move( mergedFiles );
     return {};
 }
 
@@ -1093,6 +1093,7 @@ QString PluginManager::mergePackEdits( const PackStore& store, const PackFiles& 
     // Keep Both): it is asked for again, with the merge when there are conflicts.
     if ( stale ) {
         ( *result )[ "needsMerge" ] = !plan.conflicts.isEmpty();
+        ( *result )[ "mergeOutdated" ] = true;
         return proposal ? QStringLiteral( "The pack's edits or its source changed after the merge "
                                           "was shown, so its choices were not applied and nothing "
                                           "was proposed. Propose again." )
