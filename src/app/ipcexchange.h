@@ -7,6 +7,8 @@
 #include <QtCore/QTemporaryFile>
 #include <QtCore/QUuid>
 
+#include <initializer_list>
+
 // Files a starting instance (a second GUI start, a Commander CLI, the MCP server's CLI) creates
 // for the primary instance to answer through: the activation ack, the command receipt and the
 // command result. The primary only writes to files in this folder (see MessageReceiver).
@@ -20,12 +22,22 @@ namespace cilogg::ipc {
 inline QString exchangeDirectory()
 {
 #ifdef Q_OS_WIN
-    const auto base = QStandardPaths::writableLocation( QStandardPaths::GenericCacheLocation );
-    if ( !base.isEmpty() ) {
+    // The same candidates, in the same order, as the single-instance lock folder
+    // (cmake/patch_kdsingleapplication_lock_dir.cmake), so processes that agree on the
+    // primary also agree on where it answers.
+    for ( const auto location :
+          { QStandardPaths::GenericCacheLocation, QStandardPaths::GenericDataLocation } ) {
+        const auto base = QStandardPaths::writableLocation( location );
+        if ( base.isEmpty() ) {
+            continue;
+        }
         const auto directory = QDir::cleanPath( base + QStringLiteral( "/cilogg/ipc" ) );
+        if ( !QDir().mkpath( directory ) ) {
+            continue;
+        }
         // Only a folder files can really be created in (an ACL can allow traversal only).
         QTemporaryFile probe( directory + QStringLiteral( "/probe-XXXXXX" ) );
-        if ( QDir().mkpath( directory ) && probe.open() ) {
+        if ( probe.open() ) {
             return directory;
         }
     }
