@@ -436,8 +436,10 @@ use the same Commander implementation:
 | `pack_edits` | `plugin` | The pack's local changes (kind, item, edited, added or deleted). |
 | `pack_history` | `plugin`, optional `item` | The pack's versions and local commits. |
 | `pack_reset` | `plugin`, optional `item` (kind and identity) | Restores the pack version of the item or of the whole pack, as a change that can itself be undone. |
-| `pack_export_changes` | `plugin`, `output` | Writes a patch of the local changes in the pack's file formats. |
-| `pack_propose` | `plugin`, `confirm: true`, optional `title` and `description` | Proposes the local changes as a pull request (section 4.8). Refused without `confirm: true`. Returns the pull request address, or why it could not be created. |
+| `pack_changes` | `plugin` | View Changes (added in E16d): the changed items, each with the diff of its store form, and the patch. |
+| `pack_export_changes` | `plugin`, `output`, optional `as` (`patch`, the default, or `pack`) and `version` (for `pack`) | Writes a patch of the local changes in the pack's file formats (a `.patch` or `.diff` for `git apply` in the pack's folder), or the pack with the changes and a raised version. |
+| `pack_propose` | `plugin`, `confirm: true` (or `preview: true`), optional `title` and `description` | Proposes the local changes as a pull request (section 4.8). Refused without `confirm: true`. Returns the pull request address, or why it could not be created. |
+| `github_sign_in` / `github_sign_out` | `method` (`git-credential-manager` or `personal-access-token`); a token only from the GUI or the CLI (added in E16e1) | Signs in to GitHub for Propose Changes, tested with `GET /user`, or deletes the stored token. |
 | `pack_export` | item selectors by kind and name or ID, `id`, `name`, `version`, `description`, `output` (folder or `.zip`) | Writes the pack; returns its path and contents. |
 | `check_updates` | optional `repository` | A job listing `id`, `installed`, `available`, `repository`, `entry_id` (as built also `name`, `repositoryName`, `skipped`, `majorChange`, `automatic`), with the per-repository results. It fetches the repositories whatever their last check, announces new versions and starts automatic updates like the silent check. |
 | `skip_update` | plugin ID and `version` | Skip this version (added in E15c): hides that version, and older ones, from notices and auto-update until a newer one appears. Update still installs it. |
@@ -1218,6 +1220,18 @@ windows) shares a user's own items:
   repository and installing elsewhere.
 - Commander, the CLI, native MCP and Python get `pack_export` with the same choices (item
   selectors by kind and name or ID, the pack identity and the output path).
+- As built (E16d, issue #148): the dialog lists your items and every installed pack's items (enabled
+  or not) as they are now, and runs `pack_export` with exactly the options it shows. A selector is
+  the name or ID of one of your items (an ID first, then a name; a name two items share is refused),
+  `{"pack": "<pack-id>", "name"|"id": ...}` for a pack's item, an absolute path for your Lua or
+  Python file, or `{"pack", "file"}` for a pack's. Actions and responses are numbered from 0 in the
+  new pack and the responses' links follow; responses are written off (`enabled: false`), so they
+  are off also where the actions file is imported as the user's own. Two previews needing different
+  blocks of one name, two items of one kind with the same ID, and two files with one name are
+  refused. A Python file's decoder ID is the pack's own, or its lower-case file name. The pack is
+  written to a staging folder next to the output, checked as an install checks a package, then moved
+  into a new or empty folder, or written as the zip. Decoder routes are not exported: they name
+  previews and dissectors of the user's own setup (a pack author adds `decoder_routes` by hand).
 
 ### 4.8 Sharing changes back (Contribute)
 
@@ -1236,6 +1250,19 @@ Users can send their edits and additions of an installed pack back to the people
 - **Export Changes** writes a patch of the `local` commits in the pack's file formats, or Export as
   Pack writes the pack with a raised version. It works for every repository, also plain HTTPS ones,
   and the user sends the result to the maintainer.
+- As built (E16d, issue #148; the format decided by Dmitry on 2026-11-29): the patch is a unified
+  diff in Git's format (`diff --git a/<path> b/<path>`, Git's binary patch for bytes that are not
+  text) of the pack folder, with paths relative to it: the installed package's files byte for byte
+  against the same files with the user's changes. A document (previews, filters, highlighters,
+  actions) or Lua or Python file with local edits is written as CILogg writes the pack's content
+  folder; every other file is unchanged and not in the patch. The maintainer runs `git apply
+  changes.patch` in `packs/<pack>/` of the source repository (section 7), raises the version and
+  publishes. The second choice writes the pack itself with the edits and a raised version (the
+  installed version's patch number plus one unless another higher version is given), as a folder
+  or zip. View Changes lists each changed item with the diff of its store form (one member per
+  line for JSON items, one rule per line for a highlighter set, lines for text) and the whole
+  patch. Commander, the CLI, native MCP and Python get `pack_changes` and `pack_export_changes`
+  (`output`, `as`: `patch` or `pack`, `version` for a pack).
 - **Propose Changes…** works when the pack's `source_repository` is on GitHub or Azure DevOps and the
   user is signed in there:
   - CILogg reads the pack folder at the tip of the source branch through the host's REST API. If the
@@ -1258,6 +1285,55 @@ Users can send their edits and additions of an installed pack back to the people
   the next update sees the same change on both sides, and the pack's `local` branch has nothing
   left, so the pack shows no local changes.
 - **Your own repository** works the same way, with the user as the maintainer.
+- As built (E16e1, issue #149; decided by Dmitry on 2026-11-30):
+  - **Where it is authored.** `source_repository` is `{url, path, branch}`: an HTTPS address without
+    user information, query or fragment, a relative folder (`""` for the root) and a Git branch name.
+    An entry with an invalid one is left out with a warning, as for any invalid key.
+    `build_catalog.py` checks it the same way. `get_plugins` gives it as
+    `source.sourceRepository` of a pack installed from that catalog entry.
+  - **The operation.** `pack_propose` is a job:
+    1. It reads the pack folder at the tip of the source branch: the GitHub Git data API (ref,
+       commit, recursive tree, blobs), or the Azure DevOps refs and items APIs.
+    2. It merges the local edits onto it, as an update merges them. When that merge has
+       conflicts it stops with `conflicts`, `updateFirst: true` and "update the pack first". The
+       merge window inside Propose is E16e2 (#236).
+    3. It writes only the pack documents and files that change, as CILogg writes them. The
+       version is not raised; the maintainer raises it when publishing.
+    4. GitHub: blobs, a tree on the tip's, a commit, the branch and the pull request. Azure
+       DevOps: one push that creates the branch from the tip commit, and the pull request.
+  - **The branch** is `cilogg/<login>/<pack>-<YYYYMMDD>`, plus `-2`, `-3` and so on when it exists.
+    `<login>` is the GitHub login, or the Azure DevOps account before the `@`; it is in lower case,
+    with characters outside `[a-z0-9._-]` replaced by `-`.
+  - **The pull request.** The title defaults to `<pack name>: changes from CILogg` and the
+    description to the changed items as View Changes lists them. Both can be edited in the
+    confirmation.
+  - **Confirmation and preview.** `confirm: true` is required. `preview: true` returns the plan
+    (repository, path, base branch, branch, title, description, items, files and `plan`, a hash of
+    the tip commit, the branch and the changed bytes) without writing. A confirmation given with
+    `plan` writes only that plan: when the source or the free branch changed since, it stops with
+    `previewOutdated` and the GUI previews again.
+  - **A refused pull request.** When the host refuses the pull request after the branch was
+    written, the branch is removed again (`pullRequestRefused`), so a retry starts clean; a branch
+    that cannot be removed is named (`leftBranch`). Only a definitive refusal (4xx) removes it: without an
+    answer or with a server error the pull request may exist, so the branch stays and the outcome is
+    reported as unknown (`pullRequestUnknown`, `leftBranch`). `plan` also covers the source shown
+    (address, path and base branch).
+  - **No write access.** A 403 answers "no write access", with `forbidden` and `exportChanges` set.
+  - **GitHub sign-in.** `github_sign_in` (`method` `git-credential-manager` or
+    `personal-access-token`) tests the credential with `GET /user` before keeping it. The
+    Git Credential Manager is asked for github.com; a fine-grained token (Contents and Pull
+    requests read and write) is kept in the OS credential store under this profile's GitHub key.
+    A token is taken only from the GUI or the CLI (`--token-file`, `--token-stdin`), never from MCP
+    or Python. `github_sign_out` deletes the stored token and leaves Git's own credential alone.
+    GitHub requests carry the credential only to `api.github.com`.
+  - **Azure DevOps credential.** Azure DevOps uses the credential of the repository the pack was
+    installed from when that repository is in the same organization, and the Git Credential
+    Manager otherwise.
+  - **REST calls** follow no redirect, so a write is never sent on to another address, and
+    answers are size- and time-limited.
+  - **Tests.** The REST flows are tested against a local fake GitHub and Azure DevOps host that
+    records the branch, the commit and the pull request request. They were not run against the
+    real hosts.
 
 ## 5. Security
 
@@ -1312,7 +1388,9 @@ same project), the branch, the platforms, and files to leave out (tests, documen
 
 ```json
 { "packages": [
-  { "repository": "self", "path": "packs/<pack>", "os": ["any"], "arch": ["any"] },
+  { "repository": "self", "path": "packs/<pack>", "os": ["any"], "arch": ["any"],
+    "source_repository": { "url": "https://dev.azure.com/<organization>/<project>/_git/<repo>",
+                           "path": "packs/<pack>", "branch": "main" } },
   { "repository": "<other-repository>", "ref": "refs/heads/main", "path": "<folder with plugin.json>",
     "os": ["windows"], "arch": ["x86_64", "arm64"], "exclude": ["tests/**", "docs/**"] }
 ] }

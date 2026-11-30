@@ -7,6 +7,7 @@
 #include <QString>
 #include <QVector>
 #include <memory>
+#include <optional>
 
 struct git_repository;
 struct git_oid;
@@ -104,6 +105,19 @@ public:
     // says.
     static QString writeFolder( const QString& folder, const PackFiles& stored,
                                 const QJsonObject& manifest );
+    // E16d: the unified diff of one file, `a/<path>` to `b/<path>`, as `git apply` takes it (Git's
+    // binary patch for bytes that are not text); nullopt for a side the file is missing on (added
+    // or deleted). Empty when both sides are the same.
+    static QByteArray unifiedDiff( const QString& path, const std::optional<QByteArray>& before,
+                                   const std::optional<QByteArray>& after );
+    // The output of an export (design 4.7, 4.8): an absolute path, a file with `suffix` (".zip",
+    // ".patch"; replaced when it exists) or, when `folderAllowed`, a new or empty folder. Sets
+    // `isFile`. Returns the refusal, or "".
+    static QString checkOutput( const QString& output, const QString& suffix, bool folderAllowed,
+                                bool* isFile );
+    // Puts the pack folder `staged` at `output`: moved into the new or empty folder, or written as
+    // the zip (files in path order).
+    static QString writeOutput( const QString& staged, const QString& output, bool zip );
     // Writes the effective content again when its folder is missing or holds another commit (a
     // write that failed after its commit).
     QString repairContent();

@@ -100,8 +100,16 @@ ImportPreviewsDialog::ImportPreviewsDialog( QWidget* parent )
                                  "edit and ask when they change the same field." ) );
     editButton_->setEnabled( false );
     editButton_->setVisible( false );
+    exportPackButton_ = new QToolButton( this );
+    exportPackButton_->setObjectName( QStringLiteral( "exportPackButton" ) );
+    exportPackButton_->setText( tr( "Export as Pack..." ) );
+    exportPackButton_->setToolButtonStyle( Qt::ToolButtonTextOnly );
+    exportPackButton_->setAccessibleName( tr( "Export as Pack" ) );
+    exportPackButton_->setToolTip( tr( "Share previews, yours or the packs' as they are now, with "
+                                       "the blocks they need, as a configuration pack." ) );
+    exportPackButton_->setVisible( false );
 
-    buttonBox_ = new QDialogButtonBox( QDialogButtonBox::Close, this );
+    buttonBox_ =new QDialogButtonBox( QDialogButtonBox::Close, this );
     auto* importButton = buttonBox_->addButton( tr( "Import" ), QDialogButtonBox::ActionRole );
     importButton->setObjectName( QStringLiteral( "importPreviewsButton" ) );
     importButton->setAccessibleName( tr( "Import previews" ) );
@@ -116,6 +124,11 @@ ImportPreviewsDialog::ImportPreviewsDialog( QWidget* parent )
     connect( clearButton_, &QToolButton::clicked, this, &ImportPreviewsDialog::clearAllPreviews );
     connect( copyButton_, &QToolButton::clicked, this, &ImportPreviewsDialog::copySelectedPreview );
     connect( editButton_, &QToolButton::clicked, this, &ImportPreviewsDialog::editSelectedPreview );
+    connect( exportPackButton_, &QToolButton::clicked, this, [ this ] {
+        if ( packExporter_ ) {
+            packExporter_();
+        }
+    } );
     connect( buttonBox_, &QDialogButtonBox::rejected, this, &QDialog::reject );
     connect( &PreviewManager::instance(), &PreviewManager::previewsChanged, this,
              &ImportPreviewsDialog::refreshTable );
@@ -131,6 +144,7 @@ ImportPreviewsDialog::ImportPreviewsDialog( QWidget* parent )
     headerLayout->addWidget( copyButton_ );
     headerLayout->addWidget( editButton_ );
     headerLayout->addStretch();
+    headerLayout->addWidget( exportPackButton_ );
     layout->addLayout( headerLayout );
     layout->addWidget( tableView_ );
     layout->addWidget( buttonBox_ );
@@ -227,6 +241,12 @@ void ImportPreviewsDialog::copySelectedPreview()
     if ( !error.isEmpty() ) {
         QMessageBox::warning( this, tr( "Copy to My Previews" ), error );
     }
+}
+
+void ImportPreviewsDialog::setPackExporter( std::function<void()> exporter )
+{
+    packExporter_ = std::move( exporter );
+    exportPackButton_->setVisible( static_cast<bool>( packExporter_ ) );
 }
 
 void ImportPreviewsDialog::setPackItemEditor( PackItemEditor editor )

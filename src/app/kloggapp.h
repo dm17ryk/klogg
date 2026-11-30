@@ -78,6 +78,7 @@
 #include "mainwindow.h"
 #include "ipcexchange.h"
 #include "messagereceiver.h"
+#include "packexport.h"
 #include "pluginfeatures.h"
 #include "pluginmanager.h"
 #include "pluginsourceruns.h"
@@ -680,6 +681,18 @@ class KloggApp : public QApplication {
                       { "jobs", pluginManager_.jobs() },
                       { "hostFeatures",
                         cilogg::plugins::hostFeatureVersions().toVariantMap() } } );
+        }
+        if ( request.action == CommanderAction::PluginManage
+             && request.pluginOperation == QLatin1String( "pack_export" ) ) {
+            // E16d: Export as Pack takes the user's own items, which the plugin manager does not
+            // hold, and the installed packs as they are now.
+            if ( !request.pluginId.isEmpty() ) {
+                return commanderFailure( CommanderResultCode::InvalidRequest,
+                                         QStringLiteral( "pack_export takes no plugin ID; name "
+                                                         "pack items with {\"pack\": ...}." ) );
+            }
+            return pluginResult(
+                PackExport::exportPack( request.pluginArguments, PackExport::liveSources() ) );
         }
         if ( request.action == CommanderAction::PluginManage ) {
             return pluginResult( pluginManager_.manage( request.pluginOperation, request.pluginId,

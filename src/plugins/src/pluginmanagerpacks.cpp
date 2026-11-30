@@ -5,8 +5,16 @@
 #include "configpack.h"
 #include "log.h"
 #include "packstore.h"
+#include "pluginmanifest.h"
+#include "semanticversion.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <optional>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -251,6 +259,212 @@ bool textKind( const QString& kind )
 bool actionKind( const QString& kind )
 {
     return kind == QLatin1String( "action" ) || kind == QLatin1String( "response" );
+}
+
+// E16d: the pack-relative file a store path is written to: the previews, filters, highlighters or
+// actions document it belongs to, or the Lua or Python file itself.
+QString documentOf( const QString& storePath, const PackContent& content )
+{
+    const auto kind = packcanonical::kindOf( storePath );
+    if ( kind == QLatin1String( "preview" ) || kind == QLatin1String( "block" )
+         || kind == QLatin1String( "order" ) || kind == QLatin1String( "meta" ) ) {
+        return content.previews;
+    }
+    if ( kind.startsWith( QLatin1String( "filter" ) ) ) {
+        return content.filters;
+    }
+    if ( kind.startsWith( QLatin1String( "highlight" ) ) ) {
+        return content.highlights;
+    }
+    if ( kind.startsWith( QLatin1String( "action" ) ) || kind.startsWith( QLatin1String( "response" ) ) ) {
+        return content.actions;
+    }
+    return kind == QLatin1String( "file" ) ? packcanonical::itemOf( storePath ) : QString{};
+}
+
+// The files under `folder` (relative path -> bytes).
+QMap<QString, QByteArray> folderFiles( const QString& folder )
+{
+    QMap<QString, QByteArray> files;
+    const QDir root( folder );
+    QDirIterator it( folder, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories );
+    while ( it.hasNext() ) {
+        const auto path = it.next();
+        QFile file( path );
+        if ( file.open( QIODevice::ReadOnly ) ) {
+            files.insert( root.relativeFilePath( path ), file.readAll() );
+        }
+    }
+    return files;
+}
+
+// Export Changes (design 4.8, decided by Dmitry on 2026-11-29): the local changes as a unified
+// diff of the pack folder that `git apply` takes in the pack's source folder. The "before" side is
+// the installed package's files byte for byte, so the patch applies to the files the maintainer
+// published; a document or file with local edits is written as CILogg writes the content folder,
+// every other file stays as it is.
+QString changesPatch( const QString& installedFolder, const QJsonObject& manifest,
+                      const PackStore& store, QByteArray* patch, int* changedFiles )
+{
+    PackContent content;
+    if ( const auto invalid = validatePackManifest( manifest, &content ); !invalid.isEmpty() ) {
+        return invalid;
+    }
+    QSet<QString> edited;
+    for ( const auto& storePath : store.localEdits() ) {
+        const auto document = documentOf( storePath, content );
+        if ( !document.isEmpty() ) {
+            edited.insert( QDir::cleanPath( document ) );
+        }
+    }
+    QTemporaryDir directory;
+    if ( !directory.isValid() ) {
+        return QStringLiteral( "Cannot create a temporary folder." );
+    }
+    const auto current = directory.filePath( QStringLiteral( "current" ) );
+    if ( const auto error = PackStore::writeFolder( current, store.files(), manifest );
+         !error.isEmpty() ) {
+        return error;
+    }
+    const auto before = folderFiles( installedFolder );
+    const auto written = folderFiles( current );
+    auto paths = before.keys() + written.keys();
+    paths.removeDuplicates();
+    paths.sort();
+    *changedFiles = 0;
+    for ( const auto& path : paths ) {
+        const auto old = before.contains( path ) ? std::optional<QByteArray>( before.value( path ) )
+                                                 : std::nullopt;
+        const auto now = !edited.contains( path ) ? old
+                         : written.contains( path ) ? std::optional<QByteArray>( written.value( path ) )
+                                                    : std::nullopt;
+        const auto diff = PackStore::unifiedDiff( path, old, now );
+        if ( !diff.isEmpty() ) {
+            patch->append( diff );
+            ++*changedFiles;
+        }
+    }
+    return {};
+}
+
+// pack_changes (View Changes) and pack_export_changes (Export Changes), design 4.8. `listing` is
+// the pack_files listing.
+Result packChanges( const QString& operation, const QString& id, const Manifest& manifest,
+                    const PackStore& store, const QVariantMap& options, const QVariantList& listing )
+{
+    QByteArray patch;
+    int changedFiles = 0;
+    if ( const auto error = changesPatch( manifest.directory, manifest.json, store, &patch,
+                                          &changedFiles );
+         !error.isEmpty() ) {
+        return { error, {} };
+    }
+    if ( operation == QLatin1String( "pack_changes" ) ) {
+        // Each changed item in the store's form (one member or rule per line), so the diff shows
+        // the fields and lines that changed; and the patch Export Changes writes.
+        const auto current = store.files();
+        const auto base = store.upstreamFiles();
+        QVariantList files;
+        for ( const auto& entry : listing ) {
+            auto file = entry.toMap();
+            if ( file.value( "state" ) == QLatin1String( "pack" ) ) {
+                continue;
+            }
+            const auto storePath = file.value( "path" ).toString();
+            const auto before = base.contains( storePath )
+                                    ? std::optional<QByteArray>( base.value( storePath ) )
+                                    : std::nullopt;
+            const auto after = current.contains( storePath )
+                                   ? std::optional<QByteArray>( current.value( storePath ) )
+                                   : std::nullopt;
+            file.insert( "diff", QString::fromUtf8( PackStore::unifiedDiff( storePath, before, after ) ) );
+            files.append( file );
+        }
+        return { {},
+                 { { "plugin", id },
+                   { "version", manifest.json.value( "version" ).toString() },
+                   { "files", files },
+                   { "patch", QString::fromUtf8( patch ) },
+                   { "patchFiles", changedFiles } } };
+    }
+
+    const auto as = options.value( "as", QStringLiteral( "patch" ) ).toString();
+    if ( as != QLatin1String( "patch" ) && as != QLatin1String( "pack" ) ) {
+        return { "as is patch or pack.", {} };
+    }
+    if ( options.contains( "version" ) && as != QLatin1String( "pack" ) ) {
+        return { "version applies to as: pack.", {} };
+    }
+    if ( store.localEdits().isEmpty() ) {
+        return { "The pack has no local changes to export.", {} };
+    }
+    const auto output = options.value( "output" ).toString();
+    bool isFile = false;
+    if ( as == QLatin1String( "patch" ) ) {
+        const auto suffix = output.endsWith( QStringLiteral( ".diff" ), Qt::CaseInsensitive )
+                                ? QStringLiteral( ".diff" )
+                                : QStringLiteral( ".patch" );
+        if ( const auto refused = PackStore::checkOutput( output, suffix, false, &isFile );
+             !refused.isEmpty() ) {
+            return { refused, {} };
+        }
+        QDir().mkpath( QFileInfo( output ).absolutePath() );
+        QSaveFile file( output );
+        if ( !file.open( QIODevice::WriteOnly ) || file.write( patch ) != patch.size()
+             || !file.commit() ) {
+            return { QStringLiteral( "Cannot write %1: %2" )
+                         .arg( QDir::toNativeSeparators( output ), file.errorString() ),
+                     {} };
+        }
+        LOG_INFO << "Pack changes exported id=" << id.toStdString() << " files=" << changedFiles
+                 << " to " << output.toStdString();
+        return { {},
+                 { { "plugin", id },
+                   { "path", QDir::toNativeSeparators( output ) },
+                   { "format", "patch" },
+                   { "patchFiles", changedFiles },
+                   { "localEdits", static_cast<int>( store.localEdits().size() ) } } };
+    }
+
+    // The pack itself with the local edits and a raised version.
+    const auto installed = manifest.json.value( "version" ).toString();
+    const auto version = options.value( "version", raisedPatchVersion( installed ) ).toString();
+    const auto order = compareSemanticVersions( version, installed );
+    if ( !isSemanticVersion( version ) || !order || *order <= 0 ) {
+        return { QStringLiteral( "version must be a Semantic Versioning version higher than the "
+                                 "installed %1." )
+                     .arg( installed ),
+                 {} };
+    }
+    if ( const auto refused = PackStore::checkOutput( output, QStringLiteral( ".zip" ), true, &isFile );
+         !refused.isEmpty() ) {
+        return { refused, {} };
+    }
+    auto raised = manifest.json;
+    raised.insert( "version", version );
+    const auto parent = QFileInfo( output ).absolutePath();
+    QDir().mkpath( parent );
+    QTemporaryDir staging( QDir( parent ).filePath( QStringLiteral( ".cilogg-export-XXXXXX" ) ) );
+    if ( !staging.isValid() ) {
+        return { QStringLiteral( "Cannot write in %1." ).arg( QDir::toNativeSeparators( parent ) ), {} };
+    }
+    const auto staged = staging.filePath( QStringLiteral( "pack" ) );
+    if ( const auto error = PackStore::writeFolder( staged, store.files(), raised ); !error.isEmpty() ) {
+        return { error, {} };
+    }
+    if ( const auto checked = Manifest::read( staged ); !checked.error.isEmpty() ) {
+        return { QStringLiteral( "The written pack does not install: %1" ).arg( checked.error ), {} };
+    }
+    if ( const auto error = PackStore::writeOutput( staged, output, isFile ); !error.isEmpty() ) {
+        return { error, {} };
+    }
+    LOG_INFO << "Pack exported with its changes id=" << id.toStdString() << " version="
+             << version.toStdString() << " to " << output.toStdString();
+    return { {},
+             { { "plugin", id },
+               { "path", QDir::toNativeSeparators( output ) },
+               { "format", isFile ? "zip" : "folder" },
+               { "version", version } } };
 }
 
 // The member that is a structured item's identity and file name: the id of a filter, an action or
@@ -952,7 +1166,9 @@ bool PluginManager::packOperation( const QString& operation )
     return operation == QLatin1String( "pack_files" ) || operation == QLatin1String( "pack_read" )
            || operation == QLatin1String( "pack_edit" ) || operation == QLatin1String( "pack_edits" )
            || operation == QLatin1String( "pack_history" )
-           || operation == QLatin1String( "pack_reset" );
+           || operation == QLatin1String( "pack_reset" )
+           || operation == QLatin1String( "pack_changes" )
+           || operation == QLatin1String( "pack_export_changes" );
 }
 
 Result PluginManager::managePack( const QString& operation, const QString& id,
@@ -972,6 +1188,8 @@ Result PluginManager::managePack( const QString& operation, const QString& id,
                               : operation == "pack_reset" ? QStringList{ "path", "commit" }
                               : operation == "pack_read" || operation == "pack_history"
                                   ? QStringList{ "path" }
+                              : operation == "pack_export_changes"
+                                  ? QStringList{ "output", "as", "version" }
                                   : QStringList{};
     for ( auto option = options.cbegin(); option != options.cend(); ++option ) {
         if ( !known.contains( option.key() ) ) {
@@ -1063,6 +1281,9 @@ Result PluginManager::managePack( const QString& operation, const QString& id,
                                          { "packVersion", commit.upstream } } );
         }
         return { {}, { { "plugin", id }, { "path", path }, { "commits", commits } } };
+    }
+    if ( operation == "pack_changes" || operation == "pack_export_changes" ) {
+        return packChanges( operation, id, manifest, store, options, listing() );
     }
     QString error;
     if ( operation == "pack_edit" ) {

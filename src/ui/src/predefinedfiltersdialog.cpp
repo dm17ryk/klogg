@@ -121,9 +121,14 @@ PredefinedFiltersDialog::PredefinedFiltersDialog( QWidget* parent )
             "change the same field." ) );
     packsButton_ = textButton( "packsButton", tr( "Packs..." ),
                                tr( "Install, update and manage configuration packs." ) );
+    exportPackButton_ = textButton(
+        "exportPackButton", tr( "Export as Pack..." ),
+        tr( "Share filters, yours or the packs' as they are now, as a configuration pack." ) );
     editPackFilterButton_->setVisible( false );
     packsButton_->setVisible( false );
+    exportPackButton_->setVisible( false );
     const auto at = ui_->horizontalLayout_5->indexOf( ui_->exportFilterButton ) + 1;
+    ui_->horizontalLayout_5->insertWidget( at, exportPackButton_ );
     ui_->horizontalLayout_5->insertWidget( at, packsButton_ );
     ui_->horizontalLayout_5->insertWidget( at, editPackFilterButton_ );
     ui_->horizontalLayout_5->insertWidget( at, copyPackFilterButton_ );
@@ -134,6 +139,11 @@ PredefinedFiltersDialog::PredefinedFiltersDialog( QWidget* parent )
     connect( packsButton_, &QToolButton::clicked, this, [ this ] {
         if ( packsOpener_ ) {
             packsOpener_();
+        }
+    } );
+    connect( exportPackButton_, &QToolButton::clicked, this, [ this ] {
+        if ( packExporter_ ) {
+            packExporter_();
         }
     } );
     // A pack enabled, disabled, updated or edited meanwhile: its rows follow.
@@ -218,6 +228,12 @@ void PredefinedFiltersDialog::setPackItemEditor( PackItemEditor editor )
     packItemEditor_ = std::move( editor );
     editPackFilterButton_->setVisible( static_cast<bool>( packItemEditor_ ) );
     updateButtons();
+}
+
+void PredefinedFiltersDialog::setPackExporter( std::function<void()> exporter )
+{
+    packExporter_ = std::move( exporter );
+    exportPackButton_->setVisible( static_cast<bool>( packExporter_ ) );
 }
 
 void PredefinedFiltersDialog::setPacksOpener( std::function<void()> opener )

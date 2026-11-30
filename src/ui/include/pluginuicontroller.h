@@ -34,6 +34,9 @@ public:
     // Packs... in a window of pack items (E16c): the Plugins and Packs window at its Installed
     // tab, over `parent` (a modal dialog would otherwise keep it from taking input).
     void openPacks( QWidget* parent );
+    // Export as Pack... (E16d, design 4.7) over `parent`, with the group of `kind` (one of
+    // PackExport::itemKinds()) open first.
+    void exportAsPack( QWidget* parent, const QString& kind = {} );
     // E17b: this window's plugin menus, context menu sections and shortcuts.
     PluginMenus* menus() const
     {

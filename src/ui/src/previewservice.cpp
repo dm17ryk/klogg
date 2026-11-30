@@ -223,6 +223,29 @@ QVariantMap protocolRouteFor( const QVariantMap& config, const QVariantMap& opti
         return {};
     return route;
 }
+// The configured route for preview `name` (or the assembled protocol) before the default
+// dissector applies, or empty when no route applies. `config` holds the applicable routes only.
+QVariantMap configuredRouteFor( const QVariantMap& config, const QVariantMap& options,
+                                const QString& name )
+{
+    const auto decoder = options.value( "decoder", "auto" ).toString();
+    auto route = protocolRouteFor( config, options );
+    if ( route.isEmpty() )
+        route = config.value( "previewRoutes" ).toMap().value( name ).toMap();
+    // Explicit TShark, or a dissector named in the request, never uses a Python route.
+    if ( route.contains( "python" )
+         && ( decoder == "tshark" || !options.value( "dissector" ).toString().isEmpty() ) )
+        route.clear();
+    return route;
+}
+// Whether neither the request nor a route names a dissector, so only the default dissector could
+// apply (#228).
+bool onlyDefaultDissector( const QVariantMap& config, const QVariantMap& options,
+                           const QString& name )
+{
+    return options.value( "dissector" ).toString().isEmpty()
+           && configuredRouteFor( config, options, name ).isEmpty();
+}
 // The route for preview `name` (or the assembled protocol): `{python, inputEncoding}` for a pack's
 // Python decoder, `{dissector, protocol, inputEncoding}` for TShark, or empty for JSON.
 // `config` holds the applicable routes only.
@@ -231,13 +254,7 @@ QVariantMap routeFor( const QVariantMap& config, const QVariantMap& options, con
     const auto decoder = options.value( "decoder", "auto" ).toString();
     if ( decoder == "json" )
         return {};
-    auto route = protocolRouteFor( config, options );
-    if ( route.isEmpty() )
-        route = config.value( "previewRoutes" ).toMap().value( name ).toMap();
-    // Explicit TShark, or a dissector named in the request, never uses a Python route.
-    if ( route.contains( "python" )
-         && ( decoder == "tshark" || !options.value( "dissector" ).toString().isEmpty() ) )
-        route.clear();
+    auto route = configuredRouteFor( config, options, name );
     if ( route.contains( "python" ) ) {
         route[ "inputEncoding" ] = options.value( "inputEncoding" ).toString().isEmpty()
                                        ? route.value( "inputEncoding", config.value( "inputEncoding" ) )
@@ -1094,7 +1111,12 @@ int PreviewService::workerMain( int argc, char* argv[] )
             const auto route = routeFor( decoderConfig, options, name );
             const bool python = route.contains( "python" );
             if ( !route.isEmpty() && !python && route.value( "dissector" ).toString().isEmpty() ) {
-                result = failure( "invalid_dissector" );
+                // Nothing names a dissector, and no default is set: none applies (#228). An empty
+                // name on a route or request that names one stays invalid.
+                const bool none = onlyDefaultDissector( decoderConfig, options, name );
+                result = failure( none ? "no_dissector" : "invalid_dissector" );
+                if ( none )
+                    result[ "detail" ] = PreviewService::NoDissectorText;
                 result[ "backend" ] = "tshark_lua";
                 // As for a carrier that cannot be prepared: the fallback's preview (#182 review).
                 result[ "carrierName" ] = direct ? QString() : name;

@@ -201,11 +201,29 @@ QString GitCredentialHelper::outcomeText( Outcome outcome )
     return {};
 }
 
+QByteArray GitCredentialHelper::fillRequest( const QString& host )
+{
+    return "protocol=https\nhost=" + host.toUtf8() + "\ncapability[]=authtype\n\n";
+}
+
 void GitCredentialHelper::fill( const QString& git, const AzureDevOpsLocation& location,
                                 bool interactive, QObject* context, FillDone done, int timeoutMs )
 {
+    fillWith( git, fillRequest( location ), interactive, context, std::move( done ), timeoutMs );
+}
+
+void GitCredentialHelper::fill( const QString& git, const QString& host, bool interactive,
+                                QObject* context, FillDone done, int timeoutMs )
+{
+    fillWith( git, fillRequest( host ), interactive, context, std::move( done ), timeoutMs );
+}
+
+void GitCredentialHelper::fillWith( const QString& git, const QByteArray& request,
+                                    bool interactive, QObject* context, FillDone done,
+                                    int timeoutMs )
+{
     runGit(
-        git, "fill", fillRequest( location ), interactive, context,
+        git, "fill", request, interactive, context,
             [ done ]( Outcome outcome, QByteArray answer ) {
                 if ( outcome != Outcome::Ok ) {
                     done( nullptr, outcome );

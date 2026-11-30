@@ -312,6 +312,14 @@ CredentialScope CredentialScope::forAzureDevOps( const AzureDevOpsLocation& loca
     return scope;
 }
 
+CredentialScope CredentialScope::forHost( const QString& host, int port )
+{
+    CredentialScope scope;
+    scope.host_ = host;
+    scope.port_ = port;
+    return scope;
+}
+
 bool CredentialScope::contains( const QUrl& target ) const
 {
     if ( host_.isEmpty() || !target.isValid() || target.scheme() != QLatin1String( "https" )
