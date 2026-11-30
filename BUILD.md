@@ -154,6 +154,11 @@ ctest --build-config RelWithDebInfo --verbose
 ctest --build-config Debug --verbose
 ```
 
+The unit tests run as three ctest entries: `cilogg_tests_plugins`, `cilogg_tests_packs_bridges`
+and `cilogg_tests`. Each is a separate process with a 180 s timeout, run one at a time. Their
+Catch2 test specs together cover every case once, except the hidden `[.]` ones, which run only when
+named (`tests/unit/CMakeLists.txt`). `ctest -R cilogg_tests` runs all three.
+
 For the current Windows flow, `scripts/codex/run-tests.ps1` is the easiest option because it
 deploys Qt first and copies the `qoffscreen` platform plugin required by the UI tests.
 
