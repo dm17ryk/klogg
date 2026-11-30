@@ -157,8 +157,21 @@ class HighlighterSet {
     void compile() const;
     void invalidateCompiled() const;
 
+    // #246: compiles the set on a worker thread. A large set can take seconds to compile; until
+    // it is ready matchLine() reports no match instead of compiling on the calling (GUI) thread,
+    // and HighlighterCompilation::finished() asks the views to repaint once it is.
+    void compileInBackground() const;
+    bool isCompilePending() const;
+    // Waits for a pending background compilation to finish (tests).
+    void waitForCompilation() const;
+
   private:
     explicit HighlighterSet( const QString& name );
+
+    QString patternSignature() const;
+    klogg::vector<RegularExpressionPattern> validPatterns( QVector<int>& highlighterIndexes ) const;
+    // Takes the result of a finished background compilation; false while it still runs.
+    bool takeFinishedCompilation() const;
 
   private:
     static constexpr int HighlighterSet_VERSION = 3;
@@ -176,6 +189,22 @@ class HighlighterSet {
     mutable std::shared_ptr<MultiRegularExpression> compiledExpression_;
     mutable QVector<int> compiledPatternToHighlighterIndex_;
     mutable QString compiledPatternSignature_;
+
+    struct PendingCompilation;
+    mutable std::shared_ptr<PendingCompilation> pendingCompilation_;
+};
+
+// Tells the views that a background highlighter compilation finished (#246), on the GUI thread.
+class HighlighterCompilation final : public QObject {
+    Q_OBJECT
+  public:
+    static HighlighterCompilation& instance();
+
+  Q_SIGNALS:
+    void finished();
+
+  private:
+    HighlighterCompilation() = default;
 };
 
 struct QuickHighlighter {
@@ -238,6 +267,11 @@ class HighlighterSetCollection final : public Persistable<HighlighterSetCollecti
     void refreshPackSets();
 
     const HighlighterSet& currentActiveSet() const;
+    // The active highlighting is still being compiled in the background (#246).
+    bool isActiveSetCompiling() const
+    {
+        return combinedActiveSet_.isCompilePending();
+    }
 
     bool hasSet( const QString& setId ) const;
     bool hasSetByName( const QString& name ) const;

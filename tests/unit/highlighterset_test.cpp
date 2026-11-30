@@ -3,7 +3,10 @@
 
 #include <QColor>
 #include <QSettings>
+#include <QSignalSpy>
+#include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QVariant>
 
 #include <limits>
@@ -50,6 +53,81 @@ TEST_CASE( "A highlighter's color variance is clamped when it is read (#170)", "
         CHECK( matches.front().foreColor().isValid() );
         CHECK( matches.front().backColor().isValid() );
     }
+}
+
+namespace {
+HighlighterSet makeSet( const QStringList& patterns )
+{
+    auto set = HighlighterSet::createNewSet( QStringLiteral( "background" ) );
+    for ( const auto& pattern : patterns ) {
+        set.highlighters().append(
+            Highlighter( pattern, false, false, QColor( "#ff102030" ), QColor( "#ffc0d0e0" ) ) );
+    }
+    return set;
+}
+
+HighlighterMatchType match( const HighlighterSet& set, const QString& line )
+{
+    HighlightedMatchRanges matches;
+    return set.matchLine( line, matches );
+}
+} // namespace
+
+TEST_CASE( "A highlighter set compiles in the background and then highlights (#246)",
+           "[highlighter]" )
+{
+    const auto set = makeSet( { "alpha", "beta[0-9]+" } );
+    QSignalSpy finished( &HighlighterCompilation::instance(), &HighlighterCompilation::finished );
+
+    set.compileInBackground();
+    // Until the compilation is done a line is not highlighted, and nothing compiles here.
+    for ( auto pending = true; pending; ) {
+        // The compilation can finish between the two calls: only a match while it was still
+        // running before the call would mean a compilation on this thread.
+        const auto wasPending = set.isCompilePending();
+        const auto result = match( set, "alpha" );
+        if ( wasPending && result != HighlighterMatchType::NoMatch ) {
+            CHECK_FALSE( set.isCompilePending() );
+        }
+        pending = result == HighlighterMatchType::NoMatch;
+        QThread::msleep( 1 );
+    }
+
+    // The views are told, on the thread the notifier lives in, to paint again.
+    REQUIRE( finished.wait( 5000 ) );
+    CHECK( match( set, "alpha" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( set, "a beta42 line" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( set, "gamma" ) == HighlighterMatchType::NoMatch );
+    CHECK_FALSE( set.isCompilePending() );
+}
+
+TEST_CASE( "Copies of a set share its background compilation (#246)", "[highlighter]" )
+{
+    const auto set = makeSet( { "one", "two" } );
+    set.compileInBackground();
+    const auto copy = set;
+    set.waitForCompilation();
+    copy.waitForCompilation();
+    // Each copy takes the whole result: the match maps to the right highlighter in both.
+    CHECK( match( set, "two" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( copy, "two" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( copy, "one" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( copy, "three" ) == HighlighterMatchType::NoMatch );
+}
+
+TEST_CASE( "A changed set drops a running compilation of its old patterns (#246)",
+           "[highlighter]" )
+{
+    auto set = makeSet( { "old" } );
+    set.compileInBackground();
+    set.highlighters().clear();
+    set.highlighters().append(
+        Highlighter( "new", false, false, QColor( "#ff102030" ), QColor( "#ffc0d0e0" ) ) );
+    set.invalidateCompiled();
+    set.compileInBackground();
+    set.waitForCompilation();
+    CHECK( match( set, "new" ) == HighlighterMatchType::LineMatch );
+    CHECK( match( set, "old" ) == HighlighterMatchType::NoMatch );
 }
 
 TEST_CASE( "A highlighter's color variance set out of range is clamped (#170)", "[highlighter]" )

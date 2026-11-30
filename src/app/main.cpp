@@ -44,6 +44,7 @@
 #include <qthreadpool.h>
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QFont>
@@ -794,7 +795,7 @@ int main( int argc, char* argv[] )
     }
     StartupSplashScreen splash( splashPixmap );
     splash.show();
-    app.setStartupBootstrapGeometry( splash.frameGeometry().topLeft() );
+    app.beginStartupBootstrap();
     StartupProgress::setCallback( [ &splash ]( const StartupProgressState& state ) {
         if ( QThread::currentThread() == splash.thread() ) {
             splash.updateFromState( state );
@@ -857,6 +858,23 @@ int main( int argc, char* argv[] )
     }
 
     app.ensureMainWindowVisible();
+
+    // #246: the active highlighters compile in the background (seconds for a large set); the
+    // windows appear highlighted while the splash keeps updating meanwhile.
+    if ( HighlighterSetCollection::get().isActiveSetCompiling() ) {
+        constexpr int HighlightingTimeoutMs = 120000;
+        StartupProgress::message( QObject::tr( "Preparing highlighting" ),
+                                  QObject::tr( "Compiling the active highlighters" ) );
+        QElapsedTimer highlightingTimer;
+        highlightingTimer.start();
+        while ( HighlighterSetCollection::get().isActiveSetCompiling()
+                && highlightingTimer.elapsed() < HighlightingTimeoutMs ) {
+            QCoreApplication::processEvents( QEventLoop::ExcludeUserInputEvents );
+            QThread::msleep( 10 );
+        }
+        LOG_INFO << "Active highlighters ready after " << highlightingTimer.elapsed() << " ms";
+    }
+
     app.setStartupCommanderReady();
     StartupProgress::advance( QObject::tr( "Finalizing startup" ) );
 
@@ -864,14 +882,15 @@ int main( int argc, char* argv[] )
         app.clearInactiveSessions();
     }
 
-    StartupProgress::complete( QObject::tr( "Ready" ), QObject::tr( "Application started" ) );
-    StartupProgress::clearCallback();
-    splash.finish( mw );
-    app.finalizeStartupBootstrapGeometry();
-
     if ( !automationMode && parameters.window_width > 0 && parameters.window_height > 0 ) {
         mw->resize( parameters.window_width, parameters.window_height );
     }
+
+    StartupProgress::complete( QObject::tr( "Ready" ), QObject::tr( "Application started" ) );
+    StartupProgress::clearCallback();
+    // The windows are painted while the splash still covers them, then shown (#246).
+    app.finishStartupBootstrap();
+    splash.finish( mw );
 
     if ( parameters.dump_ui_tree ) {
         for ( auto attempt = 0; attempt < 5; ++attempt ) {

@@ -5879,8 +5879,8 @@ void MainWindow::readSettings()
             StartupProgress::advance( tr( "Compiling highlighter" ), highlighterName );
             highlighter.compile();
         }
-        StartupProgress::advance( tr( "Compiling highlighter set" ), highlighterSet.name() );
-        highlighterSet.compile();
+        // The views highlight with the combined active set, which compiles in the background
+        // (#246); compiling each set here only cost startup time on the GUI thread.
     }
     updateHighlightersMenu();
 

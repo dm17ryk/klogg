@@ -50,6 +50,10 @@ runs:
         QT_SCALE_FACTOR=0.75 python tests/mcp/workbench_restart.py \
           --executable "$CILOGG_BUILD_ROOT/output/cilogg.exe" --platform native \
           --artifacts "$CILOGG_BUILD_ROOT/reports/workbench-restart"
+        # #246: no main window during the splash, and a responsive one right after it.
+        QT_SCALE_FACTOR=0.75 python tests/mcp/startup_responsiveness.py \
+          --executable "$CILOGG_BUILD_ROOT/output/cilogg.exe" \
+          --artifacts "$CILOGG_BUILD_ROOT/reports/workbench-startup"
     - name: Native GUI CLI MCP parity
       shell: bash
       env:

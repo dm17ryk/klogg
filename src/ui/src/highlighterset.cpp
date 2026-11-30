@@ -45,8 +45,12 @@
 #include <random>
 #include <utility>
 
+#include <QCoreApplication>
+#include <QFuture>
+#include <QFutureWatcher>
 #include <QSet>
 #include <QSettings>
+#include <QtConcurrent>
 
 #include <simdutf.h>
 
@@ -282,26 +286,24 @@ bool HighlighterSet::isEmpty() const
     return highlighterList_.isEmpty();
 }
 
-void HighlighterSet::compile() const
+QString HighlighterSet::patternSignature() const
 {
-    QString patternSignature;
+    QString signature;
     for ( const auto& highlighter : highlighterList_ ) {
-        patternSignature += highlighter.pattern();
-        patternSignature += QLatin1Char( '\0' );
-        patternSignature += highlighter.ignoreCase() ? QLatin1Char( '1' ) : QLatin1Char( '0' );
-        patternSignature += highlighter.useRegex() ? QLatin1Char( '1' ) : QLatin1Char( '0' );
-        patternSignature += highlighter.highlightOnlyMatch() ? QLatin1Char( '1' )
-                                                             : QLatin1Char( '0' );
-        patternSignature += QLatin1Char( '\0' );
+        signature += highlighter.pattern();
+        signature += QLatin1Char( '\0' );
+        signature += highlighter.ignoreCase() ? QLatin1Char( '1' ) : QLatin1Char( '0' );
+        signature += highlighter.useRegex() ? QLatin1Char( '1' ) : QLatin1Char( '0' );
+        signature += highlighter.highlightOnlyMatch() ? QLatin1Char( '1' ) : QLatin1Char( '0' );
+        signature += QLatin1Char( '\0' );
     }
+    return signature;
+}
 
-    if ( compiledExpression_ && compiledPatternSignature_ == patternSignature ) {
-        LOG_DEBUG << "Reusing compiled highlighter set " << name_;
-        return;
-    }
-
-    compiledPatternToHighlighterIndex_.clear();
-
+klogg::vector<RegularExpressionPattern>
+HighlighterSet::validPatterns( QVector<int>& highlighterIndexes ) const
+{
+    highlighterIndexes.clear();
     klogg::vector<RegularExpressionPattern> patterns;
     patterns.reserve( static_cast<size_t>( highlighterList_.size() ) );
 
@@ -315,11 +317,108 @@ void HighlighterSet::compile() const
         }
 
         patterns.emplace_back( pattern );
-        compiledPatternToHighlighterIndex_.append( index );
+        highlighterIndexes.append( index );
+    }
+    return patterns;
+}
+
+struct HighlighterSet::PendingCompilation {
+    QString signature;
+    QVector<int> patternToHighlighterIndex;
+    QFuture<std::shared_ptr<MultiRegularExpression>> result;
+};
+
+void HighlighterSet::compile() const
+{
+    auto signature = patternSignature();
+    if ( compiledExpression_ && compiledPatternSignature_ == signature ) {
+        LOG_DEBUG << "Reusing compiled highlighter set " << name_;
+        return;
+    }
+    // A compilation of the same patterns already runs: take its result rather than compiling
+    // them again.
+    if ( pendingCompilation_ && pendingCompilation_->signature == signature ) {
+        pendingCompilation_->result.waitForFinished();
+        takeFinishedCompilation();
+        return;
     }
 
+    pendingCompilation_.reset();
+    QVector<int> highlighterIndexes;
+    const auto patterns = validPatterns( highlighterIndexes );
     compiledExpression_ = std::make_shared<MultiRegularExpression>( patterns );
-    compiledPatternSignature_ = std::move( patternSignature );
+    compiledPatternToHighlighterIndex_ = std::move( highlighterIndexes );
+    compiledPatternSignature_ = std::move( signature );
+}
+
+void HighlighterSet::compileInBackground() const
+{
+    auto signature = patternSignature();
+    if ( ( compiledExpression_ && compiledPatternSignature_ == signature )
+         || ( pendingCompilation_ && pendingCompilation_->signature == signature ) ) {
+        return;
+    }
+
+    invalidateCompiled();
+    auto pending = std::make_shared<PendingCompilation>();
+    pending->signature = std::move( signature );
+    auto patterns = validPatterns( pending->patternToHighlighterIndex );
+    if ( patterns.empty() ) {
+        // Nothing to compile on a worker (and nothing for the accelerated engine to accept).
+        compile();
+        return;
+    }
+
+    LOG_INFO << "Compiling highlighter set " << name_ << " in the background, patterns="
+             << patterns.size();
+    // The worker touches no QObject: a watcher owned by the notifier, on this (GUI) thread,
+    // reports the end; at exit it is destroyed with the notifier while the worker may still run.
+    pending->result = QtConcurrent::run( [ compiledPatterns = std::move( patterns ) ]() {
+        return std::make_shared<MultiRegularExpression>( compiledPatterns );
+    } );
+    auto& notifier = HighlighterCompilation::instance();
+    auto* watcher = new QFutureWatcher<std::shared_ptr<MultiRegularExpression>>( &notifier );
+    QObject::connect( watcher, &QFutureWatcherBase::finished, &notifier, [ watcher, &notifier ]() {
+        Q_EMIT notifier.finished();
+        watcher->deleteLater();
+    } );
+    watcher->setFuture( pending->result );
+    pendingCompilation_ = std::move( pending );
+}
+
+bool HighlighterSet::isCompilePending() const
+{
+    return pendingCompilation_ != nullptr && !pendingCompilation_->result.isFinished();
+}
+
+void HighlighterSet::waitForCompilation() const
+{
+    if ( pendingCompilation_ ) {
+        pendingCompilation_->result.waitForFinished();
+        takeFinishedCompilation();
+    }
+}
+
+bool HighlighterSet::takeFinishedCompilation() const
+{
+    if ( !pendingCompilation_ || !pendingCompilation_->result.isFinished() ) {
+        return false;
+    }
+
+    // Copies of the set share the pending compilation: each takes the result for itself.
+    try {
+        compiledExpression_ = pendingCompilation_->result.result();
+    } catch ( const std::exception& error ) {
+        // Never let a worker's failure escape into painting: compile here instead.
+        LOG_ERROR << "Background highlighter compilation failed: " << error.what();
+        pendingCompilation_.reset();
+        compile();
+        return true;
+    }
+    compiledPatternToHighlighterIndex_ = pendingCompilation_->patternToHighlighterIndex;
+    compiledPatternSignature_ = pendingCompilation_->signature;
+    pendingCompilation_.reset();
+    return true;
 }
 
 void HighlighterSet::invalidateCompiled() const
@@ -327,6 +426,22 @@ void HighlighterSet::invalidateCompiled() const
     compiledExpression_.reset();
     compiledPatternToHighlighterIndex_.clear();
     compiledPatternSignature_.clear();
+    // A running compilation is abandoned (it finishes on its own; its result is dropped).
+    pendingCompilation_.reset();
+}
+
+HighlighterCompilation& HighlighterCompilation::instance()
+{
+    static HighlighterCompilation* const compilation = [] {
+        auto* notifier = new HighlighterCompilation();
+        // Its watchers and signal belong to the GUI thread, whichever thread asks first.
+        if ( auto* application = QCoreApplication::instance() ) {
+            notifier->moveToThread( application->thread() );
+            notifier->setParent( application );
+        }
+        return notifier;
+    }();
+    return *compilation;
 }
 
 HighlighterMatchType HighlighterSet::matchLine( const QString& line,
@@ -337,7 +452,15 @@ HighlighterMatchType HighlighterSet::matchLine( const QString& line,
     }
 
     if ( !compiledExpression_ ) {
-        compile();
+        if ( pendingCompilation_ ) {
+            // Still compiling in the background (#246): no highlighting yet, never a wait here.
+            if ( !takeFinishedCompilation() ) {
+                return HighlighterMatchType::NoMatch;
+            }
+        }
+        else {
+            compile();
+        }
     }
 
     klogg::vector<char> utf8Data( static_cast<size_t>( line.size() * 4 ) );
@@ -594,9 +717,16 @@ void HighlighterSetCollection::updateCombinedSet()
         combinedActiveSet_.highlighterList_.append( listed.set.highlighterList_ );
     }
 
-    // Avoid expensive regex compilation during startup/settings load.
-    // It will be compiled lazily on first match request.
-    combinedActiveSet_.invalidateCompiled();
+    // Compiling a large combined set can take seconds (#246): the application's collection,
+    // whose set the views paint with, compiles it in the background (the first paint after
+    // startup or after a pack change used to compile it on the GUI thread). Other instances
+    // (exports, dialogs) never match lines; they compile only if ever asked to.
+    if ( isInitialized() && this == &HighlighterSetCollection::get() ) {
+        combinedActiveSet_.compileInBackground();
+    }
+    else {
+        combinedActiveSet_.invalidateCompiled();
+    }
 }
 
 QStringList HighlighterSetCollection::activeSetIds() const

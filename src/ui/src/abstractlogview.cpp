@@ -449,6 +449,11 @@ AbstractLogView::AbstractLogView( const AbstractLogData* newLogData,
             disableFollow();
         }
     } );
+
+    // Lines painted while the highlighters still compiled in the background have no highlighting
+    // yet (#246): paint them again once the compilation is done.
+    connect( &HighlighterCompilation::instance(), &HighlighterCompilation::finished, this,
+             [ this ]() { viewport()->update(); } );
 }
 
 AbstractLogView::~AbstractLogView()
