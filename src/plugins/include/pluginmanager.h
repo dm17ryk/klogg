@@ -307,6 +307,20 @@ private:
     using DownloadHandler
         = std::function<void( const QByteArray& bytes, const DownloadOutcome& outcome )>;
     struct DownloadState;
+    // E16e: the answer of a REST call (Propose Changes): the HTTP status and the body are given
+    // also for an error status, so a caller tells "not found" or "already exists" from a failure.
+    struct RestOutcome {
+        int status = 0;     // 0 when no HTTP answer came
+        QString error;      // empty for a 2xx answer
+        bool forbidden = false;    // 403: signed in, without write access
+        bool signInNeeded = false; // 401, or a sign-in page instead of JSON
+    };
+    using RestHandler = std::function<void( const QByteArray& body, const RestOutcome& outcome )>;
+    // A JSON REST call: GET, or POST, PUT or PATCH with `body`. HTTPS only, the credential only
+    // inside `auth`'s scope, no redirect followed (a write is never sent on to another address),
+    // at most `limit` bytes and 30 seconds. The handler runs unless the job is gone or cancelled.
+    void restCall( const QByteArray& method, const QString& url, const QByteArray& body,
+                   qint64 limit, const QString& jobId, RestHandler handler, DownloadAuth auth );
     // How a repository's catalog is fetched: whether the credential manager may prompt, and the
     // method and token of a sign-in test.
     struct SignInRequest {

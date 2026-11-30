@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QUrl>
 #include <QVersionNumber>
+#include <algorithm>
 #include <map>
 #include <vector>
 
@@ -83,7 +84,49 @@ QString entryError( const QJsonObject& entry )
          && !compareHostVersions( entry.value( "min_host_version" ).toString(), "0" ) ) {
         return QStringLiteral( "min_host_version must be a version number such as 26.4" );
     }
+    if ( entry.contains( "source_repository" ) ) {
+        const auto invalid = sourceRepositoryError( entry.value( "source_repository" ) );
+        if ( !invalid.isEmpty() ) {
+            return invalid;
+        }
+    }
     return {};
+}
+
+// A Git branch name as `git check-ref-format --branch` takes it, kept simple: no spaces, control
+// characters or the characters Git refuses, no "..", "@{", "//", no part starting with "." or
+// ending with ".lock", not starting with "-" or ending with "/" or ".".
+bool validBranch( const QString& branch )
+{
+    static const QRegularExpression refused( QStringLiteral( "[\\x00-\\x20\\x7f~^:?*\\[\\\\]" ) );
+    if ( branch.isEmpty() || branch.size() > 255 || refused.match( branch ).hasMatch()
+         || branch.startsWith( '-' ) || branch.endsWith( '/' ) || branch.endsWith( '.' )
+         || branch.contains( QLatin1String( ".." ) ) || branch.contains( QLatin1String( "@{" ) )
+         || branch == QLatin1String( "@" ) || branch.contains( QLatin1String( "//" ) ) ) {
+        return false;
+    }
+    const auto parts = branch.split( '/' );
+    return std::none_of( parts.cbegin(), parts.cend(), []( const QString& part ) {
+        return part.startsWith( '.' ) || part.endsWith( QLatin1String( ".lock" ) );
+    } );
+}
+
+// A folder inside a repository: relative, "/"-separated, without "." or ".." parts; "" is the root.
+bool validRepositoryPath( const QString& path )
+{
+    if ( path.isEmpty() ) {
+        return true;
+    }
+    if ( path.size() > 512 || path.startsWith( '/' ) || path.endsWith( '/' ) || path.contains( '\\' )
+         || path.contains( ':' ) ) {
+        return false;
+    }
+    const auto parts = path.split( '/' );
+    return std::none_of( parts.cbegin(), parts.cend(), []( const QString& part ) {
+        return part.isEmpty() || part == QLatin1String( "." ) || part == QLatin1String( ".." )
+               || std::any_of( part.cbegin(), part.cend(),
+                               []( QChar c ) { return c.unicode() < 0x20 || c.unicode() == 0x7f; } );
+    } );
 }
 
 void warn( CatalogRead& read, const QString& text )
@@ -162,6 +205,47 @@ QJsonObject newestEntry( const QList<QJsonObject>& entries )
         }
     }
     return best;
+}
+
+QString sourceRepositoryError( const QJsonValue& value )
+{
+    if ( !value.isObject() ) {
+        return QStringLiteral( "source_repository must be an object with url, path and branch" );
+    }
+    const auto object = value.toObject();
+    for ( auto item = object.begin(); item != object.end(); ++item ) {
+        if ( item.key() != QLatin1String( "url" ) && item.key() != QLatin1String( "path" )
+             && item.key() != QLatin1String( "branch" ) ) {
+            return QStringLiteral( "unknown source_repository key %1" ).arg( item.key().left( 64 ) );
+        }
+        if ( !item.value().isString() ) {
+            return QStringLiteral( "source_repository.%1 must be text" ).arg( item.key() );
+        }
+    }
+    if ( !validHttpsUrl( object.value( "url" ).toString() )
+         || !QUrl( object.value( "url" ).toString() ).query().isEmpty()
+         || !QUrl( object.value( "url" ).toString() ).fragment().isEmpty() ) {
+        return QStringLiteral( "source_repository.url must be an HTTPS address without user "
+                               "information, query or fragment" );
+    }
+    if ( !validRepositoryPath( object.value( "path" ).toString() ) ) {
+        return QStringLiteral( "source_repository.path must be a relative folder in the repository" );
+    }
+    if ( !validBranch( object.value( "branch" ).toString() ) ) {
+        return QStringLiteral( "source_repository.branch must be a Git branch name" );
+    }
+    return {};
+}
+
+std::optional<SourceRepository> sourceRepository( const QJsonObject& entry )
+{
+    const auto value = entry.value( "source_repository" );
+    if ( value.isUndefined() || !sourceRepositoryError( value ).isEmpty() ) {
+        return std::nullopt;
+    }
+    const auto object = value.toObject();
+    return SourceRepository{ object.value( "url" ).toString(), object.value( "path" ).toString(),
+                             object.value( "branch" ).toString() };
 }
 
 CatalogRead readCatalog( const QByteArray& bytes, const QString& repositoryId,

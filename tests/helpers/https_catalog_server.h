@@ -100,6 +100,7 @@ struct RecordedRequest {
     QByteArray method;
     QByteArray target;
     QMap<QByteArray, QByteArray> headers; // names in lower case
+    QByteArray body;                      // E16e: what a POST, PUT or PATCH sent
 };
 
 // Trusts the test certificate for the requests of the manager under test.
@@ -185,6 +186,13 @@ public:
         routes_[ path.toUtf8() ] = std::move( answer );
     }
 
+    // A route for one method only ("POST", "PATCH", ...), matched before the routes of any method
+    // (E16e: a REST host answers GET and POST of one path differently).
+    void route( const QByteArray& method, const QString& path, Route answer )
+    {
+        routes_[ method + ' ' + path.toUtf8() ] = std::move( answer );
+    }
+
     QList<RecordedRequest> requestsFor( const QByteArray& target ) const
     {
         QList<RecordedRequest> found;
@@ -204,10 +212,23 @@ private:
             QObject::connect( socket, &QSslSocket::readyRead, socket, [ this, socket, buffer ] {
                 buffer->append( socket->readAll() );
                 const auto end = buffer->indexOf( "\r\n\r\n" );
-                if ( end >= 0 ) {
-                    respond( socket, buffer->left( end ) );
-                    buffer->clear();
+                if ( end < 0 ) {
+                    return;
                 }
+                // The body, as long as Content-Length says (none without it).
+                const auto head = buffer->left( end );
+                qsizetype length = 0;
+                for ( const auto& line : head.split( '\n' ) ) {
+                    const auto trimmed = line.trimmed();
+                    if ( trimmed.toLower().startsWith( "content-length:" ) ) {
+                        length = trimmed.mid( 15 ).trimmed().toLongLong();
+                    }
+                }
+                if ( buffer->size() < end + 4 + length ) {
+                    return;
+                }
+                respond( socket, head, buffer->mid( end + 4, length ) );
+                buffer->clear();
             } );
             QObject::connect( socket, &QSslSocket::disconnected, socket, &QObject::deleteLater );
             if ( socket->bytesAvailable() > 0 ) {
@@ -216,9 +237,10 @@ private:
         }
     }
 
-    void respond( QSslSocket* socket, const QByteArray& head )
+    void respond( QSslSocket* socket, const QByteArray& head, const QByteArray& body = {} )
     {
         RecordedRequest request;
+        request.body = body;
         const auto lines = head.split( '\n' );
         const auto first = lines.value( 0 ).trimmed().split( ' ' );
         request.method = first.value( 0 );
@@ -232,17 +254,28 @@ private:
             }
         }
         requests.append( request );
-        auto path = request.target;
-        if ( !routes_.contains( path ) && path.contains( '?' ) ) {
-            path = path.left( path.indexOf( '?' ) );
+        // A route of this method, then of any method; each with the query string, then without.
+        const auto bare = request.target.contains( '?' )
+                              ? request.target.left( request.target.indexOf( '?' ) )
+                              : request.target;
+        Route answer{ 404, "not found", "text/plain", 0 };
+        for ( const auto& key : { request.method + ' ' + request.target, request.method + ' ' + bare,
+                                  request.target, bare } ) {
+            if ( routes_.contains( key ) ) {
+                answer = routes_.value( key );
+                break;
+            }
         }
-        const auto answer = routes_.value( path, Route{ 404, "not found", "text/plain", 0 } );
         const auto send = [ socket, answer ] {
             const QByteArray reason = answer.status == 200   ? "OK"
+                                      : answer.status == 201 ? "Created"
                                       : answer.status == 203 ? "Non-Authoritative Information"
                                       : answer.status == 302 ? "Found"
                                       : answer.status == 401 ? "Unauthorized"
+                                      : answer.status == 403 ? "Forbidden"
                                       : answer.status == 404 ? "Not Found"
+                                      : answer.status == 409 ? "Conflict"
+                                      : answer.status == 422 ? "Unprocessable Entity"
                                                              : "Status";
             QByteArray extra;
             for ( const auto& [ name, value ] : answer.headers ) {

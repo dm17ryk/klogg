@@ -15,6 +15,7 @@ add_library(klogg_plugins STATIC
   include/pluginstorage.h src/pluginstorage.cpp
   include/pluginmanager.h src/pluginmanager.cpp src/pluginmanagerrepositories.cpp
   src/pluginmanagerpacks.cpp
+  src/pluginmanagerpropose.cpp
   src/pluginmanagerupdates.cpp
   include/pluginupdatechecker.h src/pluginupdatechecker.cpp
   include/pythonruntime.h src/pythonruntime.cpp

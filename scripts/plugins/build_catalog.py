@@ -62,6 +62,9 @@ class PackageSource(NamedTuple):
     os: Tuple[str, ...] = ("any",)
     arch: Tuple[str, ...] = ("any",)
     exclude: Tuple[str, ...] = ()
+    # E16e: where a configuration pack is authored, {url, path, branch} (catalog key
+    # source_repository, docs/plugin-repositories.md 4.8).
+    source_repository: Dict[str, str] | None = None
 
 
 class BuiltPackage(NamedTuple):
@@ -242,6 +245,8 @@ def catalog_entries(built: list[BuiltPackage], url_for) -> list[dict[str, Any]]:
         for key in COPIED_KEYS:
             if key in manifest:
                 common[key] = manifest[key]
+        if package.source.source_repository is not None:
+            common["source_repository"] = dict(package.source.source_repository)
         for operating_system in package.source.os:
             for architecture in package.source.arch:
                 entries.append(dict(common, os=operating_system, arch=architecture))
@@ -257,6 +262,48 @@ def _platforms(value: Any, where: str, allowed: set[str] | None) -> tuple[str, .
     if allowed is not None and not set(items) <= allowed:
         raise CatalogError(f"{where}: unknown platform {sorted(set(items) - allowed)}")
     return tuple(items)
+
+
+# A Git branch name (as CILogg checks source_repository.branch): no spaces, control characters or
+# the characters Git refuses, no "..", "@{" or "//", no part starting with "." or ending in ".lock".
+_BRANCH_REFUSED = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
+def _valid_branch(branch: str) -> bool:
+    if (not branch or len(branch) > 255 or _BRANCH_REFUSED.search(branch)
+            or branch.startswith("-") or branch.endswith(("/", ".")) or ".." in branch
+            or "@{" in branch or branch == "@" or "//" in branch):
+        return False
+    return not any(part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))
+
+
+def _valid_repository_path(folder: str) -> bool:
+    if folder == "":
+        return True
+    if (len(folder) > 512 or folder.startswith("/") or folder.endswith("/") or "\\" in folder
+            or ":" in folder):
+        return False
+    return all(part not in ("", ".", "..") and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in part)
+               for part in folder.split("/"))
+
+
+def source_repository(value: Any, where: str) -> Dict[str, str]:
+    """sources.json source_repository: {url, path, branch} of the Git repository a pack is
+    authored in, checked as CILogg checks the catalog key."""
+    if not isinstance(value, dict) or set(value) - {"url", "path", "branch"}:
+        raise CatalogError(f"{where}: source_repository is an object with url, path and branch")
+    if not all(isinstance(value.get(key), str) for key in ("url", "path", "branch")):
+        raise CatalogError(f"{where}: source_repository needs url, path and branch as text")
+    url = urllib.parse.urlsplit(value["url"])
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.password is not None or url.query or url.fragment):
+        raise CatalogError(f"{where}: source_repository.url must be an HTTPS address without user "
+                           "information, query or fragment")
+    if not _valid_repository_path(value["path"]):
+        raise CatalogError(f"{where}: source_repository.path must be a relative folder")
+    if not _valid_branch(value["branch"]):
+        raise CatalogError(f"{where}: source_repository.branch must be a Git branch name")
+    return {"url": value["url"], "path": value["path"], "branch": value["branch"]}
 
 
 def read_sources(path: pathlib.Path, checkouts: pathlib.Path | None) -> list[PackageSource]:
@@ -293,10 +340,12 @@ def read_sources(path: pathlib.Path, checkouts: pathlib.Path | None) -> list[Pac
         exclude = item.get("exclude", [])
         if not isinstance(exclude, list) or not all(isinstance(e, str) for e in exclude):
             raise CatalogError(f"{where}: exclude must be a list of patterns")
+        authored = (source_repository(item["source_repository"], where)
+                    if "source_repository" in item else None)
         sources.append(PackageSource(folder,
                                      _platforms(item.get("os", ["any"]), where + " os", PLATFORMS),
                                      _platforms(item.get("arch", ["any"]), where + " arch", None),
-                                     tuple(exclude)))
+                                     tuple(exclude), authored))
     return sources
 
 
