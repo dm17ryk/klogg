@@ -203,6 +203,10 @@ also for a hover. To keep a badly written pattern from freezing the window:
 - Rows longer than 64 KiB are never matched against carrier patterns. Such a
   row ends the stream of its direction (`row_limit`), since its writer and
   text are unknown.
+- Each carrier keeps up to 64 messages of the context, apart from the built-in
+  fragment framing's own 64, so one framing's many messages never hide
+  another's. A row of a message past its framing's limit reports
+  `message_count_limit`.
 
 Without a line, a text preview starts where it did before (a body row of the
 built-in fragment framing), else at the first body row of an assembled carrier

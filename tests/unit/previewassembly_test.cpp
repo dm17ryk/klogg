@@ -623,6 +623,82 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "One framing's message limit does not hide the other framing", "[previewassembly]" )
+{
+    // 70 built-in fragment frames (past their limit of 64), then one carrier message.
+    QStringList rows;
+    QVector<int> frameBodies;
+    for ( int i = 0; i < 70; ++i ) {
+        auto payload = headers( Message.size(), Host );
+        const auto headerBytes = payload.join( "\r\n" ).toUtf8().size() + 2;
+        payload << Message;
+        frameBodies << static_cast<int>( rows.size() ) + static_cast<int>( payload.size() ) - 1;
+        chunk( rows, payload, headerBytes + Message.size(), 5000 + i );
+    }
+    const auto carrierBody = static_cast<int>( rows.size() ) + 4;
+    for ( const auto& line :
+          { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ), QStringLiteral( "Host: example.host" ),
+            QStringLiteral( "Content-Length: 10" ), QString(), QStringLiteral( "@3 MSGEND1234" ) } )
+        rows << wrapped( line );
+    REQUIRE( rows.size() <= 1024 );
+    const QVariantList carriers{ streamCarrier() };
+
+    const auto carrier = assemblePreviewMessage( rows, carrierBody, 0, {}, carriers );
+    CHECK( carrier.state == "complete" );
+    CHECK( carrier.text == "MSGEND1234" );
+    const auto first = assemblePreviewMessage( rows, frameBodies.front(), 0, {}, carriers );
+    CHECK( first.state == "complete" );
+    CHECK( first.text == Message );
+    const auto last = assemblePreviewMessage( rows, frameBodies.back(), 0, {}, carriers );
+    CHECK( last.state == "limited" );
+    CHECK( last.reason == "message_count_limit" );
+
+    // The other way round: carriers past their limit leave the built-in frames alone.
+    QStringList mixed;
+    for ( int i = 0; i < 70; ++i ) {
+        for ( const auto& line :
+              { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                QStringLiteral( "Host: example.host" ), QStringLiteral( "Content-Length: 10" ),
+                QString(), QStringLiteral( "@3 MSGEND1234" ) } )
+            mixed << wrapped( line );
+    }
+    auto payload = headers( Message.size(), Host );
+    const auto headerBytes = payload.join( "\r\n" ).toUtf8().size() + 2;
+    payload << Message;
+    const auto frameBody
+        = static_cast<int>( mixed.size() ) + static_cast<int>( payload.size() ) - 1;
+    chunk( mixed, payload, headerBytes + Message.size() );
+    REQUIRE( mixed.size() <= 1024 );
+    const auto frame = assemblePreviewMessage( mixed, frameBody, 0, {}, carriers );
+    CHECK( frame.state == "complete" );
+    CHECK( frame.text == Message );
+    CHECK( assemblePreviewMessage( mixed, 69 * 5 + 4, 0, {}, carriers ).reason
+           == "message_count_limit" );
+
+    // Each carrier has its own limit: one carrier's 70 messages leave another carrier's alone.
+    QStringList two;
+    for ( int i = 0; i < 70; ++i ) {
+        for ( const auto& line :
+              { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                QStringLiteral( "Host: example.host" ), QStringLiteral( "Content-Length: 10" ),
+                QString(), QStringLiteral( "@3 MSGEND1234" ) } )
+            two << wrapped( line );
+    }
+    const auto otherBody = static_cast<int>( two.size() ) + 4;
+    for ( const auto& line :
+          { QStringLiteral( "%2 PUT file.dat HTTP/1.1" ), QStringLiteral( "Host: example.host" ),
+            QStringLiteral( "Content-Length: 6" ), QString(), QStringLiteral( "%2 OTHER1" ) } )
+        two << wrapped( line );
+    const QVariantMap other{ { "name", "other" },
+                             { "start", R"(%(?<writer>[0-9]+) (?<request>.*))" },
+                             { "writeMarker", R"(%(?<writer>[0-9]+) ?)" },
+                             { "protocol", "OTHER" } };
+    const auto second = assemblePreviewMessage( two, otherBody, 0, {}, { streamCarrier(), other } );
+    CHECK( second.state == "complete" );
+    CHECK( second.protocol == "OTHER" );
+    CHECK( second.text == "OTHER1" );
+}
+
 TEST_CASE( "Extended mode and PCRE2 verbs are refused in carrier patterns", "[previewassembly]" )
 {
     // Extended mode makes blanks and `#` comments no text, and `(*...)` holds lookarounds and

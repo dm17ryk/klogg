@@ -298,7 +298,15 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
         if ( frame.result.physicalLines.contains( target ) )
             return frame.result;
     }
-    // A limit says why only a target that no kept message holds is not assembled.
+    // Each framing has its own message limit: the carriers are scanned whatever the built-in
+    // frame count, and a limit says why only a target that no kept message of either holds is
+    // not assembled.
+    const auto scan
+        = scanAssemblyCarriers( lines, firstPhysicalLine, httpHosts, carriers, MaxFrames );
+    for ( const auto& message : scan.messages ) {
+        if ( message.physicalLines.contains( target ) )
+            return message;
+    }
     const auto limited = [ &unavailable ]( const QString& reason ) {
         unavailable.state = "limited";
         unavailable.reason = reason;
@@ -306,14 +314,6 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
     };
     if ( countLimited )
         return limited( "message_count_limit" );
-    if ( carriers.isEmpty() )
-        return unavailable;
-    const auto scan = scanAssemblyCarriers( lines, firstPhysicalLine, httpHosts, carriers,
-                                            MaxFrames - static_cast<int>( frames.size() ) );
-    for ( const auto& message : scan.messages ) {
-        if ( message.physicalLines.contains( target ) )
-            return message;
-    }
-    // A count or time limit ended the scan before it reached the target's message, if any.
+    // A count or time limit ended the carrier scan before the target's message, if any.
     return scan.limit.isEmpty() ? unavailable : limited( scan.limit );
 }

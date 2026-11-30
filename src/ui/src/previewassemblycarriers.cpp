@@ -518,6 +518,7 @@ public:
         , hosts_( httpHosts )
         , out_( *out )
         , budget_( messageBudget )
+        , base_( out->messages.size() )
         , clock_( clock )
     {
     }
@@ -581,7 +582,7 @@ private:
         const auto stream = streams_.take( direction );
         if ( stream.message >= 0 && out_.messages[ stream.message ].reason.isEmpty() )
             out_.messages[ stream.message ].reason = reason;
-        if ( stream.message < 0 && out_.messages.size() < budget_ ) {
+        if ( stream.message < 0 && kept() < budget_ ) {
             // Ended in its header (by the snapshot's end, a new start, an unread row or the
             // time budget): an incomplete message of its start and header rows, with the reason.
             PreviewAssembly message;
@@ -681,7 +682,7 @@ private:
             }
             host = host || acceptedHost( stream.header[ i ], hosts_ );
         }
-        if ( out_.messages.size() >= budget_ )
+        if ( kept() >= budget_ )
             return false;
         if ( lengths == 0 )
             return reject( direction, "missing_content_length" );
@@ -765,7 +766,13 @@ private:
     const quint64 first_;
     const QStringList& hosts_;
     CarrierScanResult& out_;
+    // Each carrier keeps up to budget_ messages of its own, after the base_ earlier carriers kept.
+    qsizetype kept() const
+    {
+        return out_.messages.size() - base_;
+    }
     const int budget_;
+    const qsizetype base_;
     const QElapsedTimer& clock_;
     QHash<QString, Stream> streams_; // by direction
 };
@@ -787,8 +794,9 @@ CarrierScanResult scanAssemblyCarriers( const QStringList& lines, quint64 firstP
                                       messageBudget, clock )
                              .run();
         if ( end == ScanEnd::MessageLimit ) {
+            // Only this carrier's messages past its limit are left out; the next carrier scans.
             result.limit = "message_count_limit";
-            break;
+            continue;
         }
         if ( end == ScanEnd::TimeLimit ) {
             result.limit = "assembly_time_limit";

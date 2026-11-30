@@ -21,8 +21,9 @@ constexpr int MaxCarrierRowChars = 64 * 1024;
 struct CarrierScanResult {
     // The carriers' messages, in carrier order, then row order.
     QVector<PreviewAssembly> messages;
-    // Why the scan ended early: "message_count_limit" (more than `messageBudget` messages) or
-    // "assembly_time_limit"; empty when every carrier scanned every row.
+    // Why messages were left out: "message_count_limit" (a carrier had more than
+    // `messageBudget` messages of its own; the next carriers still scan) or
+    // "assembly_time_limit" (the scan stopped); empty when every carrier scanned every row.
     QString limit;
 };
 
