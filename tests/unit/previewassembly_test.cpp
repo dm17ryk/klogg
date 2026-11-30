@@ -623,6 +623,38 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "Extended mode and PCRE2 verbs are refused in carrier patterns", "[previewassembly]" )
+{
+    // Extended mode makes blanks and `#` comments no text, and `(*...)` holds lookarounds and
+    // match-ending verbs: the pattern check would count them as text.
+    for ( const auto& [ key, pattern ] :
+          { std::pair<QString, QString>{ "writeMarker", R"((?x)(?=@(?<writer>[0-9]+)) # marker)" },
+            std::pair<QString, QString>{ "writeMarker", R"((?xx)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "writeMarker", R"((?ix)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "start", R"((?x:@(?<writer>[0-9]+)) (?<request>.*))" },
+            std::pair<QString, QString>{ "trailer", R"((?^x)END)" },
+            std::pair<QString, QString>{ "trailer", R"((?i-x)END)" },
+            std::pair<QString, QString>{ "writeMarker", R"((*pla:@(?<writer>[0-9]+)))" },
+            std::pair<QString, QString>{ "writeMarker", R"((*UCP)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "trailer", R"((*ACCEPT)END)" } } ) {
+        INFO( key.toStdString() << ": " << pattern.toStdString() );
+        CHECK_FALSE( validAssemblyCarrier( carrierWith( key, pattern ) ) );
+    }
+    // Other inline options do not change what the check reads; `x` as text is no option.
+    for ( const auto& [ key, pattern ] :
+          { std::pair<QString, QString>{ "writeMarker", R"((?i)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "writeMarker", R"((?i:@)(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "writeMarker", R"((?n)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "writeMarker", R"((?J)(?U)@(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "trailer", R"((?^i)END)" },
+            std::pair<QString, QString>{ "writeMarker", R"(@[(?x)]?(?<writer>[0-9]+))" },
+            std::pair<QString, QString>{ "trailer", R"(\Q(?x)\EEND)" },
+            std::pair<QString, QString>{ "trailer", R"((?#x comment)END)" } } ) {
+        INFO( key.toStdString() << ": " << pattern.toStdString() );
+        CHECK( validAssemblyCarrier( carrierWith( key, pattern ) ) );
+    }
+}
+
 TEST_CASE( "Messages kept before the count limit still assemble", "[previewassembly]" )
 {
     SECTION( "stream carriers" )

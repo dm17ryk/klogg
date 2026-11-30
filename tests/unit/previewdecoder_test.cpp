@@ -453,6 +453,7 @@ TEST_CASE( "Assembly carriers are validated", "[previewdecoder][previewassembly]
         with( "writeMarker", QVariant() ),
         with( "writeMarker", "@[0-9]+ " ),
         with( "writeMarker", "(?:@(?<writer>[0-9]*))?" ),
+        with( "writeMarker", "(?x)(?=@(?<writer>[0-9]+)) # marker" ),
         with( "writeMarker", "(?<writer>" ),
         with( "protocol", QVariant() ),
         with( "protocol", "1bad" ),

@@ -183,7 +183,12 @@ also for a hover. To keep a badly written pattern from freezing the window:
   `(?:x+)*`) and alternatives under a repeat without an upper bound (such as
   `(?:a|ab)*` or `(\w|\d)*`). Possessive and atomic forms, bounded repeats and
   alternatives that are not repeated are accepted. A write marker must take at
-  least one character.
+  least one character. Carrier patterns may not use extended mode (an inline
+  `x` option in any form, such as `(?x)`, `(?xx)`, `(?ix)`, `(?x:...)` or
+  `(?^x)`), where blanks and `#` comments are not text, nor PCRE2's `(*...)`
+  verbs and groups (such as `(*UCP)`, `(*ACCEPT)` or `(*pla:...)`): the check
+  could not tell what such a pattern matches. Other inline options (`i`, `m`,
+  `s`, `n`, `J`, `U`, ...) are accepted.
 - The scan of all carriers stops after 250 ms (`assembly_time_limit`, with a
   warning in the log). The time is checked before every row and between the
   write-marker matches of a row.

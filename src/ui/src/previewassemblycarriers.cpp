@@ -43,6 +43,13 @@ public:
     {
         return resetsStart_;
     }
+    // Syntax this reading does not follow: extended mode (an inline `x` option, where blanks
+    // and `#` comments are no text) and PCRE2's `(*...)` verbs and groups (such as `(*pla:...)`,
+    // a lookahead, or `(*ACCEPT)`, which ends a match early). Carrier patterns never need them.
+    bool unsupportedSyntax() const
+    {
+        return extended_ || verb_;
+    }
 
 private:
     struct Part {
@@ -180,6 +187,11 @@ private:
     Part group()
     {
         ++i_;
+        if ( more() && p_[ i_ ] == '*' ) {
+            verb_ = true;
+            skipPast( ')' );
+            return {};
+        }
         bool zeroWidth = false;
         bool atomic = false;
         if ( at( "?#" ) ) {
@@ -223,8 +235,11 @@ private:
                 skipPast( ')' );
                 return { 0, true };
             }
-            while ( more() && ( p_[ i_ ].isLetter() || p_[ i_ ] == '-' || p_[ i_ ] == '^' ) )
+            while ( more() && ( p_[ i_ ].isLetter() || p_[ i_ ] == '-' || p_[ i_ ] == '^' ) ) {
+                if ( p_[ i_ ] == 'x' )
+                    extended_ = true;
                 ++i_;
+            }
             if ( more() && p_[ i_ ] == ')' ) {
                 ++i_;
                 return {}; // inline options
@@ -291,6 +306,8 @@ private:
     qint64 minLength_ = 0;
     bool nested_ = false;
     bool resetsStart_ = false;
+    bool extended_ = false;
+    bool verb_ = false;
 };
 
 // A stream carrier with its regular expressions compiled.
@@ -800,7 +817,14 @@ bool validAssemblyCarrier( const QVariant& value )
     if ( !carrier )
         return false;
     for ( const auto& pattern : carrier->patterns ) {
-        if ( PatternShape( pattern ).nestedRepeat() )
+        const PatternShape shape( pattern );
+        if ( shape.unsupportedSyntax() ) {
+            LOG_DEBUG << "Preview assembly carrier refused: extended mode or a (*...) construct "
+                         "in a pattern carrier="
+                      << carrier->name;
+            return false;
+        }
+        if ( shape.nestedRepeat() )
             return false;
     }
     // A write marker must take at least one character: one that matches none cannot split.
