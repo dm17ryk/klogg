@@ -109,6 +109,33 @@ class E15HelperTests(unittest.TestCase):
                    / "test_data/workbench/python/e15a_repositories.py").read_text(encoding="utf-8")
         self.assertIn('plugin_operation="pack_reset"', fixture)
 
+    def test_export_options_select_the_edited_preview_and_a_listed_lua_file(self):
+        # E16d: the parity export names the example pack's edited preview and one of its Lua
+        # files, as that pack's manifest lists them; every surface sends the same options.
+        options = workbench_repositories.export_options(Path("out.zip"))
+        self.assertEqual(options["id"], workbench_repositories.EXPORT_ID)
+        self.assertEqual(options["output"], "out.zip")
+        manifest = json.loads((workbench_repositories.PACK_FOLDER / "plugin.json")
+                              .read_text(encoding="utf-8"))
+        lua = manifest["content"]["lua"]
+        for selector in options["lua"]:
+            folder, name = selector["file"].split("/", 1)
+            self.assertEqual(folder, lua["folder"])
+            self.assertIn(name, lua["load"])
+        self.assertEqual([selector["name"] for selector in options["previews"]],
+                         [workbench_repositories.PACK_EDITED[0]["item"]])
+        self.assertEqual(set(workbench_repositories.EXPORT_CONTENTS),
+                         {"previews", "filters", "highlights", "actions", "responses", "lua",
+                          "python"})
+        fixture = (Path(__file__).resolve().parents[2]
+                   / "test_data/workbench/python/e15a_repositories.py").read_text(encoding="utf-8")
+        self.assertIn('manage("pack_export"', fixture)
+        self.assertIn('"lua/demo.lua"', fixture)
+        # Export Changes of the edited preview is a diff of the pack's previews document.
+        manifest_previews = manifest["content"]["previews"]
+        self.assertEqual(workbench_repositories.PATCH_HEADER,
+                         f"diff --git a/{manifest_previews} b/{manifest_previews}")
+
 
 if __name__ == "__main__":
     unittest.main()

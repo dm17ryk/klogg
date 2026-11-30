@@ -39,6 +39,8 @@ class ActionsResponsesWindow : public QWidget {
         = std::function<void( QWidget* parent, const QString& packId, const QString& path )>;
     void setPackItemEditor( PackItemEditor editor );
     void setPacksOpener( std::function<void()> opener );
+    // Export as Pack... (E16d) at the actions or the responses ("actions", "responses").
+    void setPackExporter( std::function<void( const QString& kind )> exporter );
 
   Q_SIGNALS:
     void sendActionRequested( int actionId );
@@ -100,8 +102,11 @@ class ActionsResponsesWindow : public QWidget {
     QPushButton* copyResponseButton_ = nullptr;
     QPushButton* turnOnPackResponsesButton_ = nullptr;
     QPushButton* responsePacksButton_ = nullptr;
+    QPushButton* actionExportPackButton_ = nullptr;
+    QPushButton* responseExportPackButton_ = nullptr;
     PackItemEditor packItemEditor_;
     std::function<void()> packsOpener_;
+    std::function<void( const QString& kind )> packExporter_;
 
     // Edit on a pack's item: its store item in the pack item editor.
     void editPackItem( const QString& title, const QString& packId, const QString& path );

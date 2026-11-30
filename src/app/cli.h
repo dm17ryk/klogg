@@ -333,7 +333,9 @@ private:
             "<install|remove|enable|disable|configure|restart|catalog|update|repositories|"
             "repository_add|repository_update|repository_remove|repository_move|"
             "repository_sign_in|repository_sign_out|check_updates|skip_update|set_source|"
-            "reinstall|pack_files|pack_read|pack_edit|pack_edits|pack_history|pack_reset> "
+            "reinstall|pack_files|pack_read|pack_edit|pack_edits|pack_history|pack_reset|"
+            "pack_changes|pack_export_changes|pack_export|pack_propose|github_sign_in|"
+            "github_sign_out> "
             "[--plugin-id <id>] [--json-file <options.json>]\n"
             "    Repositories: repository_add {\"name\",\"url\"[,\"sign_in\":\"azure-devops\","
             "\"branch\",\"path\",\"credential_source\",\"auto_update\"]}; repository_update "
@@ -356,7 +358,22 @@ private:
             "\"revision\" from the failed job's result; pack_files, "
             "pack_edits --plugin-id <id>; pack_read {\"path\"}; pack_edit {\"path\",\"content\"|"
             "\"remove\":true[,\"message\"]}; pack_history [{\"path\"}]; pack_reset [{\"path\","
-            "\"commit\"}] (no path: the whole pack; no commit: the installed version).\n"
+            "\"commit\"}] (no path: the whole pack; no commit: the installed version); "
+            "pack_changes --plugin-id <id> (View Changes: files[] with diff, and the patch); "
+            "pack_export_changes --plugin-id <id> {\"output\"[,\"as\":\"patch|pack\","
+            "\"version\"]} (Export Changes: a .patch for git apply in the pack's folder, or the "
+            "pack with your edits and a raised version as a folder or .zip).\n"
+            "    Propose Changes: pack_propose --plugin-id <id> {\"confirm\":true|\"preview\":true"
+            "[,\"title\",\"description\"]} (a job: a branch cilogg/<login>/<pack>-<date> and a pull "
+            "request on the pack's source_repository on GitHub or Azure DevOps; preview returns "
+            "the plan; refused with conflicts[] and updateFirst when the source changed the same "
+            "items); github_sign_in [{\"method\":\"git-credential-manager|personal-access-token\"}] "
+            "[--token-file <path>|--token-stdin]; github_sign_out.\n"
+            "    Export as Pack: pack_export {\"id\",\"name\",\"version\"[,\"description\"],"
+            "\"output\":\"<folder or .zip>\",\"previews\"|\"filters\"|\"highlights\"|"
+            "\"actions\"|\"responses\":[<your item's name or ID> | {\"pack\",\"name\"|\"id\"}],"
+            "\"lua\"|\"python\":[<absolute path> | {\"pack\",\"file\"}]} (previews bring their "
+            "blocks, responses their actions; responses are written off).\n"
             "  invoke_plugin --plugin-id <id> --plugin-action <action> [--json-file "
             "<arguments.json>] [--source <selection> | tab selector]\n"
             "  open_plugin_view --plugin-id <id> --view-id <view> [--source <selection> | "
@@ -2311,10 +2328,11 @@ private:
             }
             if ( parser.isSet( "token-file" ) || parser.isSet( "token-stdin" ) ) {
                 if ( *action != CommanderAction::PluginManage
-                     || request.pluginOperation != "repository_sign_in" ) {
+                     || ( request.pluginOperation != "repository_sign_in"
+                          && request.pluginOperation != "github_sign_in" ) ) {
                     result.output_message = formatParserError(
                         parser, "--token-file and --token-stdin apply only to plugin_manage "
-                                "--plugin-operation repository_sign_in." );
+                                "--plugin-operation repository_sign_in or github_sign_in." );
                     return result;
                 }
                 if ( parser.isSet( "token-file" ) && parser.isSet( "token-stdin" ) ) {

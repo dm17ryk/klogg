@@ -3010,6 +3010,11 @@ void MainWindow::editHighlighters()
                 pluginController_->openPacks( &dialog );
             }
         } );
+        dialog.setPackExporter( [ this, &dialog ] {
+            if ( pluginController_ ) {
+                pluginController_->exportAsPack( &dialog, QStringLiteral( "highlights" ) );
+            }
+        } );
     }
     signalMux_.connect( &dialog, SIGNAL( optionsChanged() ), SLOT( applyConfiguration() ) );
 
@@ -3038,6 +3043,11 @@ void MainWindow::editPredefinedFilters( const QString& newFilter )
                 pluginController_->openPacks( &dialog );
             }
         } );
+        dialog.setPackExporter( [ this, &dialog ] {
+            if ( pluginController_ ) {
+                pluginController_->exportAsPack( &dialog, QStringLiteral( "filters" ) );
+            }
+        } );
     }
 
     signalMux_.connect( &dialog, SIGNAL( optionsChanged() ), SLOT( applyConfiguration() ) );
@@ -3057,6 +3067,11 @@ void MainWindow::openImportPreviewsDialog()
                     pluginController_->editPackItem( parent, packId, path );
                 }
             } );
+        dialog.setPackExporter( [ this, &dialog ] {
+            if ( pluginController_ ) {
+                pluginController_->exportAsPack( &dialog, QStringLiteral( "previews" ) );
+            }
+        } );
     }
     dialog.exec();
 }

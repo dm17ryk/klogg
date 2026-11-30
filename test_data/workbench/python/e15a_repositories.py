@@ -67,6 +67,14 @@ def main():
         # E16a2: the pack edit the CLI saved, then Reset to Pack Version for the whole pack.
         report["packEdits"] = app.command("plugin_manage", plugin_operation="pack_edits",
                                           plugin_id=PACK_ID)["files"]
+        # E16d: Export as Pack of the edited preview and a Lua file, as the CLI and MCP did.
+        if arguments.get("exportOutput"):
+            exported = manage("pack_export", id="org.cilogg.parity.exported",
+                              name="Parity export", version="1.0.0",
+                              output=arguments["exportOutput"],
+                              previews=[{"pack": PACK_ID, "name": "Demo frame"}],
+                              lua=[{"pack": PACK_ID, "file": "lua/demo.lua"}])
+            report["exportContents"] = exported["contents"]
         app.command("plugin_manage", plugin_operation="pack_reset", plugin_id=PACK_ID)
         report["packEditsAfterReset"] = app.command("plugin_manage", plugin_operation="pack_edits",
                                                     plugin_id=PACK_ID)["files"]

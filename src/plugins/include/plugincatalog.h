@@ -35,6 +35,21 @@ std::optional<int> compareHostVersions( const QString& a, const QString& b );
 // The newest entry by Semantic Versioning; the first one listed wins a tie. Empty for no entries.
 QJsonObject newestEntry( const QList<QJsonObject>& entries );
 
+// Where a configuration pack is authored (E16e, docs/plugin-repositories.md 4.8): the catalog
+// entry's optional `source_repository`, {url, path, branch}. `url` is the HTTPS address of the Git
+// repository (for example https://github.com/<owner>/<repo> or
+// https://dev.azure.com/<organization>/<project>/_git/<repo>), `path` the pack's folder in it
+// (relative, "" for the root) and `branch` the branch it is authored on.
+struct SourceRepository {
+    QString url;
+    QString path;
+    QString branch;
+};
+// Why a `source_repository` value is not one, or "".
+QString sourceRepositoryError( const QJsonValue& value );
+// The entry's source repository, or nothing when it has none (or an invalid one).
+std::optional<SourceRepository> sourceRepository( const QJsonObject& entry );
+
 CatalogRead readCatalog( const QByteArray& bytes, const QString& repositoryId,
                          const QString& hostVersion, const QString& os = platformName(),
                          const QString& arch = QSysInfo::buildCpuArchitecture() );

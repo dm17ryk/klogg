@@ -77,10 +77,19 @@ public:
     // `timeoutMs` 0 means the silent or interactive default.
     static void fill( const QString& git, const AzureDevOpsLocation& location, bool interactive,
                       QObject* context, FillDone done, int timeoutMs = 0 );
+    // E16e: the credential Git keeps for an HTTPS host (github.com for Propose Changes); no path is
+    // sent, as Git sends none for a host without credential.useHttpPath.
+    static QByteArray fillRequest( const QString& host );
+    static void fill( const QString& git, const QString& host, bool interactive, QObject* context,
+                      FillDone done, int timeoutMs = 0 );
     static void approve( const QString& git, const Credential& credential, QObject* context,
                          Done done = {} );
     static void reject( const QString& git, const Credential& credential, QObject* context,
                         Done done = {} );
+
+private:
+    static void fillWith( const QString& git, const QByteArray& request, bool interactive,
+                          QObject* context, FillDone done, int timeoutMs );
 };
 
 // Where personal access tokens are kept (design 3.5): the operating system credential store, or

@@ -307,6 +307,70 @@ private:
     using DownloadHandler
         = std::function<void( const QByteArray& bytes, const DownloadOutcome& outcome )>;
     struct DownloadState;
+    // E16e: the answer of a REST call (Propose Changes): the HTTP status and the body are given
+    // also for an error status, so a caller tells "not found" or "already exists" from a failure.
+    struct RestOutcome {
+        int status = 0;     // 0 when no HTTP answer came
+        QString error;      // empty for a 2xx answer
+        bool forbidden = false;    // 403: signed in, without write access
+        bool signInNeeded = false; // 401, or a sign-in page instead of JSON
+    };
+    using RestHandler = std::function<void( const QByteArray& body, const RestOutcome& outcome )>;
+    // A JSON REST call: GET, or POST, PUT or PATCH with `body`. HTTPS only, the credential only
+    // inside `auth`'s scope, no redirect followed (a write is never sent on to another address),
+    // at most `limit` bytes and 30 seconds. The handler runs unless the job is gone or cancelled.
+    void restCall( const QByteArray& method, const QString& url, const QByteArray& body,
+                   qint64 limit, const QString& jobId, RestHandler handler, DownloadAuth auth );
+    // Propose Changes (pluginmanagerpropose.cpp, E16e1, design 4.8): pack_propose, and the GitHub
+    // sign-in it uses (github_sign_in, github_sign_out).
+    struct ProposeState;
+    using ProposeStep = std::function<void()>;
+    static bool proposeOperation( const QString& operation );
+    Result manageProposal( const QString& operation, const QString& id,
+                           const QVariantMap& options, const QString& origin );
+    Result githubSignIn( const QVariantMap& options, const QString& origin );
+    Result githubSignOut( const QVariantMap& options );
+    // The installed pack's catalog entry's source_repository, when it was installed from a
+    // repository whose catalog has it.
+    std::optional<SourceRepository> packSourceRepository( const QString& id ) const;
+    // The store key of the GitHub token of this CILogg profile.
+    QString gitHubTokenKey() const;
+    // Rejects a refused Git Credential Manager credential of a proposal started in the GUI.
+    void rejectRefusedCredential( const std::shared_ptr<ProposeState>& state,
+                                  const RestOutcome& outcome );
+    // Approves a Git Credential Manager credential the host accepted.
+    void approveWorkingCredential( const std::shared_ptr<ProposeState>& state );
+    // The credential for the pack's source repository (GitHub or Azure DevOps).
+    void proposeCredential( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void proposeLogin( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void proposeReadTip( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void proposeFetchFiles( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void proposePlan( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void proposeFreeBranch( const std::shared_ptr<ProposeState>& state, ProposeStep next );
+    void noteBranchInJob( const std::shared_ptr<ProposeState>& state );
+    void proposeWriteGitHub( const std::shared_ptr<ProposeState>& state );
+    void proposeWriteAzure( const std::shared_ptr<ProposeState>& state );
+    // No default for `outcome`: a nested struct with member initializers cannot be a default
+    // argument inside its own class on GCC and Clang (independent review of #237).
+    void proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error );
+    void proposeFail( const std::shared_ptr<ProposeState>& state, const QString& error,
+                      const RestOutcome& outcome, const QVariantMap& extra = {} );
+    // A REST call of the proposal: its error ends the job; otherwise `next` gets the JSON object.
+    void proposeCall( const std::shared_ptr<ProposeState>& state, const QByteArray& method,
+                      const QString& url, const QJsonObject& body, qint64 limit,
+                      std::function<void( const QJsonObject& answer, int status )> next,
+                      const QList<int>& acceptedErrors = {} );
+    // The call that creates the branch (GitHub ref, Azure DevOps push): without a definitive answer
+    // the branch may exist, so the outcome is reported as unknown with the branch's name.
+    void proposeBranchWrite( const std::shared_ptr<ProposeState>& state, const QString& url,
+                             const QJsonObject& body,
+                             std::function<void( const QJsonObject& answer )> written );
+    // After the branch is written: the pull request, or, when the host refuses it, the branch
+    // removed again (`removeBranch` gets a callback with its outcome) before the job fails.
+    void proposePullRequest( const std::shared_ptr<ProposeState>& state, const QString& url,
+                             const QJsonObject& body,
+                             std::function<void( const QJsonObject& pull )> opened,
+                             std::function<void( RestHandler )> removeBranch );
     // How a repository's catalog is fetched: whether the credential manager may prompt, and the
     // method and token of a sign-in test.
     struct SignInRequest {

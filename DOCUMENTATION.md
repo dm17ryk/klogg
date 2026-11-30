@@ -257,6 +257,46 @@ update with conflicts fails and lists them; run it again with `"strategy": "keep
 `"take_theirs"`, or with `resolutions`. CILogg keeps each pack's history in a small local store;
 you never need Git.
 
+**Sending your changes back.** For a pack you edited, **View Changes…** on the Installed tab lists
+what differs from the installed version, item by item, and the whole patch. **Export Changes…**
+writes either a **Patch…** (a `.patch` file the pack's maintainer applies with `git apply
+changes.patch` in the pack's folder of the source repository) or a **Pack with a Raised
+Version…** (the pack with your changes, for example 1.0.0 becomes 1.0.1, as a zip to install or
+publish). From the CLI, MCP or Python: `pack_changes` and `pack_export_changes`.
+
+**Share your changes as a pull request.** When a pack's catalog entry names the repository it is
+authored in (its maintainer adds `source_repository` to the package in `sources.json`), **Propose
+Changes…** on the Installed tab does the rest:
+- It reads the pack in that repository, merges your changes onto it and shows what it will do:
+  the repository, a new branch `cilogg/<you>/<pack>-<date>`, the changed items, and a title and
+  description you can edit.
+- After **Propose**, it writes one commit with the changed pack files on that branch and opens a
+  pull request, then shows its link. The version is not raised; the maintainer raises it when
+  publishing.
+- It works for GitHub and Azure DevOps repositories. For GitHub, sign in when asked, through the
+  Git Credential Manager or with a fine-grained personal access token that has Contents and Pull
+  requests read and write on that repository. Azure DevOps uses the sign-in of the repository you
+  installed from, or the Git Credential Manager.
+- Without write access it says so and offers **Export Changes** instead.
+- If the repository changed the same items you edited, update the pack first (Update shows the
+  merge window), then propose again.
+- From the CLI, MCP or Python: `pack_propose` with `"confirm": true` (`"preview": true` only shows
+  the plan), and `github_sign_in`.
+
+**Export as Pack.** To share your own items, click **Export as Pack…** on the Installed tab or in
+the previews dialog, the Predefined Filters dialog, the Highlighters dialog or the Actions and
+Responses windows. Check the items to share: your previews, filters, highlighter sets, actions,
+automatic responses and Lua files, the items of installed packs as they are now (with your edits),
+and any Lua or Python file you add. A preview brings the blocks it needs and a response the actions
+it runs. Give the pack an ID (such as `org.example.my-pack`), a name, a version and a description,
+and choose a **Zip…** or a new or empty **Folder…**. CILogg writes `plugin.json` with
+`"kind": "config-pack"` and the content files in the formats it imports; responses are written
+switched off, so on another computer they send nothing until turned on. Nothing from your
+preferences or session is included. Install the zip on another computer with **Install ZIP…** on
+the Installed tab, or publish the folder in a repository with `build_catalog.py` (`--os any --arch any`), as
+sections 2 and 3 describe. From the CLI, MCP or Python, `plugin_manage --plugin-operation
+pack_export` takes the same choices (see the [plugin SDK](docs/plugin-sdk.md#configuration-packs)).
+
 ### 2. Create your own repository
 
 **Public.** Any HTTPS static host serves `plugins.json` and the ZIPs: a GitHub repository
