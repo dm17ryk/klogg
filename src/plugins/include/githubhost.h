@@ -34,4 +34,9 @@ QString proposeBranchName( const QString& login, const QString& packId, const QD
                            int attempt = 1 );
 // The login part of a sign-in name: the part before "@" of an e-mail address, as it is otherwise.
 QString loginOf( const QString& signInName );
+// A file name of a pack's source repository that is safe to write below a local folder:
+// relative, "/"-separated, without "\" (a separator on Windows), ":" (drives, alternate data
+// streams), empty, "." or ".." parts, parts ending in "." or " ", control characters or Windows
+// device names (independent review of #237).
+bool safeSourcePath( const QString& path );
 } // namespace cilogg::plugins

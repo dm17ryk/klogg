@@ -2,6 +2,7 @@
 
 #include <QRegularExpression>
 #include <QUrl>
+#include <algorithm>
 
 namespace cilogg::plugins {
 QString GitHubRepository::apiAddress() const
@@ -46,6 +47,24 @@ std::optional<GitHubRepository> parseGitHubRepository( const QString& address )
 QByteArray authorizationForGitHubToken( const QByteArray& token )
 {
     return "Bearer " + token;
+}
+
+bool safeSourcePath( const QString& path )
+{
+    if ( path.isEmpty() || path.size() > 512 || path.startsWith( '/' ) || path.contains( '\\' )
+         || path.contains( ':' ) ) {
+        return false;
+    }
+    static const QRegularExpression device(
+        QStringLiteral( "^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?$" ),
+        QRegularExpression::CaseInsensitiveOption );
+    const auto parts = path.split( '/' );
+    return std::none_of( parts.cbegin(), parts.cend(), []( const QString& part ) {
+        return part.isEmpty() || part == QLatin1String( "." ) || part == QLatin1String( ".." )
+               || part.endsWith( '.' ) || part.endsWith( ' ' ) || device.match( part ).hasMatch()
+               || std::any_of( part.cbegin(), part.cend(),
+                               []( QChar c ) { return c.unicode() < 0x20 || c.unicode() == 0x7f; } );
+    } );
 }
 
 QString loginOf( const QString& signInName )

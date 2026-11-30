@@ -90,33 +90,13 @@ QMap<QString, QByteArray> folderFiles( const QString& folder )
     return files;
 }
 
-// A file name from the source repository that is safe to write below a local folder (independent
-// review of #237): relative, "/"-separated, no "\" (a separator on Windows), ":" (drives,
-// alternate data streams), "." or ".." parts, control characters or Windows device names.
-bool safeRemotePath( const QString& path )
-{
-    if ( path.isEmpty() || path.size() > 512 || path.startsWith( '/' ) || path.contains( '\\' )
-         || path.contains( ':' ) ) {
-        return false;
-    }
-    static const QRegularExpression device( QStringLiteral( "^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?$" ),
-                                            QRegularExpression::CaseInsensitiveOption );
-    const auto parts = path.split( '/' );
-    return std::none_of( parts.cbegin(), parts.cend(), []( const QString& part ) {
-        return part.isEmpty() || part == QLatin1String( "." ) || part == QLatin1String( ".." )
-               || part.endsWith( '.' ) || part.endsWith( ' ' ) || device.match( part ).hasMatch()
-               || std::any_of( part.cbegin(), part.cend(),
-                               []( QChar c ) { return c.unicode() < 0x20 || c.unicode() == 0x7f; } );
-    } );
-}
-
 QString writeFiles( const QString& folder, const QMap<QString, QByteArray>& files )
 {
     const auto root = QDir::cleanPath( QDir( folder ).absolutePath() ) + '/';
     for ( auto file = files.cbegin(); file != files.cend(); ++file ) {
         const auto path = QDir( folder ).filePath( file.key() );
         // Never outside the folder, whatever a name says.
-        if ( !safeRemotePath( file.key() )
+        if ( !safeSourcePath( file.key() )
              || !QDir::cleanPath( QFileInfo( path ).absoluteFilePath() ).startsWith( root ) ) {
             return QStringLiteral( "The source holds a file name CILogg does not accept: %1" )
                 .arg( file.key().left( 128 ) );
@@ -572,13 +552,6 @@ void PluginManager::proposeReadTip( const std::shared_ptr<ProposeState>& state, 
                                     const auto path = item.value( "path" ).toString();
                                     if ( item.value( "type" ) == QLatin1String( "blob" )
                                          && path.startsWith( prefix ) ) {
-                                        if ( !safeRemotePath( path.mid( prefix.size() ) ) ) {
-                                            proposeFail( state, QStringLiteral( "The source holds a file "
-                                                                                "name CILogg does not "
-                                                                                "accept: %1" )
-                                                                    .arg( path.left( 128 ) ) );
-                                            return;
-                                        }
                                         state->fileRefs.insert( path.mid( prefix.size() ),
                                                                 item.value( "sha" ).toString() );
                                         state->fileModes.insert( path.mid( prefix.size() ),
@@ -629,13 +602,6 @@ void PluginManager::proposeReadTip( const std::shared_ptr<ProposeState>& state, 
                                      path.remove( 0, 1 );
                                  }
                                  if ( !item.value( "isFolder" ).toBool() && path.startsWith( prefix ) ) {
-                                     if ( !safeRemotePath( path.mid( prefix.size() ) ) ) {
-                                         proposeFail( state, QStringLiteral( "The source holds a file "
-                                                                             "name CILogg does not "
-                                                                             "accept: %1" )
-                                                                 .arg( path.left( 128 ) ) );
-                                         return;
-                                     }
                                      state->fileRefs.insert( path.mid( prefix.size() ),
                                                              item.value( "path" ).toString() );
                                  }
@@ -693,6 +659,14 @@ void PluginManager::proposeFetchFiles( const std::shared_ptr<ProposeState>& stat
                 return;
             }
             for ( const auto& file : wanted ) {
+                // Only the names it reads and writes are checked: other files of the repository
+                // (a pack at its root) never are (independent review of #237).
+                if ( !safeSourcePath( file ) ) {
+                    proposeFail( state, QStringLiteral( "The source holds a file name CILogg does not "
+                                                        "accept: %1" )
+                                            .arg( file.left( 128 ) ) );
+                    return;
+                }
                 if ( !state->fileRefs.contains( file ) ) {
                     proposeFail( state, QStringLiteral( "The pack in the source branch lacks a file "
                                                         "its manifest lists: %1" )

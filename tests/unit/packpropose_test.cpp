@@ -148,6 +148,17 @@ TEST_CASE( "GitHub addresses and the branch names Propose gives", "[plugins][E16
     CHECK( proposeBranchName( "a..b", "org..example...pack", date )
            == "cilogg/a.b/org.example.pack-20261130" );
     CHECK( authorizationForGitHubToken( "abc" ) == "Bearer abc" );
+    // Independent review of #237: the source file names Propose writes below a local folder.
+    for ( const auto* safe : { "filters.conf", "lua/demo.lua", "python/a.b.py", "Lua/Con-1.lua" } ) {
+        INFO( safe );
+        CHECK( safeSourcePath( QString::fromLatin1( safe ) ) );
+    }
+    for ( const auto* unsafe : { "", "/abs.lua", "lua\\..\\..\\evil.bat", "C:/x.lua", "notes.txt:stream",
+                                 "a/../b", "./a", "a//b", "trailing.", "space ", "CON.lua", "lua/aux",
+                                 "nul.txt", "COM1", "lpt9.conf", "tab\tname" } ) {
+        INFO( unsafe );
+        CHECK( !safeSourcePath( QString::fromLatin1( unsafe ) ) );
+    }
 }
 
 // The fixture needs the local TLS server (Qt 6.4 or newer with SSL): without it, only the cases
@@ -894,15 +905,13 @@ TEST_CASE( "Propose Changes refuses unsafe source names and redirects, and tells
         return finishedJob( *fixture.manager,
                             fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
     };
-    // A file name of the source that would write outside the temporary folder, or to a device or
-    // an alternate data stream, refuses the proposal before anything is written to disk.
-    for ( const auto* unsafe : { "lua\\..\\..\\..\\evil.bat", "CON.lua", "notes.txt:stream", "a/../b",
-                                 "trailing." } ) {
-        INFO( unsafe );
-        fixture.extraTreeEntry = QString::fromLatin1( unsafe );
-        const auto refused = preview();
-        CHECK( refused[ "state" ] == "failed" );
-        CHECK( refused[ "error" ].toString().contains( "does not accept" ) );
+    // Other files of the source repository with names this PC could not hold (ordinary on Linux
+    // and macOS) are never read or written, so they do not stop the proposal; the names it does
+    // read and write are checked (safeSourcePath, below and in the GitHub address case).
+    for ( const auto* unrelated : { "lua\\..\\..\\..\\evil.bat", "aux.h", "notes.txt:v2", "trailing." } ) {
+        INFO( unrelated );
+        fixture.extraTreeEntry = QString::fromLatin1( unrelated );
+        CHECK( preview()[ "state" ] == "completed" );
     }
     CHECK( !QFileInfo::exists( QDir( fixture.temp.path() ).filePath( "evil.bat" ) ) );
     fixture.extraTreeEntry.clear();
