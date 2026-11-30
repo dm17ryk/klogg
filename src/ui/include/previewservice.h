@@ -30,6 +30,12 @@ struct PreviewEvaluationRequest {
 class PreviewService {
 public:
     using Completion = std::function<void( QVariantMap )>;
+    // The `detail` of a `no_dissector` failure (#228): what would apply, and that none does.
+    // Explicit TShark ignores Python routes, so it names TShark routes only.
+    static constexpr const char* NoDissectorText
+        = "No dissector applies: the line was not assembled into a message with a TShark "
+          "protocol route, no TShark preview route matches it (Python routes do not apply to "
+          "TShark), and no default dissector is set.";
     // The definitions evaluation uses: the user's previews and the enabled packs' previews
     // (PreviewManager::effective()). Empty when they exceed the service's limits.
     static QByteArray definitions();
