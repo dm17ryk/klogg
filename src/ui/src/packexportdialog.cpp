@@ -651,8 +651,15 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
         QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), error + details );
         status( error );
     };
-    const auto propose = std::make_shared<std::function<void()>>();
-    *propose = [ owner, manager, executor, packId, packName, status, failed, propose ] {
+    // The flow keeps itself alive only through the jobs it waits for: the function holds a weak
+    // reference to itself, each pending callback a strong one (Codex review of #237).
+    const auto flow = std::make_shared<std::function<void()>>();
+    const std::weak_ptr<std::function<void()>> weakPropose = flow;
+    *flow = [ owner, manager, executor, packId, packName, status, failed, weakPropose ] {
+        const auto propose = weakPropose.lock();
+        if ( !propose ) {
+            return;
+        }
         const auto preview = executor( changesRequest( "pack_propose", packId, { { "preview", true } } ) );
         if ( !preview.ok() ) {
             if ( owner ) {
@@ -713,6 +720,6 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
                                   } );
                    } );
     };
-    ( *propose )();
+    ( *flow )();
 }
 } // namespace pluginsui

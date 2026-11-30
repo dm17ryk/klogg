@@ -166,14 +166,21 @@ std::optional<SourceRepository> PluginManager::packSourceRepository( const QStri
     if ( catalog == catalogs_.end() ) {
         return std::nullopt;
     }
+    // The installed version's entry; once the catalog lists only newer versions (Codex review of
+    // #237), the newest entry of the pack in that repository: where a pack is authored does not
+    // change with its version.
+    QList<QJsonObject> same;
     for ( const auto& value : catalog->second ) {
         const auto entry = value.toObject();
-        if ( entry.value( "id" ).toString() == id
-             && entry.value( "version" ).toString() == installed.version ) {
+        if ( entry.value( "id" ).toString() != id ) {
+            continue;
+        }
+        if ( entry.value( "version" ).toString() == installed.version ) {
             return sourceRepository( entry );
         }
+        same.append( entry );
     }
-    return std::nullopt;
+    return same.isEmpty() ? std::nullopt : sourceRepository( newestEntry( same ) );
 }
 
 Result PluginManager::manageProposal( const QString& operation, const QString& id,

@@ -296,6 +296,26 @@ struct ProposeFixture {
         REQUIRE( installed[ "state" ] == "completed" );
     }
 
+    // Repository "a" now lists only a newer version of the pack (with the same source repository)
+    // and is fetched again.
+    void publishOnlyNewerVersion( const QJsonValue& sourceRepository )
+    {
+        QJsonObject entry{ { "id", ProposedPack },    { "name", "Example pack" },
+                           { "version", "1.1.0" },    { "protocol_version", 1 },
+                           { "kind", "config-pack" }, { "contents", QJsonArray{ "filters" } },
+                           { "os", "any" },           { "arch", "any" },
+                           { "url", server.url( "/a/pack-1.1.0.zip" ) },
+                           { "sha256", QString( 64, QLatin1Char( 'b' ) ) },
+                           { "source_repository", sourceRepository } };
+        server.route( "/a/plugins.json",
+                      { 200,
+                        QJsonDocument( QJsonObject{ { "schema_version", 1 },
+                                                    { "plugins", QJsonArray{ entry } } } )
+                            .toJson(),
+                        "application/json", 0 } );
+        REQUIRE( finishedJob( *manager, manager->manage( "catalog", {}, {} ) )[ "state" ] == "completed" );
+    }
+
     // The user's edit of the pack's filter.
     void editFilter( const QString& pattern )
     {
@@ -547,6 +567,17 @@ TEST_CASE( "Propose Changes takes a free branch name, refuses without write acce
         }
         fixture.editFilter( "edited" );
         fixture.signInToGitHub();
+        // Codex review of #237: once the catalog lists only a newer version, the pack's source
+        // repository is still known (it does not change with the version).
+        fixture.publishOnlyNewerVersion( GitHubSource );
+        bool known = false;
+        for ( const auto& plugin : fixture.manager->plugins() ) {
+            known = known
+                    || ( plugin.toMap().value( "id" ) == ProposedPack
+                         && plugin.toMap().value( "source" ).toMap().value( "sourceRepository" ).toMap()
+                                == GitHubSource.toVariantMap() );
+        }
+        CHECK( known );
         fixture.existingBranches = { todaysBranch(), todaysBranch( 2 ) };
         const auto preview = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "preview", true } } ) );
         REQUIRE( preview[ "state" ] == "completed" );
