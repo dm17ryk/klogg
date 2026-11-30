@@ -594,7 +594,7 @@ void PluginManager::proposeReadTip( const std::shared_ptr<ProposeState>& state, 
                          state->azureApi + QStringLiteral( "/items?" )
                              + query.toString( QUrl::FullyEncoded ),
                          {}, MaxTreeBytes,
-                         [ this, state, prefix, next ]( const QJsonObject& items, int ) {
+                         [ state, prefix, next ]( const QJsonObject& items, int ) {
                              for ( const auto& value : items.value( "value" ).toArray() ) {
                                  const auto item = value.toObject();
                                  auto path = item.value( "path" ).toString();
