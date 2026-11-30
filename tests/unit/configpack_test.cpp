@@ -533,6 +533,16 @@ TEST_CASE( "Pack previews are namespaced, preceded by the user's and never saved
         CHECK( decoded.blocks.contains( "org.example.pack/frame_header_block" ) );
         CHECK( decoded.blocks.contains( "org.example.pack/body_ping_block" ) );
         CHECK_FALSE( decoded.blocks.contains( "frame_header_block" ) );
+        // The references themselves resolve after the round-trip: the preview's own reference
+        // and the template inside its block both reach the decoded blocks.
+        const auto* decodedFrame = findIn( decoded.previews, "Pack frame" );
+        REQUIRE( decodedFrame );
+        const auto reference = decodedFrame->fields.first().blockTemplate;
+        CHECK( reference == "org.example.pack/frame_header_block" );
+        CHECK( decoded.blocks.contains( reference ) );
+        CHECK( PreviewManager::blockClosure( decodedFrame->fields, decoded.blocks )
+               == QStringList{ "org.example.pack/frame_header_block",
+                               "org.example.pack/body_ping_block" } );
 
         importUserPreviews( QString::fromUtf8( PackPreviews )
                                 .replace( "%NAME%", "Pack frame" )
