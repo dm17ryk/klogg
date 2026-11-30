@@ -338,6 +338,8 @@ private:
     // Rejects a refused Git Credential Manager credential of a proposal started in the GUI.
     void rejectRefusedCredential( const std::shared_ptr<ProposeState>& state,
                                   const RestOutcome& outcome );
+    // Approves a Git Credential Manager credential the host accepted.
+    void approveWorkingCredential( const std::shared_ptr<ProposeState>& state );
     // The credential for the pack's source repository (GitHub or Azure DevOps).
     void proposeCredential( const std::shared_ptr<ProposeState>& state, ProposeStep next );
     void proposeLogin( const std::shared_ptr<ProposeState>& state, ProposeStep next );

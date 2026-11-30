@@ -780,6 +780,8 @@ TEST_CASE( "Propose Changes pushes a branch and opens a pull request on Azure De
     INFO( proposed.value( "error" ).toString().toStdString() );
     REQUIRE( proposed[ "state" ] == "completed" );
     CHECK( proposed[ "result" ].toMap()[ "pullRequest" ] == "https://dev.azure.com/org/proj/_git/packs/pullrequest/12" );
+    // Codex review of #237: the Git Credential Manager credential the host accepted is approved.
+    REQUIRE( waitUntil( [ &git ] { return git.verbs().contains( "approve" ); } ) );
     CHECK( proposed[ "result" ].toMap()[ "branch" ] == todaysBranch() );
     const auto writes = fixture.writes();
     REQUIRE( writes.size() == 2 );

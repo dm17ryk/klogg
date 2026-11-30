@@ -384,6 +384,17 @@ void PluginManager::rejectRefusedCredential( const std::shared_ptr<ProposeState>
     }
 }
 
+void PluginManager::approveWorkingCredential( const std::shared_ptr<ProposeState>& state )
+{
+    // A Git Credential Manager credential the host accepted is approved, as every other request
+    // that used one does (design 3.5; Codex review of #237): the preview and the confirmation are
+    // separate jobs, and the second one takes the same credential again.
+    const auto& credential = state->auth.credential;
+    if ( credential && credential->source() == Credential::Source::GitCredentialManager ) {
+        GitCredentialHelper::approve( gitExecutable(), *credential, this );
+    }
+}
+
 void PluginManager::proposeCredential( const std::shared_ptr<ProposeState>& state, ProposeStep next )
 {
     QPointer<PluginManager> self( this );
@@ -465,7 +476,8 @@ void PluginManager::proposeLogin( const std::shared_ptr<ProposeState>& state, Pr
 {
     if ( state->github ) {
         proposeCall( state, "GET", QStringLiteral( "https://%1/user" ).arg( GitHubApiHost ), {},
-                     MaxAnswerBytes, [ state, next ]( const QJsonObject& answer, int ) {
+                     MaxAnswerBytes, [ this, state, next ]( const QJsonObject& answer, int ) {
+                         approveWorkingCredential( state );
                          state->login = answer.value( "login" ).toString();
                          next();
                      } );
@@ -474,7 +486,8 @@ void PluginManager::proposeLogin( const std::shared_ptr<ProposeState>& state, Pr
     proposeCall( state, "GET",
                  QStringLiteral( "https://%1/%2/_apis/connectionData?api-version=7.1-preview" )
                      .arg( AzureDevOpsHost, encodeSegments( state->azure->organization ) ),
-                 {}, MaxAnswerBytes, [ state, next ]( const QJsonObject& answer, int ) {
+                 {}, MaxAnswerBytes, [ this, state, next ]( const QJsonObject& answer, int ) {
+                     approveWorkingCredential( state );
                      const auto user = answer.value( "authenticatedUser" ).toObject();
                      const auto account = user.value( "properties" )
                                               .toObject()
