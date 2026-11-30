@@ -106,6 +106,9 @@ TEST_CASE( "A catalog entry with an unusable source_repository is left out", "[p
         with( "branch", "x@{1}" ),
         with( "branch", "" ),
         with( "branch", QJsonValue::Undefined ),
+        // Codex review of #237: every key is there; "" is the root, a missing path is a mistake.
+        with( "path", QJsonValue::Undefined ),
+        with( "url", QJsonValue::Undefined ),
         with( "branch", 7 ),
         with( "extra", "x" ),
     };
@@ -230,6 +233,7 @@ struct ProposeFixture {
     QSet<QString> existingBranches;
     int failWrites = 0; // a status every write answers with
     int written = 0;
+    bool refuseCredential = false; // GitHub answers 401 to every request
 
     explicit ProposeFixture( const QJsonValue& sourceRepository )
     {
@@ -360,6 +364,9 @@ struct ProposeFixture {
         const QUrlQuery query( url );
         // GitHub.
         const QString repo = "/repos/example/packs";
+        if ( refuseCredential && ( path == "/user" || path.startsWith( "/repos/" ) ) ) {
+            return json( 401, { { "message", "Bad credentials" } } );
+        }
         if ( path == "/user" ) {
             return json( 200, { { "login", "Jane.Doe" } } );
         }
@@ -599,6 +606,28 @@ TEST_CASE( "Propose Changes takes a free branch name, refuses without write acce
         CHECK( unsigned_[ "state" ] == "failed" );
         CHECK( unsigned_[ "result" ].toMap()[ "signInNeeded" ] == true );
         CHECK( unsigned_[ "result" ].toMap()[ "host" ] == "github.com" );
+    }
+    {
+        // Codex review of #237: a Git Credential Manager credential GitHub refuses is rejected
+        // when the sign-in was started in the GUI, so the next sign-in asks again; not otherwise.
+        ProposeFixture fixture( GitHubSource );
+        fixture.refuseCredential = true;
+        for ( const auto& origin : { RequestOriginGui, RequestOriginCli } ) {
+            testgit::FakeGit git( "basic", "stale" );
+            const auto refused = finishedJob(
+                *fixture.manager,
+                fixture.manager->manage( "github_sign_in", {}, { { "method", "git-credential-manager" } }, origin ) );
+            CHECK( refused[ "state" ] == "failed" );
+            CHECK( refused[ "result" ].toMap()[ "signInNeeded" ] == true );
+            INFO( origin.toStdString() );
+            REQUIRE( waitUntil( [ &git ] { return git.verbs().contains( "fill" ); } ) );
+            if ( origin == RequestOriginGui ) {
+                REQUIRE( waitUntil( [ &git ] { return git.verbs().contains( "reject" ); } ) );
+            }
+            else {
+                CHECK( !git.verbs().contains( "reject" ) );
+            }
+        }
     }
     {
         ProposeFixture fixture( QJsonValue::Undefined );

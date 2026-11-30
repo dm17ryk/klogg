@@ -543,8 +543,12 @@ void signInToGitHub( QWidget* parent, QPointer<cilogg::plugins::PluginManager> m
     QPointer<QWidget> owner( parent );
     followJob( parent, manager, started.payload.value( "jobId" ).toString(),
                [ owner, done ]( const QVariantMap& job ) {
+                   // Nothing more once the window is gone (Codex review of #237).
+                   if ( !owner ) {
+                       return;
+                   }
                    const bool ok = job.value( "state" ) == QLatin1String( "completed" );
-                   if ( !ok && owner ) {
+                   if ( !ok ) {
                        QMessageBox::warning( owner, PackExportDialog::tr( "Sign In to GitHub" ),
                                              job.value( "error" ).toString() );
                    }
@@ -623,8 +627,8 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
         const auto error = job.value( "error" ).toString();
         if ( result.value( "signInNeeded" ).toBool()
              && result.value( "host" ) == QLatin1String( "github.com" ) ) {
-            signInToGitHub( owner, manager, executor, [ retry ]( bool signedIn ) {
-                if ( signedIn ) {
+            signInToGitHub( owner, manager, executor, [ owner, retry ]( bool signedIn ) {
+                if ( signedIn && owner ) {
                     retry();
                 }
             } );
@@ -657,7 +661,7 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
     const std::weak_ptr<std::function<void()>> weakPropose = flow;
     *flow = [ owner, manager, executor, packId, packName, status, failed, weakPropose ] {
         const auto propose = weakPropose.lock();
-        if ( !propose ) {
+        if ( !propose || !owner ) {
             return;
         }
         const auto preview = executor( changesRequest( "pack_propose", packId, { { "preview", true } } ) );

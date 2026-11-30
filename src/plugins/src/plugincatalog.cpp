@@ -213,6 +213,13 @@ QString sourceRepositoryError( const QJsonValue& value )
         return QStringLiteral( "source_repository must be an object with url, path and branch" );
     }
     const auto object = value.toObject();
+    // All three keys: an empty path names the repository root, a missing one is a mistake (Codex
+    // review of #237).
+    for ( const auto* key : { "url", "path", "branch" } ) {
+        if ( !object.contains( QLatin1String( key ) ) ) {
+            return QStringLiteral( "source_repository needs %1" ).arg( QLatin1String( key ) );
+        }
+    }
     for ( auto item = object.begin(); item != object.end(); ++item ) {
         if ( item.key() != QLatin1String( "url" ) && item.key() != QLatin1String( "path" )
              && item.key() != QLatin1String( "branch" ) ) {

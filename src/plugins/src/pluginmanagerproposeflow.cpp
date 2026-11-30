@@ -337,6 +337,13 @@ void PluginManager::proposeCall( const std::shared_ptr<ProposeState>& state,
               [ this, state, next, acceptedErrors ]( const QByteArray& bytes,
                                                      const RestOutcome& outcome ) {
                   if ( !outcome.error.isEmpty() && !acceptedErrors.contains( outcome.status ) ) {
+                      // A refused Git Credential Manager credential goes when the proposal was
+                      // started in the GUI, so the sign-in it offers asks again.
+                      const auto& credential = state->auth.credential;
+                      if ( outcome.signInNeeded && state->interactive && credential
+                           && credential->source() == Credential::Source::GitCredentialManager ) {
+                          GitCredentialHelper::reject( gitExecutable(), *credential, this );
+                      }
                       proposeFail( state, outcome.error, outcome );
                       return;
                   }
@@ -930,19 +937,35 @@ Result PluginManager::githubSignIn( const QVariantMap& options, const QString& o
     if ( jobId.isEmpty() ) {
         return { "Too many jobs.", {} };
     }
-    const auto test = [ this, jobId, method ]( CredentialPtr credential, const QByteArray& keep ) {
+    const bool interactive = origin == RequestOriginGui;
+    const auto test = [ this, jobId, method, interactive ]( CredentialPtr credential,
+                                                            const QByteArray& keep ) {
         if ( !credential ) {
             finishJob( jobId, QStringLiteral( "No GitHub credential." ) );
             return;
         }
         restCall( "GET", QStringLiteral( "https://%1/user" ).arg( GitHubApiHost ), {}, MaxAnswerBytes,
                   jobId,
-                  [ this, jobId, method, credential, keep ]( const QByteArray& bytes,
-                                                             const RestOutcome& outcome ) {
+                  [ this, jobId, method, credential, keep, interactive ]( const QByteArray& bytes,
+                                                                          const RestOutcome& outcome ) {
                       if ( !outcome.error.isEmpty() ) {
-                          finishJob( jobId, QStringLiteral( "The GitHub sign-in does not work: %1" )
-                                                .arg( outcome.error ),
-                                     { { "signInNeeded", outcome.signInNeeded } } );
+                          const auto failed = [ this, jobId, outcome ] {
+                              finishJob( jobId, QStringLiteral( "The GitHub sign-in does not work: %1" )
+                                                    .arg( outcome.error ),
+                                         { { "signInNeeded", outcome.signInNeeded } } );
+                          };
+                          // A credential the Git Credential Manager kept that GitHub refuses goes,
+                          // so the next sign-in asks again; only for a sign-in started in the GUI
+                          // (Codex review of #237, the rule of the repository sign-in).
+                          if ( outcome.signInNeeded && interactive
+                               && credential->source() == Credential::Source::GitCredentialManager ) {
+                              GitCredentialHelper::reject( gitExecutable(), *credential, this,
+                                                           [ failed ]( GitCredentialHelper::Outcome ) {
+                                                               failed();
+                                                           } );
+                              return;
+                          }
+                          failed();
                           return;
                       }
                       const auto login = QJsonDocument::fromJson( bytes ).object().value( "login" ).toString();
