@@ -320,11 +320,11 @@ TEST_CASE( "Disabled explicit native decoder is visible and JSON override stays 
     request.decoder = "tshark";
     request.dissector.clear();
     request.definitions = R"({"version":1,"previews":[]})";
-    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "invalid_dissector" );
+    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "no_dissector" );
     // Definitions explicit TShark cannot use leave it the default dissector, as before it looked
-    // up routes (#182 review): here none, so still invalid_dissector.
+    // up routes (#182 review): here none, so no dissector applies (#228).
     request.definitions = QByteArray( 1024 * 1024 + 1, 'x' );
-    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "invalid_dissector" );
+    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "no_dissector" );
     request.dissector = "data";
     request.executable = "must-not-launch";
     CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) != "definitions_limit" );
@@ -937,6 +937,58 @@ TEST_CASE( "Dissector overrides reject terminal newlines before worker startup",
     CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "invalid_dissector" );
 }
 
+TEST_CASE( "Explicit TShark with no dissector to apply says what would apply (#228)",
+           "[previewdecoder]" )
+{
+    RestoreDecoder restore;
+    // A preview route exists, but its preview does not match the line; no default dissector.
+    REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+        { { "enabled", true },
+          { "tshark", QCoreApplication::applicationFilePath() },
+          { "text2pcap", QCoreApplication::applicationFilePath() },
+          { "previewRoutes",
+            QVariantMap{ { "Mapped carrier", QVariantMap{ { "dissector", "data" } } } } } } ) );
+    auto request = directRequest( "0102", "hex" );
+    request.dissector.clear(); // "Dissector from route / settings"
+    request.definitions
+        = R"({"version":1,"previews":[{"name":"Mapped carrier","regex":"^carrier:(?<payload>.*)$","bufferCapture":"payload","type":"string","fields":[]}]})";
+    auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    CHECK( result.value( "state" ) == "failed" );
+    CHECK( result.value( "backend" ) == "tshark_lua" );
+    CHECK( result.value( "reason" ) == "no_dissector" );
+    CHECK( result.value( "detail" )
+           == "No dissector applies: the line was not assembled into a message with a protocol "
+              "route, no preview route matches it, and no default dissector is set." );
+    // The hover, and the MCP/CLI result's tooltipHtml, say the same.
+    CHECK( PreviewService::tooltipHtml( result ).contains( "no_dissector" ) );
+    CHECK( PreviewService::tooltipHtml( result ).contains( "no default dissector is set" ) );
+    // A line no definition is given for is not assembled and matches no route either.
+    request.definitions = R"({"version":1,"previews":[]})";
+    result = PreviewService::evaluateAndWait( request );
+    CHECK( result.value( "reason" ) == "no_dissector" );
+    // A malformed dissector named by the request is still invalid_dissector.
+    for ( const auto* named : { "1bad", "bad name", "data\n" } ) {
+        request.dissector = QString::fromLatin1( named );
+        result = PreviewService::evaluateAndWait( request );
+        CHECK( result.value( "reason" ) == "invalid_dissector" );
+        CHECK_FALSE( result.contains( "detail" ) );
+    }
+    // So is a malformed default dissector, and a route never names an empty or malformed one.
+    auto config = PreviewDecoderSettings::instance().configuration();
+    QString error;
+    config[ "defaultDissector" ] = "bad name";
+    CHECK_FALSE( PreviewDecoderSettings::instance().check( config, &error ) );
+    CHECK( error == "invalid_dissector" );
+    config = PreviewDecoderSettings::instance().configuration();
+    for ( const auto* named : { "", "bad name" } ) {
+        config[ "previewRoutes" ]
+            = QVariantMap{ { "Mapped carrier", QVariantMap{ { "dissector", named } } } };
+        CHECK_FALSE( PreviewDecoderSettings::instance().check( config, &error ) );
+        CHECK( error == "invalid_route" );
+    }
+}
+
 TEST_CASE( "Destroyed callback owners suppress delivery and release the compatibility token",
            "[previewdecoder]" )
 {
@@ -1321,7 +1373,7 @@ TEST_CASE( "Explicit TShark resolves its dissector from the route Automatic woul
     request.assemblyProtocol.clear();
     request.text = "AB";
     request.definitions = R"({"version":1,"previews":[]})";
-    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "invalid_dissector" );
+    CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "no_dissector" );
     // Definitions it cannot parse leave explicit TShark the default dissector on the input, as
     // before it looked up routes (#182 review).
     auto withDefault = PreviewDecoderSettings::instance().configuration();

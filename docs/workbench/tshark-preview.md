@@ -141,9 +141,16 @@ dissector on the input. Unlike Automatic, a matching preview without a TShark
 route does not lend its carrier: the default dissector then decodes the whole
 input. When a TShark-mapped preview's carrier cannot be taken from the line,
 that failure is the result; explicit mode no longer decodes the whole input
-instead. A named dissector decodes the input directly, as UTF-8, hex or
-base64. JSON explicitly selects the legacy renderer. The request budget
-is available in every mode, defaults to 3000 ms and is bounded to 100-10000 ms.
+instead. When nothing names a dissector (the line was not assembled into a
+message with a protocol route, no preview route matches it, and no default
+dissector is set), explicit TShark fails with `no_dissector` (#228). Its
+`detail`, which the pane's status and the hover show, says the same: "No
+dissector applies: the line was not assembled into a message with a protocol
+route, no preview route matches it, and no default dissector is set."
+`invalid_dissector` remains the reason for a dissector name that is malformed or
+empty where a request or a route names one. A named dissector decodes the input
+directly, as UTF-8, hex or base64. JSON explicitly selects the legacy renderer.
+The request budget is available in every mode, defaults to 3000 ms and is bounded to 100-10000 ms.
 Its displayed value covers selection, startup and delivery, including Automatic
 routes; a JSON fallback after a TShark/Lua failure may add up to 3 s (see
 below). A cold engine may need a larger budget; increase it and run
