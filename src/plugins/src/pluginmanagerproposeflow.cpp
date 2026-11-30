@@ -363,19 +363,25 @@ void PluginManager::proposeCall( const std::shared_ptr<ProposeState>& state,
               [ this, state, next, acceptedErrors ]( const QByteArray& bytes,
                                                      const RestOutcome& outcome ) {
                   if ( !outcome.error.isEmpty() && !acceptedErrors.contains( outcome.status ) ) {
-                      // A refused Git Credential Manager credential goes when the proposal was
-                      // started in the GUI, so the sign-in it offers asks again.
-                      const auto& credential = state->auth.credential;
-                      if ( outcome.signInNeeded && state->interactive && credential
-                           && credential->source() == Credential::Source::GitCredentialManager ) {
-                          GitCredentialHelper::reject( gitExecutable(), *credential, this );
-                      }
+                      rejectRefusedCredential( state, outcome );
                       proposeFail( state, outcome.error, outcome );
                       return;
                   }
                   next( QJsonDocument::fromJson( bytes ).object(), outcome.status );
               },
               state->auth );
+}
+
+void PluginManager::rejectRefusedCredential( const std::shared_ptr<ProposeState>& state,
+                                             const RestOutcome& outcome )
+{
+    // A Git Credential Manager credential the host refused (401) goes when the proposal was
+    // started in the GUI, so the sign-in it offers asks again (the repository sign-in's rule).
+    const auto& credential = state->auth.credential;
+    if ( outcome.signInNeeded && state->interactive && credential
+         && credential->source() == Credential::Source::GitCredentialManager ) {
+        GitCredentialHelper::reject( gitExecutable(), *credential, this );
+    }
 }
 
 void PluginManager::proposeCredential( const std::shared_ptr<ProposeState>& state, ProposeStep next )
@@ -911,6 +917,9 @@ void PluginManager::proposePullRequest( const std::shared_ptr<ProposeState>& sta
                 opened( QJsonDocument::fromJson( bytes ).object() );
                 return;
             }
+            // A credential refused here (it expired since the branch was written) goes as on any
+            // other call (Codex review of #237).
+            rejectRefusedCredential( state, outcome );
             // Only a definitive refusal (4xx) removes the branch. Without an answer, or with a
             // server error, the pull request may have been opened, so the branch stays and the
             // outcome is unknown (Codex review of #237).

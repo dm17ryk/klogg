@@ -335,6 +335,9 @@ private:
     std::optional<SourceRepository> packSourceRepository( const QString& id ) const;
     // The store key of the GitHub token of this CILogg profile.
     QString gitHubTokenKey() const;
+    // Rejects a refused Git Credential Manager credential of a proposal started in the GUI.
+    void rejectRefusedCredential( const std::shared_ptr<ProposeState>& state,
+                                  const RestOutcome& outcome );
     // The credential for the pack's source repository (GitHub or Azure DevOps).
     void proposeCredential( const std::shared_ptr<ProposeState>& state, ProposeStep next );
     void proposeLogin( const std::shared_ptr<ProposeState>& state, ProposeStep next );

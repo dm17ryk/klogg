@@ -822,5 +822,15 @@ TEST_CASE( "Propose Changes pushes a branch and opens a pull request on Azure De
     CHECK( left[ "state" ] == "failed" );
     CHECK( left[ "result" ].toMap()[ "leftBranch" ] == todaysBranch() );
     CHECK( left[ "error" ].toString().contains( "is left in the repository" ) );
+    // Codex review of #237: a credential refused at the pull request (it expired since the branch
+    // was written) is rejected too, for a proposal started in the GUI.
+    CHECK( !git.verbs().contains( "reject" ) );
+    fixture.refuseRefUpdate = false;
+    fixture.failPulls = 401;
+    const auto expired = finishedJob(
+        *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } },
+                                                   RequestOriginGui ) );
+    CHECK( expired[ "state" ] == "failed" );
+    REQUIRE( waitUntil( [ &git ] { return git.verbs().contains( "reject" ); } ) );
 #endif
 }
