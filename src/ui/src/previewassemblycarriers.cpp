@@ -518,7 +518,6 @@ public:
         , hosts_( httpHosts )
         , out_( *out )
         , budget_( messageBudget )
-        , base_( out->messages.size() )
         , clock_( clock )
     {
     }
@@ -582,7 +581,7 @@ private:
         const auto stream = streams_.take( direction );
         if ( stream.message >= 0 && out_.messages[ stream.message ].reason.isEmpty() )
             out_.messages[ stream.message ].reason = reason;
-        if ( stream.message < 0 && kept() < budget_ ) {
+        if ( stream.message < 0 && !stream.rejected && diagnostics_ < budget_ ) {
             // Ended in its header (by the snapshot's end, a new start, an unread row or the
             // time budget): an incomplete message of its start and header rows, with the reason.
             PreviewAssembly message;
@@ -593,6 +592,7 @@ private:
             for ( const auto row : stream.headerRows )
                 message.physicalLines << first_ + static_cast<quint64>( row );
             out_.messages.push_back( message );
+            ++diagnostics_;
         }
         LOG_DEBUG << "Preview assembly stream stopped flow=" << stream.flow << " reason=" << reason;
     }
@@ -644,7 +644,9 @@ private:
         if ( !involved )
             return ScanEnd::Done; // another writer's row, interleaved
         if ( stream.rejected ) {
-            out_.messages[ stream.message ].physicalLines << first_ + static_cast<quint64>( row );
+            if ( stream.message >= 0 )
+                out_.messages[ stream.message ].physicalLines
+                    << first_ + static_cast<quint64>( row );
             return ScanEnd::Done;
         }
         if ( !stream.inBody ) {
@@ -682,14 +684,15 @@ private:
             }
             host = host || acceptedHost( stream.header[ i ], hosts_ );
         }
-        if ( kept() >= budget_ )
-            return false;
         if ( lengths == 0 )
             return reject( direction, "missing_content_length" );
         if ( lengths > 1 || malformed || expected <= 0 )
             return reject( direction, "invalid_content_length" );
         if ( !host )
             return reject( direction, "host_not_accepted" );
+        if ( accepted_ >= budget_ )
+            return false;
+        ++accepted_;
         PreviewAssembly message;
         message.state = "incomplete";
         message.protocol = carrier_.protocol;
@@ -711,14 +714,20 @@ private:
     bool reject( const QString& direction, const QString& reason )
     {
         auto& stream = streams_[ direction ];
+        stream.rejected = true;
+        if ( diagnostics_ >= budget_ ) {
+            // Past the bound of diagnostic records: refused all the same, without a record.
+            stream.message = -1;
+            return true;
+        }
         PreviewAssembly message;
         message.flow = stream.flow;
         message.reason = reason;
         for ( const auto row : std::as_const( stream.headerRows ) )
             message.physicalLines << first_ + static_cast<quint64>( row );
         out_.messages.push_back( message );
+        ++diagnostics_;
         stream.message = static_cast<int>( out_.messages.size() ) - 1;
-        stream.rejected = true;
         LOG_DEBUG << "Preview assembly stream request refused flow=" << stream.flow
                   << " reason=" << reason;
         return true;
@@ -766,13 +775,12 @@ private:
     const quint64 first_;
     const QStringList& hosts_;
     CarrierScanResult& out_;
-    // Each carrier keeps up to budget_ messages of its own, after the base_ earlier carriers kept.
-    qsizetype kept() const
-    {
-        return out_.messages.size() - base_;
-    }
+    // Each carrier keeps up to budget_ messages of its own (accepted_), and apart from them up to
+    // budget_ diagnostic records (diagnostics_: refused requests and streams cut off in their
+    // header), so that neither kind uses up the other's room.
     const int budget_;
-    const qsizetype base_;
+    int accepted_ = 0;
+    int diagnostics_ = 0;
     const QElapsedTimer& clock_;
     QHash<QString, Stream> streams_; // by direction
 };

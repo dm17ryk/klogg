@@ -623,6 +623,62 @@ TEST_CASE( "A rejected stream request keeps its reason on its rows", "[previewas
     CHECK( previewMessageStartRow( raw, { "other.host" }, { streamCarrier() } ) == -1 );
 }
 
+TEST_CASE( "Refused and cut-off requests do not use up the message limit", "[previewassembly]" )
+{
+    const auto validMessage = []( QStringList& rows ) {
+        for ( const auto& line :
+              { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                QStringLiteral( "Host: example.host" ), QStringLiteral( "Content-Length: 10" ),
+                QString(), QStringLiteral( "@3 MSGEND1234" ) } )
+            rows << wrapped( line );
+        return static_cast<int>( rows.size() ) - 1;
+    };
+    SECTION( "requests refused for a missing Content-Length" )
+    {
+        QStringList rows;
+        for ( int i = 0; i < 70; ++i ) {
+            for ( const auto& line : { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                                       QStringLiteral( "Host: example.host" ), QString() } )
+                rows << wrapped( line );
+        }
+        const auto body = validMessage( rows );
+        const auto result = assemblePreviewMessage( rows, body, 0, {}, { streamCarrier() } );
+        INFO( result.reason.toStdString() );
+        CHECK( result.state == "complete" );
+        CHECK( result.text == "MSGEND1234" );
+        // The first refusals still say why.
+        CHECK( assemblePreviewMessage( rows, 1, 0, {}, { streamCarrier() } ).reason
+               == "missing_content_length" );
+    }
+    SECTION( "requests cut off in their header by the next start" )
+    {
+        QStringList rows;
+        for ( int i = 0; i < 70; ++i ) {
+            for ( const auto& line : { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                                       QStringLiteral( "Host: example.host" ) } )
+                rows << wrapped( line );
+        }
+        const auto body = validMessage( rows );
+        const auto result = assemblePreviewMessage( rows, body, 0, {}, { streamCarrier() } );
+        INFO( result.reason.toStdString() );
+        CHECK( result.state == "complete" );
+        CHECK( assemblePreviewMessage( rows, 1, 0, {}, { streamCarrier() } ).reason
+               == "new_message" );
+    }
+    SECTION( "a refusal after 64 messages does not end the scan" )
+    {
+        QStringList rows;
+        for ( int i = 0; i < 64; ++i )
+            validMessage( rows );
+        for ( const auto& line : { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ),
+                                   QStringLiteral( "Host: example.host" ), QString() } )
+            rows << wrapped( line );
+        const auto refused = static_cast<int>( rows.size() ) - 2;
+        CHECK( assemblePreviewMessage( rows, refused, 0, {}, { streamCarrier() } ).reason
+               == "missing_content_length" );
+    }
+}
+
 TEST_CASE( "One framing's message limit does not hide the other framing", "[previewassembly]" )
 {
     // 70 built-in fragment frames (past their limit of 64), then one carrier message.

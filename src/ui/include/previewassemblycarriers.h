@@ -22,7 +22,8 @@ struct CarrierScanResult {
     // The carriers' messages, in carrier order, then row order.
     QVector<PreviewAssembly> messages;
     // Why messages were left out: "message_count_limit" (a carrier had more than
-    // `messageBudget` messages of its own; the next carriers still scan) or
+    // `messageBudget` messages of its own; the next carriers still scan; refused requests and
+    // streams cut off in their header are kept apart, up to `messageBudget` records) or
     // "assembly_time_limit" (the scan stopped); empty when every carrier scanned every row.
     QString limit;
 };
