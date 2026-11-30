@@ -216,24 +216,29 @@ private:
             auto buffer = std::make_shared<QByteArray>();
             QObject::connect( socket, &QSslSocket::readyRead, socket, [ this, socket, buffer ] {
                 buffer->append( socket->readAll() );
-                const auto end = buffer->indexOf( "\r\n\r\n" );
-                if ( end < 0 ) {
-                    return;
-                }
-                // The body, as long as Content-Length says (none without it).
-                const auto head = buffer->left( end );
-                qsizetype length = 0;
-                for ( const auto& line : head.split( '\n' ) ) {
-                    const auto trimmed = line.trimmed();
-                    if ( trimmed.toLower().startsWith( "content-length:" ) ) {
-                        length = trimmed.mid( 15 ).trimmed().toLongLong();
+                // Every complete request in the buffer: a client may send the next one on the same
+                // connection once an answer came.
+                for ( ;; ) {
+                    const auto end = buffer->indexOf( "\r\n\r\n" );
+                    if ( end < 0 ) {
+                        return;
                     }
+                    // The body, as long as Content-Length says (none without it).
+                    const auto head = buffer->left( end );
+                    qsizetype length = 0;
+                    for ( const auto& line : head.split( '\n' ) ) {
+                        const auto trimmed = line.trimmed();
+                        if ( trimmed.toLower().startsWith( "content-length:" ) ) {
+                            length = trimmed.mid( 15 ).trimmed().toLongLong();
+                        }
+                    }
+                    if ( buffer->size() < end + 4 + length ) {
+                        return;
+                    }
+                    const auto body = buffer->mid( end + 4, length );
+                    buffer->remove( 0, end + 4 + length );
+                    respond( socket, head, body );
                 }
-                if ( buffer->size() < end + 4 + length ) {
-                    return;
-                }
-                respond( socket, head, buffer->mid( end + 4, length ) );
-                buffer->clear();
             } );
             QObject::connect( socket, &QSslSocket::disconnected, socket, &QObject::deleteLater );
             if ( socket->bytesAvailable() > 0 ) {
@@ -277,7 +282,10 @@ private:
                 }
             }
         }
-        const auto send = [ socket, answer ] {
+        // A connection stays open for the client's next request (a new TLS handshake for every
+        // request made the HTTPS tests slow); an answer that redirects or refuses still closes it.
+        const auto keepOpen = answer.status < 300 && request.headers.value( "connection" ).toLower() != "close";
+        const auto send = [ socket, answer, keepOpen ] {
             const QByteArray reason = answer.status == 200   ? "OK"
                                       : answer.status == 201 ? "Created"
                                       : answer.status == 203 ? "Non-Authoritative Information"
@@ -296,10 +304,13 @@ private:
                 = "HTTP/1.1 " + QByteArray::number( answer.status ) + ' ' + reason
                   + "\r\nContent-Type: " + answer.contentType
                   + "\r\nContent-Length: " + QByteArray::number( answer.body.size() ) + extra
-                  + "\r\nConnection: close\r\n\r\n" + answer.body;
+                  + ( keepOpen ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n" )
+                  + answer.body;
             socket->write( response );
             socket->flush();
-            socket->disconnectFromHost();
+            if ( !keepOpen ) {
+                socket->disconnectFromHost();
+            }
         };
         if ( answer.delayMs > 0 ) {
             QTimer::singleShot( answer.delayMs, socket, send );
