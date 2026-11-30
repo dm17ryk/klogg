@@ -937,6 +937,12 @@ TEST_CASE( "Dissector overrides reject terminal newlines before worker startup",
     CHECK( PreviewService::evaluateAndWait( request ).value( "reason" ) == "invalid_dissector" );
 }
 
+// The detail of a no_dissector failure (#228): explicit TShark names TShark routes only.
+const QString NoDissectorDetail
+    = "No dissector applies: the line was not assembled into a message with a TShark protocol "
+      "route, no TShark preview route matches it (Python routes do not apply to TShark), and no "
+      "default dissector is set.";
+
 TEST_CASE( "Explicit TShark with no dissector to apply says what would apply (#228)",
            "[previewdecoder]" )
 {
@@ -950,19 +956,19 @@ TEST_CASE( "Explicit TShark with no dissector to apply says what would apply (#2
             QVariantMap{ { "Mapped carrier", QVariantMap{ { "dissector", "data" } } } } } } ) );
     auto request = directRequest( "0102", "hex" );
     request.dissector.clear(); // "Dissector from route / settings"
-    request.definitions
-        = R"({"version":1,"previews":[{"name":"Mapped carrier","regex":"^carrier:(?<payload>.*)$","bufferCapture":"payload","type":"string","fields":[]}]})";
+    request.definitions = R"({"version":1,"previews":[{"name":"Mapped carrier",)"
+                          R"("regex":"^carrier:(?<payload>.*)$","bufferCapture":"payload",)"
+                          R"("type":"string","fields":[]}]})";
     auto result = PreviewService::evaluateAndWait( request );
     INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
     CHECK( result.value( "state" ) == "failed" );
     CHECK( result.value( "backend" ) == "tshark_lua" );
     CHECK( result.value( "reason" ) == "no_dissector" );
-    CHECK( result.value( "detail" )
-           == "No dissector applies: the line was not assembled into a message with a protocol "
-              "route, no preview route matches it, and no default dissector is set." );
-    // The hover, and the MCP/CLI result's tooltipHtml, say the same.
-    CHECK( PreviewService::tooltipHtml( result ).contains( "no_dissector" ) );
-    CHECK( PreviewService::tooltipHtml( result ).contains( "no default dissector is set" ) );
+    CHECK( result.value( "detail" ) == NoDissectorDetail );
+    // The hover, and the MCP/CLI result's tooltipHtml, show the reason and the whole detail.
+    const auto tooltip = PreviewService::tooltipHtml( result );
+    CHECK( tooltip.contains( "no_dissector" ) );
+    CHECK( tooltip.contains( NoDissectorDetail.toHtmlEscaped() ) );
     // A line no definition is given for is not assembled and matches no route either.
     request.definitions = R"({"version":1,"previews":[]})";
     result = PreviewService::evaluateAndWait( request );
@@ -987,6 +993,53 @@ TEST_CASE( "Explicit TShark with no dissector to apply says what would apply (#2
         CHECK_FALSE( PreviewDecoderSettings::instance().check( config, &error ) );
         CHECK( error == "invalid_route" );
     }
+}
+
+TEST_CASE( "Explicit TShark names no dissector when only Python routes match (#228)",
+           "[previewdecoder]" )
+{
+    RestoreDecoder restore;
+    struct RestorePacks {
+        PreviewDecoderPacks saved = PreviewDecoderSettings::instance().packs();
+        ~RestorePacks()
+        {
+            PreviewDecoderSettings::instance().setPacks( saved );
+        }
+    } restorePacks;
+    // A loaded Python decoder routes both the matching preview and the assembled protocol; TShark
+    // has no route and no default dissector.
+    const QVariantMap python{ { "python", "org.example.alpha/summary" } };
+    REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+        { { "enabled", true },
+          { "tshark", QCoreApplication::applicationFilePath() },
+          { "text2pcap", QCoreApplication::applicationFilePath() },
+          { "previewRoutes", QVariantMap{ { "Python carrier", python } } },
+          { "protocolRoutes", QVariantMap{ { "SYNTH", python } } } } ) );
+    PreviewDecoderPacks packs;
+    packs.python = { QVariantMap{
+        { "id", "org.example.alpha" },
+        { "root", QDir::tempPath() },
+        { "decoders", QVariantList{ QVariantMap{ { "id", "summary" },
+                                                 { "module", "python/summary.py" } } } } } };
+    PreviewDecoderSettings::instance().setPacks( packs );
+    auto request = directRequest( "0102", "hex" );
+    request.dissector.clear(); // "Dissector from route / settings"
+    request.definitions = R"({"version":1,"previews":[{"name":"Python carrier",)"
+                          R"("regex":"^(?<payload>.*)$","bufferCapture":"payload",)"
+                          R"("type":"hexString","fields":[]}]})";
+    // The matching preview has a Python route only.
+    auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    CHECK( result.value( "backend" ) == "tshark_lua" );
+    CHECK( result.value( "reason" ) == "no_dissector" );
+    CHECK( result.value( "detail" ) == NoDissectorDetail );
+    // So has the assembled message's protocol.
+    request.assemblyProtocol = "SYNTH";
+    result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    CHECK( result.value( "backend" ) == "tshark_lua" );
+    CHECK( result.value( "reason" ) == "no_dissector" );
+    CHECK( result.value( "detail" ) == NoDissectorDetail );
 }
 
 TEST_CASE( "Destroyed callback owners suppress delivery and release the compatibility token",
