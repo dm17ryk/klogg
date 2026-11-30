@@ -55,10 +55,13 @@ static QString cilogg_kdsaLockDirectory()
         if (base.isEmpty())
             continue;
         const QString directory = base + QLatin1String("/kdsingleapplication");
-        if (QDir().mkpath(directory))
+        if (!QDir().mkpath(directory))
+            continue;
+        // Only a folder the lock file can really be created in: an ACL can allow traversal
+        // but not file creation, and a lock that cannot be created makes every start secondary.
+        QTemporaryFile probe(directory + QLatin1String("/probe-XXXXXX"));
+        if (probe.open())
             return directory;
-        if (QFileInfo(base).isDir())
-            return base;
     }
     // Only without a usable Local AppData folder, where nothing environment-independent is left.
     qWarning("KDSingleApplication: no per-user lock folder; using the TEMP folder");
@@ -67,7 +70,7 @@ static QString cilogg_kdsaLockDirectory()
 }]=])
 
 string(REPLACE "${_kdsa_include_anchor}"
-               "${_kdsa_include_anchor}\n#include <QtCore/QFileInfo>\n#include <QtCore/QStandardPaths>"
+               "${_kdsa_include_anchor}\n#include <QtCore/QStandardPaths>\n#include <QtCore/QTemporaryFile>"
                _kdsa_content "${_kdsa_content}")
 string(REPLACE "${_kdsa_function_anchor}" "${_kdsa_function_anchor}${_kdsa_function}"
                _kdsa_content "${_kdsa_content}")
