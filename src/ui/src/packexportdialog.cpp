@@ -582,6 +582,8 @@ std::optional<QPair<QString, QString>> confirmProposal( QWidget* parent, const Q
     if ( const auto warning = plan.value( "warning" ).toString(); !warning.isEmpty() ) {
         auto* note = new QLabel( warning, &dialog );
         note->setObjectName( QStringLiteral( "packProposeWarning" ) );
+        // Item names come from the pack's source: never read as rich text (Codex review of #239).
+        note->setTextFormat( Qt::PlainText );
         note->setWordWrap( true );
         layout->addWidget( note );
     }

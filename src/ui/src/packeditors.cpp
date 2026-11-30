@@ -768,7 +768,8 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
             const auto whole = items.value( path ).toMap();
             pane( tr( "Installed" ), conflict.value( "base" ).toString(), "packMergeBase" );
             pane( tr( "Yours" ), whole.value( "mine" ).toString(), "packMergeMine" );
-            pane( tr( "New version" ), whole.value( "theirs" ).toString(), "packMergeTheirs" );
+            pane( proposal ? tr( "Source" ) : tr( "New version" ), whole.value( "theirs" ).toString(),
+                  "packMergeTheirs" );
             pageLayout->addWidget( sides, 1 );
             pageLayout->addWidget( new QLabel( tr( "Result" ), page ) );
             auto* resultEdit = new QPlainTextEdit( page );
@@ -784,10 +785,15 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
             auto* textButtons = new QHBoxLayout;
             pageLayout->addLayout( textButtons );
             auto* useMine = button( textButtons, page, tr( "Use Yours Here" ), "packMergeUseMine" );
-            auto* useTheirs = button( textButtons, page, tr( "Use New Version Here" ), "packMergeUseTheirs" );
+            // A proposal speaks of the pack's source, not a new version (Codex review of #239).
+            auto* useTheirs = button( textButtons, page,
+                                      proposal ? tr( "Use Source Here" ) : tr( "Use New Version Here" ),
+                                      "packMergeUseTheirs" );
             auto* wholeMine = button( textButtons, page, tr( "Use Yours (Whole File)" ), "packMergeWholeMine" );
-            auto* wholeTheirs
-                = button( textButtons, page, tr( "Use New Version (Whole File)" ), "packMergeWholeTheirs" );
+            auto* wholeTheirs = button( textButtons, page,
+                                        proposal ? tr( "Use Source (Whole File)" )
+                                                 : tr( "Use New Version (Whole File)" ),
+                                        "packMergeWholeTheirs" );
             auto* tool = button( textButtons, page, tr( "Open in External Merge Tool…" ), "packMergeTool" );
             textButtons->addStretch( 1 );
             const auto mineText = whole.value( "mine" ).toString();
@@ -833,11 +839,16 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
                 for ( auto* textOnly : { useMine, useTheirs, tool } ) {
                     textOnly->setEnabled( false );
                 }
-                auto* reason = new QLabel( omitted ? tr( "This file is too large to show here: keep "
-                                                         "yours or take the new version as a whole." )
-                                                   : tr( "This file is not UTF-8 text: keep yours or "
-                                                         "take the new version as a whole." ),
-                                           page );
+                auto* reason = new QLabel(
+                    proposal ? ( omitted ? tr( "This file is too large to show here: keep yours or "
+                                               "take the source's version as a whole." )
+                                         : tr( "This file is not UTF-8 text: keep yours or take the "
+                                               "source's version as a whole." ) )
+                             : ( omitted ? tr( "This file is too large to show here: keep yours or "
+                                               "take the new version as a whole." )
+                                         : tr( "This file is not UTF-8 text: keep yours or take the "
+                                               "new version as a whole." ) ),
+                    page );
                 reason->setObjectName( omitted ? "packMergeOmitted" : "packMergeNotUtf8" );
                 pageLayout->addWidget( reason );
                 *side = QStringLiteral( "mine" ); // what the read-only result shows
@@ -954,8 +965,10 @@ bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap&
         }
         if ( row->data( 0, ConflictRole ).toMap().value( "omitted" ).toBool() ) {
             QMessageBox::information( &dialog, tr( "Edit Result" ),
-                                      tr( "This item is too large to edit here: keep yours or take "
-                                          "the new version as a whole." ) );
+                                      proposal ? tr( "This item is too large to edit here: keep yours "
+                                                     "or take the source's version as a whole." )
+                                               : tr( "This item is too large to edit here: keep yours "
+                                                     "or take the new version as a whole." ) );
             return;
         }
         bool ok = false;
