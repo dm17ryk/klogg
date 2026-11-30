@@ -76,6 +76,7 @@
 
 #include "labqueuewindow.h"
 #include "mainwindow.h"
+#include "ipcexchange.h"
 #include "messagereceiver.h"
 #include "packexport.h"
 #include "pluginfeatures.h"
@@ -1582,17 +1583,10 @@ class KloggApp : public QApplication {
         return true;
     }
 
+    // In the folder the primary accepts answer files in, whatever this process's TEMP (#229).
     static QString createUniqueTempPath( const QString& prefix, const QString& suffix )
     {
-        const auto tempDirPath = QDir::tempPath();
-        for ( auto attempt = 0; attempt < 16; ++attempt ) {
-            const auto candidate = QDir{ tempDirPath }.filePath(
-                prefix + QUuid::createUuid().toString( QUuid::WithoutBraces ) + suffix );
-            if ( !QFileInfo::exists( candidate ) ) {
-                return candidate;
-            }
-        }
-        return {};
+        return cilogg::ipc::createExchangePath( prefix, suffix );
     }
 
   private:

@@ -33,6 +33,7 @@
 
 #include "log.h"
 #include "commander.h"
+#include "ipcexchange.h"
 #include "klogg_version.h"
 
 /*
@@ -174,7 +175,8 @@ class MessageReceiver final : public QObject {
             return false;
         }
 
-        const auto expectedDir = QDir::cleanPath( QDir::tempPath() );
+        // The sender's TEMP can differ from ours (#229); both use the exchange folder.
+        const auto expectedDir = cilogg::ipc::exchangeDirectory();
         const auto actualDir = QDir::cleanPath( info.absolutePath() );
         if ( !isPathEqual( actualDir, expectedDir ) ) {
             return false;
