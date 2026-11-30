@@ -94,12 +94,26 @@ set_target_properties(
                OUTPUT_NAME "${PRODUCT_UNIT_TEST_EXECUTABLE_NAME}"
 )
 
-add_test(
-    NAME cilogg_tests
-    COMMAND $<TARGET_FILE:cilogg_tests> -platform offscreen
-    WORKING_DIRECTORY "$<TARGET_FILE_DIR:klogg>"
-)
-set_tests_properties(cilogg_tests PROPERTIES TIMEOUT 180)
+# The unit tests run as three ctest entries, each a process with its own 180 s timeout (issue #240:
+# as one process the suite reached that timeout on Windows x64 and macOS x64). The test specs are
+# complements of each other, so every case runs exactly once: the [plugins] cases; the other cases
+# of the plugin-repository, pack and bridge slices (E13, E15, E16, E17); and all the rest.
+set(CILOGG_UNIT_TEST_GROUPS
+    "cilogg_tests_plugins|[plugins]"
+    "cilogg_tests_packs_bridges|~[plugins][E13],~[plugins][E15],~[plugins][E16],~[plugins][E17]"
+    "cilogg_tests|~[plugins]~[E13]~[E15]~[E16]~[E17]")
+foreach(group IN LISTS CILOGG_UNIT_TEST_GROUPS)
+    string(FIND "${group}" "|" separator)
+    string(SUBSTRING "${group}" 0 ${separator} name)
+    math(EXPR start "${separator} + 1")
+    string(SUBSTRING "${group}" ${start} -1 spec)
+    add_test(
+        NAME ${name}
+        COMMAND $<TARGET_FILE:cilogg_tests> "${spec}" -platform offscreen
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:klogg>"
+    )
+    set_tests_properties(${name} PROPERTIES TIMEOUT 180)
+endforeach()
 # set_tests_properties(cilogg_tests PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:cilogg_tests>")
 
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetschema_test.cpp")
