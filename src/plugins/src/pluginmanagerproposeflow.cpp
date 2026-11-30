@@ -831,6 +831,14 @@ void PluginManager::proposePlan( const std::shared_ptr<ProposeState>& state, Pro
         }
     }
     if ( state->changed.isEmpty() ) {
+        // Edits the merge dropped (the source no longer has their items) are not "already there":
+        // say why nothing is left (Codex review of #239).
+        if ( !state->mergeWarning.isEmpty() ) {
+            proposeFail( state,
+                         QStringLiteral( "Nothing is left to propose. %1" ).arg( state->mergeWarning ),
+                         {}, { { "warning", state->mergeWarning }, { "droppedEdits", true } } );
+            return;
+        }
         proposeFail( state, QStringLiteral( "Your changes are already in the pack's source branch." ) );
         return;
     }

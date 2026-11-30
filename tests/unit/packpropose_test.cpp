@@ -917,6 +917,21 @@ TEST_CASE( "Propose Changes merges conflicts with the source as an update does (
     INFO( plain.value( "error" ).toString().toStdString() );
     REQUIRE( plain[ "state" ] == "completed" );
     CHECK( !plain[ "result" ].toMap().contains( "warning" ) );
+
+    // Codex review of #239: a source that no longer has the edited document drops the edit with
+    // a warning; with nothing else edited, nothing is left, and the job says why instead of
+    // "already in the pack's source".
+    auto manifest = QJsonDocument::fromJson( packManifest() ).object();
+    manifest.insert( "content", QJsonObject{ { "highlights", "highlights.conf" } } );
+    fixture.tip = { { "plugin.json", QJsonDocument( manifest ).toJson() },
+                    { "highlights.conf", "[HighlighterSetCollection]\nversion=2\nsets\\size=0\n" } };
+    const auto dropped = propose( { { "preview", true } } );
+    INFO( dropped.value( "error" ).toString().toStdString() );
+    CHECK( dropped[ "state" ] == "failed" );
+    CHECK( dropped[ "error" ].toString().contains( "Nothing is left to propose" ) );
+    CHECK( !dropped[ "error" ].toString().contains( "already in the pack's source" ) );
+    CHECK( dropped[ "result" ].toMap()[ "droppedEdits" ] == true );
+    CHECK( dropped[ "result" ].toMap()[ "warning" ].toString().contains( "no longer has" ) );
 #endif
 }
 
