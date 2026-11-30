@@ -351,6 +351,12 @@ private:
                       const QString& url, const QJsonObject& body, qint64 limit,
                       std::function<void( const QJsonObject& answer, int status )> next,
                       const QList<int>& acceptedErrors = {} );
+    // After the branch is written: the pull request, or, when the host refuses it, the branch
+    // removed again (`removeBranch` gets a callback with its outcome) before the job fails.
+    void proposePullRequest( const std::shared_ptr<ProposeState>& state, const QString& url,
+                             const QJsonObject& body,
+                             std::function<void( const QJsonObject& pull )> opened,
+                             std::function<void( RestHandler )> removeBranch );
     // How a repository's catalog is fetched: whether the credential manager may prompt, and the
     // method and token of a sign-in test.
     struct SignInRequest {

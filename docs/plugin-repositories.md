@@ -1308,7 +1308,13 @@ Users can send their edits and additions of an installed pack back to the people
     description to the changed items as View Changes lists them. Both can be edited in the
     confirmation.
   - **Confirmation and preview.** `confirm: true` is required. `preview: true` returns the plan
-    (repository, path, base branch, branch, title, description, items, files) without writing.
+    (repository, path, base branch, branch, title, description, items, files and `plan`, a hash of
+    the tip commit, the branch and the changed bytes) without writing. A confirmation given with
+    `plan` writes only that plan: when the source or the free branch changed since, it stops with
+    `previewOutdated` and the GUI previews again.
+  - **A refused pull request.** When the host refuses the pull request after the branch was
+    written, the branch is removed again (`pullRequestRefused`), so a retry starts clean; a branch
+    that cannot be removed is named (`leftBranch`).
   - **No write access.** A 403 answers "no write access", with `forbidden` and `exportChanges` set.
   - **GitHub sign-in.** `github_sign_in` (`method` `git-credential-manager` or
     `personal-access-token`) tests the credential with `GET /user` before keeping it. The

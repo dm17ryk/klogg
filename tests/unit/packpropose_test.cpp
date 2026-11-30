@@ -234,6 +234,7 @@ struct ProposeFixture {
     int failWrites = 0; // a status every write answers with
     int written = 0;
     bool refuseCredential = false; // GitHub answers 401 to every request
+    int failPulls = 0;             // a status the pull request request answers with
 
     explicit ProposeFixture( const QJsonValue& sourceRepository )
     {
@@ -402,6 +403,13 @@ struct ProposeFixture {
             }
             return json( 404, {} );
         }
+        if ( request.method == "DELETE" && path.startsWith( repo + "/git/refs/heads/" ) ) {
+            return testhttps::Route{ 204, {}, "application/json", 0 };
+        }
+        if ( failPulls && request.method == "POST"
+             && ( path == repo + "/pulls" || path.endsWith( "/pullrequests" ) ) ) {
+            return json( failPulls, { { "message", "Resource not accessible by integration" } } );
+        }
         if ( request.method == "POST" && path.startsWith( repo ) ) {
             if ( failWrites ) {
                 return json( failWrites, { { "message", "Resource not accessible" } } );
@@ -453,7 +461,11 @@ struct ProposeFixture {
                 return json( 201, { { "pullRequestId", 12 },
                                     { "repository", QJsonObject{ { "webUrl", "https://dev.azure.com/org/proj/_git/packs" } } } } );
             }
-            return json( 201, { { "pushId", 3 } } );
+            if ( path == ado + "/refs" ) {
+                return json( 200, { { "value", QJsonArray{ QJsonObject{ { "success", true } } } } } );
+            }
+            return json( 201, { { "pushId", 3 },
+                                { "refUpdates", QJsonArray{ QJsonObject{ { "newObjectId", "p1" } } } } } );
         }
         return std::nullopt;
     }
@@ -589,6 +601,30 @@ TEST_CASE( "Propose Changes takes a free branch name, refuses without write acce
         const auto preview = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "preview", true } } ) );
         REQUIRE( preview[ "state" ] == "completed" );
         CHECK( preview[ "result" ].toMap()[ "branch" ] == todaysBranch( 3 ) );
+        // Codex review of #237: the confirmation is bound to the preview; a source that moved
+        // since makes the proposal stop, write nothing and ask for a new preview.
+        const auto revision = preview[ "result" ].toMap()[ "plan" ].toString();
+        CHECK( revision.size() == 32 );
+        fixture.tip[ "filters.conf" ] = filtersFile( { { "pf", "shipped" }, { "late", "added later" } } );
+        const auto outdated = finishedJob(
+            *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack,
+                                                       { { "confirm", true }, { "plan", revision } } ) );
+        CHECK( outdated[ "state" ] == "failed" );
+        CHECK( outdated[ "result" ].toMap()[ "previewOutdated" ] == true );
+        CHECK( outdated[ "error" ].toString().contains( "preview it again" ) );
+        CHECK( fixture.writes().isEmpty() );
+        // A pull request the host refuses after the branch was written: the branch goes again.
+        fixture.failPulls = 403;
+        const auto noPull = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
+        CHECK( noPull[ "state" ] == "failed" );
+        CHECK( noPull[ "error" ].toString().contains( "removed again" ) );
+        CHECK( noPull[ "result" ].toMap()[ "pullRequestRefused" ] == true );
+        CHECK( !noPull[ "result" ].toMap().contains( "forbidden" ) );
+        const auto writes = fixture.writes();
+        REQUIRE( !writes.isEmpty() );
+        CHECK( writes.last().method == "DELETE" );
+        CHECK( writes.last().target == "/repos/example/packs/git/refs/heads/" + todaysBranch( 3 ).toUtf8() );
+        fixture.failPulls = 0;
         // 403: signed in, without write access: Export Changes still works.
         fixture.failWrites = 403;
         const auto refused = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
@@ -737,5 +773,15 @@ TEST_CASE( "Propose Changes pushes a branch and opens a pull request on Azure De
     for ( const auto& request : fixture.server.requests ) {
         CHECK( request.headers.contains( "authorization" ) == request.target.startsWith( "/org/" ) );
     }
+    // A refused pull request: the pushed branch is deleted again (its ref set to none).
+    fixture.failPulls = 403;
+    const auto noPull = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
+    CHECK( noPull[ "state" ] == "failed" );
+    CHECK( noPull[ "result" ].toMap()[ "pullRequestRefused" ] == true );
+    const auto last = fixture.writes().last();
+    CHECK( last.target.startsWith( "/org/proj/_apis/git/repositories/packs/refs" ) );
+    const auto removal = QJsonDocument::fromJson( last.body ).array().first().toObject();
+    CHECK( removal.value( "oldObjectId" ) == "p1" );
+    CHECK( removal.value( "newObjectId" ) == QString( 40, QLatin1Char( '0' ) ) );
 #endif
 }

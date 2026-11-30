@@ -128,6 +128,10 @@ struct PluginManager::ProposeState {
     QVariantList items;
     QString branch;
     int attempt = 1;
+    // The plan's revision (tip commit, branch and the changed files' bytes), and the one the
+    // confirmation was given for: a different plan is not written (Codex review of #237).
+    QString revision;
+    QString expectedRevision;
     // GitHub: the blobs written, by pack-relative path.
     QMap<QString, QString> blobs;
 
@@ -193,7 +197,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
         return githubSignOut( options );
     }
     for ( auto option = options.cbegin(); option != options.cend(); ++option ) {
-        static const QStringList known{ "confirm", "preview", "title", "description" };
+        static const QStringList known{ "confirm", "preview", "title", "description", "plan" };
         if ( !known.contains( option.key() ) ) {
             return { QStringLiteral( "Unknown pack_propose option: %1." ).arg( option.key().left( 64 ) ),
                      {} };
@@ -206,7 +210,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                  "preview: true to see what it would propose).",
                  {} };
     }
-    for ( const auto* key : { "title", "description" } ) {
+    for ( const auto* key : { "title", "description", "plan" } ) {
         if ( options.contains( QLatin1String( key ) )
              && options.value( QLatin1String( key ) ).typeId() != QMetaType::QString ) {
             return { QStringLiteral( "%1 is text." ).arg( QLatin1String( key ) ), {} };
@@ -237,6 +241,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
         state->title = QStringLiteral( "%1: changes from CILogg" ).arg( state->packName );
     }
     state->description = options.value( "description" ).toString();
+    state->expectedRevision = options.value( "plan" ).toString();
     state->github = parseGitHubRepository( source->url );
     if ( !state->github ) {
         // Only the organization, project and repository are used; the path is the pack's own.
@@ -273,6 +278,22 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                 proposeFetchFiles( state, [ this, state ] {
                     proposePlan( state, [ this, state ] {
                         proposeFreeBranch( state, [ this, state ] {
+                            // What is written is what the preview showed, or nothing.
+                            QCryptographicHash hash( QCryptographicHash::Sha256 );
+                            hash.addData( ( state->tipCommit + '\n' + state->branch + '\n' ).toUtf8() );
+                            for ( auto file = state->changed.cbegin(); file != state->changed.cend(); ++file ) {
+                                hash.addData( file.key().toUtf8() + '\n' );
+                                hash.addData( QCryptographicHash::hash( file.value(), QCryptographicHash::Sha256 ) );
+                            }
+                            state->revision = QString::fromLatin1( hash.result().toHex().left( 32 ) );
+                            if ( !state->preview && !state->expectedRevision.isEmpty()
+                                 && state->expectedRevision != state->revision ) {
+                                proposeFail( state,
+                                             QStringLiteral( "The pack's source or the proposal changed "
+                                                             "since the preview: preview it again." ),
+                                             {}, { { "previewOutdated", true } } );
+                                return;
+                            }
                             if ( state->preview ) {
                                 QStringList files = state->changed.keys();
                                 finishJob( state->jobId, {},
@@ -283,6 +304,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                                              { "branch", state->branch },
                                              { "title", state->title },
                                              { "description", state->description },
+                                             { "plan", state->revision },
                                              { "items", state->items },
                                              { "files", files } } );
                                 return;
@@ -841,13 +863,13 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                         { { "ref", QStringLiteral( "refs/heads/" ) + state->branch }, { "sha", sha } },
                         MaxAnswerBytes,
                         [ this, state, api ]( const QJsonObject&, int ) {
-                            proposeCall(
-                                state, "POST", api + QStringLiteral( "/pulls" ),
+                            proposePullRequest(
+                                state, api + QStringLiteral( "/pulls" ),
                                 { { "title", state->title },
                                   { "head", state->branch },
                                   { "base", state->source.branch },
                                   { "body", state->description } },
-                                MaxAnswerBytes, [ this, state ]( const QJsonObject& pull, int ) {
+                                [ this, state ]( const QJsonObject& pull ) {
                                     const auto url = pull.value( "html_url" ).toString();
                                     LOG_INFO << "Pack proposal opened id=" << state->packId.toStdString()
                                              << " number=" << pull.value( "number" ).toInt();
@@ -859,10 +881,54 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                                                  { "baseBranch", state->source.branch },
                                                  { "files", QStringList( state->changed.keys() ) },
                                                  { "items", state->items } } );
+                                },
+                                [ this, state, api ]( RestHandler removed ) {
+                                    restCall( "DELETE",
+                                              api + QStringLiteral( "/git/refs/heads/" )
+                                                  + encodeSegments( state->branch ),
+                                              {}, MaxAnswerBytes, state->jobId, std::move( removed ),
+                                              state->auth );
                                 } );
                         } );
                 } );
         } );
+}
+
+void PluginManager::proposePullRequest( const std::shared_ptr<ProposeState>& state,
+                                        const QString& url, const QJsonObject& body,
+                                        std::function<void( const QJsonObject& )> opened,
+                                        std::function<void( RestHandler )> removeBranch )
+{
+    restCall(
+        "POST", url, QJsonDocument( body ).toJson( QJsonDocument::Compact ), MaxAnswerBytes,
+        state->jobId,
+        [ this, state, opened, removeBranch ]( const QByteArray& bytes, const RestOutcome& outcome ) {
+            if ( outcome.error.isEmpty() ) {
+                opened( QJsonDocument::fromJson( bytes ).object() );
+                return;
+            }
+            // No branch is left behind for a pull request that was not opened (Codex review of
+            // #237): a retry starts clean; a branch that cannot be removed is named.
+            removeBranch( [ this, state, outcome ]( const QByteArray&, const RestOutcome& removal ) {
+                const bool removed = removal.error.isEmpty();
+                LOG_WARNING << "Pack proposal branch " << ( removed ? "removed" : "left" )
+                            << " after the pull request failed id=" << state->packId.toStdString();
+                auto shown = outcome;
+                shown.forbidden = false; // the branch was written: the access is there, the PR not
+                proposeFail( state,
+                             removed ? QStringLiteral( "The pull request could not be opened (%1), so "
+                                                       "the branch was removed again." )
+                                           .arg( outcome.error )
+                                     : QStringLiteral( "The pull request could not be opened (%1); the "
+                                                       "branch %2 is left in the repository." )
+                                           .arg( outcome.error, state->branch ),
+                             shown,
+                             removed ? QVariantMap{ { "pullRequestRefused", true } }
+                                     : QVariantMap{ { "pullRequestRefused", true },
+                                                    { "leftBranch", state->branch } } );
+            } );
+        },
+        state->auth );
 }
 
 void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& state )
@@ -885,14 +951,20 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                          { "changes", changes } } } } };
     proposeCall(
         state, "POST", state->azureApi + QStringLiteral( "/pushes?api-version=7.1" ), push,
-        MaxAnswerBytes, [ this, state ]( const QJsonObject&, int ) {
-            proposeCall(
-                state, "POST", state->azureApi + QStringLiteral( "/pullrequests?api-version=7.1" ),
+        MaxAnswerBytes, [ this, state ]( const QJsonObject& pushed, int ) {
+            const auto newCommit = pushed.value( "refUpdates" )
+                                       .toArray()
+                                       .first()
+                                       .toObject()
+                                       .value( "newObjectId" )
+                                       .toString();
+            proposePullRequest(
+                state, state->azureApi + QStringLiteral( "/pullrequests?api-version=7.1" ),
                 { { "sourceRefName", QStringLiteral( "refs/heads/" ) + state->branch },
                   { "targetRefName", QStringLiteral( "refs/heads/" ) + state->source.branch },
                   { "title", state->title },
                   { "description", state->description } },
-                MaxAnswerBytes, [ this, state ]( const QJsonObject& pull, int ) {
+                [ this, state ]( const QJsonObject& pull ) {
                     const auto id = pull.value( "pullRequestId" ).toInt();
                     auto web = pull.value( "repository" ).toObject().value( "webUrl" ).toString();
                     if ( web.isEmpty() ) {
@@ -909,6 +981,16 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                                  { "baseBranch", state->source.branch },
                                  { "files", QStringList( state->changed.keys() ) },
                                  { "items", state->items } } );
+                },
+                [ this, state, newCommit ]( RestHandler removed ) {
+                    // Deletes the branch: its ref from the pushed commit to none.
+                    const QJsonArray update{ QJsonObject{
+                        { "name", QStringLiteral( "refs/heads/" ) + state->branch },
+                        { "oldObjectId", newCommit },
+                        { "newObjectId", ZeroObjectId } } };
+                    restCall( "POST", state->azureApi + QStringLiteral( "/refs?api-version=7.1" ),
+                              QJsonDocument( update ).toJson( QJsonDocument::Compact ), MaxAnswerBytes,
+                              state->jobId, std::move( removed ), state->auth );
                 } );
         } );
 }

@@ -634,6 +634,13 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
             } );
             return;
         }
+        if ( result.value( "previewOutdated" ).toBool() ) {
+            QMessageBox::information( owner, PackExportDialog::tr( "Propose Changes" ),
+                                      PackExportDialog::tr( "The pack's source changed since the "
+                                                            "preview. Review the proposal again." ) );
+            retry();
+            return;
+        }
         if ( result.value( "exportChanges" ).toBool() ) {
             if ( QMessageBox::question( owner, PackExportDialog::tr( "Propose Changes" ),
                                         error + QStringLiteral( "\n\n" )
@@ -688,9 +695,14 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
                            status( {} );
                            return;
                        }
+                       // Bound to what the confirmation showed: a source that moved since makes
+                       // the proposal stop and preview again (Codex review of #237).
                        const auto started = executor( changesRequest(
                            "pack_propose", packId,
-                           { { "confirm", true }, { "title", chosen->first }, { "description", chosen->second } } ) );
+                           { { "confirm", true },
+                             { "title", chosen->first },
+                             { "description", chosen->second },
+                             { "plan", job.value( "result" ).toMap().value( "plan" ) } } ) );
                        if ( !started.ok() ) {
                            QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), started.message );
                            return;
