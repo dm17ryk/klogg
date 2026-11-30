@@ -162,7 +162,9 @@ them, until the next start) stay `unavailable` and decode as they are, with
 the reason `missing_content_length`, `invalid_content_length` or
 `host_not_accepted`. A message that does not fit says why: `message_overrun`,
 `invalid_message_prefix`, `invalid_message_trailer`, `message_incomplete` (the
-snapshot ends first), `zero_width_write_marker` or `message_limit` (a body
+snapshot ends first), `zero_width_write_marker`, `row_limit` and
+`pattern_limit` (a row the patterns could not read, see below) or
+`message_limit` (a body
 larger than 64 KiB: its rows are still found, its text is not kept). Invalid
 settings are refused with `invalid_assembly_carrier` or
 `assembly_carrier_limit`. The user's carriers come first; a pack's carrier
@@ -172,13 +174,28 @@ name from another pack's valid carrier).
 
 Carriers are trusted configuration: their regular expressions run on every
 row of the assembly context (up to 1,024 rows) when a preview is prepared,
-also for a hover. To keep a badly written pattern from freezing the window,
-the settings refuse patterns whose repeated groups repeat something unbounded
-inside (such as `(a+)+`, `(\w*)*` or `(?:x+)*`; possessive and atomic forms
-are accepted), and a write marker that can match without taking any text.
-The scan of all carriers also stops after 250 ms (`assembly_time_limit`, with
-a warning in the log), and rows longer than 64 KiB are never matched against
-carrier patterns.
+also for a hover. To keep a badly written pattern from freezing the window:
+
+- The settings refuse patterns that backtrack without bound: a repeated group
+  that repeats something unbounded inside (such as `(a+)+`, `(\w*)*` or
+  `(?:x+)*`) and alternatives under a repeat without an upper bound (such as
+  `(?:a|ab)*` or `(\w|\d)*`). Possessive and atomic forms, bounded repeats and
+  alternatives that are not repeated are accepted. A write marker must take at
+  least one character.
+- The scan of all carriers stops after 250 ms (`assembly_time_limit`, with a
+  warning in the log). The time is checked before every row and between the
+  write-marker matches of a row.
+- One match is bounded by the regular expression engine (PCRE2 through Qt):
+  CILogg cannot stop a match that is running, and Qt offers no setting for
+  its limits. Backtracking ends at PCRE2's match limit or at Qt's JIT stack;
+  Qt then reports the match as invalid, and CILogg counts the row as unread:
+  the stream of its direction ends with `pattern_limit`. Measured on one
+  machine, a match that runs into the limit took 20-90 ms, whatever the row
+  length (256 bytes to 64 KiB), so the scan may pass its 250 ms by about one
+  such match. This part is bounded by the engine, not by CILogg.
+- Rows longer than 64 KiB are never matched against carrier patterns. Such a
+  row ends the stream of its direction (`row_limit`), since its writer and
+  text are unknown.
 
 Without a line, a text preview starts where it did before (a body row of the
 built-in fragment framing), else at the first body row of an assembled carrier

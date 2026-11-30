@@ -5,7 +5,9 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <catch2/catch.hpp>
+#include <iostream>
 
 namespace {
 QString wrapped( const QString& text )
@@ -396,13 +398,157 @@ TEST_CASE( "A stream carrier scan stops at its time budget", "[previewassembly]"
     CHECK( result.reason == "assembly_time_limit" );
 }
 
-TEST_CASE( "Stream carriers skip rows longer than the record limit", "[previewassembly]" )
+TEST_CASE( "A row too long for carrier patterns ends the streams of its direction",
+           "[previewassembly]" )
 {
+    const auto longRow = wrapped( "@3 " + QString( 70000, QLatin1Char( 'x' ) ) );
     auto rows = streamRows();
-    rows.insert( 5, wrapped( "@3 " + QString( 70000, QLatin1Char( 'x' ) ) ) );
-    const auto result = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
-    CHECK( result.state == "complete" );
-    CHECK( result.text == StreamBody );
+    rows.insert( 5, longRow );
+    // Its writer and text cannot be read, so the message cannot be known complete.
+    const auto before = assemblePreviewMessage( rows, 4, 0, {}, { streamCarrier() } );
+    CHECK( before.state == "incomplete" );
+    CHECK( before.reason == "row_limit" );
+    const auto atRow = assemblePreviewMessage( rows, 5, 0, {}, { streamCarrier() } );
+    CHECK( atRow.state == "incomplete" );
+    CHECK( atRow.reason == "row_limit" );
+    // A later short row of the writer never completes a message the long row may belong to.
+    QStringList skipped;
+    for ( const auto& line :
+          { QStringLiteral( "@3 PUT file.dat HTTP/1.1" ), QStringLiteral( "Host: example.host" ),
+            QStringLiteral( "Content-Length: 3" ), QString() } )
+        skipped << wrapped( line );
+    skipped << longRow << wrapped( "@3 abc" );
+    const auto last = assemblePreviewMessage( skipped, 5, 0, {}, { streamCarrier() } );
+    CHECK( last.state != "complete" );
+    CHECK( last.text != "abc" );
+    // A long row of the other direction leaves the stream alone.
+    auto other = streamRows();
+    other.insert( 5, QString( longRow ).replace( "[RX]", "[TX]" ) );
+    CHECK( assemblePreviewMessage( other, 4, 0, {}, { streamCarrier() } ).state == "complete" );
+}
+
+TEST_CASE( "Alternatives under an unbounded repeat are refused", "[previewassembly]" )
+{
+    for ( const auto& [ key, pattern ] :
+          { std::pair<QString, QString>{ "trailer", R"((?:a|a)*b)" },
+            std::pair<QString, QString>{ "trailer", R"((?:a|ab)*c)" },
+            std::pair<QString, QString>{ "trailer", R"((\w|\d)*x)" },
+            std::pair<QString, QString>{ "trailer", R"(([a-z]|a)+b)" },
+            std::pair<QString, QString>{ "trailer", R"((?:(?:a|b)c){2,}d)" },
+            std::pair<QString, QString>{ "writeMarker", R"(@(?<writer>(?:[0-9]|1)+))" },
+            std::pair<QString, QString>{ "start",
+                                         R"(@(?<writer>[0-9]+) (?<request>(?:.|x)*))" } } ) {
+        INFO( pattern.toStdString() );
+        CHECK_FALSE( validAssemblyCarrier( carrierWith( key, pattern ) ) );
+    }
+    // Atomic, bounded or unrepeated alternatives do not backtrack without bound.
+    for ( const auto& trailer : { R"((?>a|ab)*c)", R"((?:ab|cd)?END)", R"((?:ab|cd){1,3}END)",
+                                  R"(END|FIN)", R"((?:a|b)*+c)" } ) {
+        INFO( trailer );
+        CHECK( validAssemblyCarrier( carrierWith( "trailer", trailer ) ) );
+    }
+}
+
+TEST_CASE( "A match PCRE2 gives up on ends the stream of its row", "[previewassembly]" )
+{
+    // Past validation: a marker whose alternatives backtrack until PCRE2's match limit.
+    auto rows = streamRows();
+    rows.insert( 5, wrapped( QString( 200, QLatin1Char( '1' ) ) + "!x" ) );
+    QElapsedTimer timer;
+    timer.start();
+    const auto result = assemblePreviewMessage(
+        rows, 4, 0, {}, { carrierWith( "writeMarker", R"((?<writer>(?:1|1)*)!$)" ) } );
+    const auto elapsed = timer.elapsed();
+    INFO( "elapsed_ms=" << elapsed );
+    CHECK( result.state == "incomplete" );
+    CHECK( result.reason == "pattern_limit" );
+    CHECK( elapsed < 2000 );
+}
+
+TEST_CASE( "The scan budget also holds within one row", "[previewassembly]" )
+{
+    // Past validation: each marker match backtracks a while before it succeeds, many per row.
+    QStringList rows;
+    for ( int i = 0; i < 5; ++i )
+        rows << streamRows().at( i );
+    QString row;
+    for ( int i = 0; i < 1000; ++i )
+        row += "@3" + QString( 18, QLatin1Char( 'a' ) ) + "!";
+    rows << wrapped( row );
+    QElapsedTimer timer;
+    timer.start();
+    const auto result = assemblePreviewMessage(
+        rows, 4, 0, {}, { carrierWith( "writeMarker", R"(@(?<writer>[0-9]+)(?:(?:a|a)*b)?)" ) } );
+    const auto elapsed = timer.elapsed();
+    INFO( "elapsed_ms=" << elapsed );
+    CHECK( result.reason == "assembly_time_limit" );
+    CHECK( elapsed < 1500 );
+}
+
+TEST_CASE( "The scan budget holds for overlapping alternatives on every row", "[previewassembly]" )
+{
+    // Past validation: a start pattern that backtracks on every row until PCRE2 gives up.
+    const auto slow = carrierWith( "start", R"((?<writer>(?:a|a)*)(?<request>))" );
+    QStringList rows;
+    for ( int i = 0; i < 1024; ++i )
+        rows << wrapped( QString( 40, QLatin1Char( 'a' ) ) + '!' );
+    QElapsedTimer timer;
+    timer.start();
+    const auto result = assemblePreviewMessage( rows, 5, 0, {}, { slow } );
+    const auto elapsed = timer.elapsed();
+    INFO( "elapsed_ms=" << elapsed );
+    CHECK( result.reason == "assembly_time_limit" );
+    CHECK( elapsed < 1000 );
+}
+
+TEST_CASE( "Measure single carrier pattern matches", "[.][previewassembly-measure]" )
+{
+    // Not a check: prints how long one match of an accepted pattern takes on long rows that
+    // almost match (the required characters are there, the end is not).
+    struct Case {
+        QString pattern;
+        QString unit;
+        QString tail;
+    };
+    const QVector<Case> cases{
+        { R"((?:a|a)*b)", "a", "b!" },   { R"((?:a|ab)*c)", "ab", "c!" },
+        { R"((\w|\d)*x)", "1", "x!" },   { R"(.*.*.*x)", "x", "!" },
+        { R"(\w*\w*\w*x)", "x", "!" },   { R"((?:a|b|ab)*c)", "ab", "c!" },
+        { R"(([a-z]|a)*b)", "a", "b!" }, { R"(@(?<w>[0-9]+) ?)", "@1", "!" },
+        { R"((a+)+b)", "a", "b!" },
+    };
+    for ( const auto& item : cases ) {
+        bool slow = false;
+        for ( const int length : { 256, 1024, 4096, 16384, 65536 } ) {
+            if ( slow )
+                break;
+            QString row;
+            while ( row.size() < length )
+                row += item.unit;
+            row.truncate( length - item.tail.size() );
+            row += item.tail;
+            const QRegularExpression anchored(
+                QRegularExpression::anchoredPattern( item.pattern ) );
+            const QRegularExpression plain( item.pattern );
+            QElapsedTimer timer;
+            timer.start();
+            const auto whole = anchored.match( row );
+            const auto anchoredMs = timer.elapsed();
+            timer.restart();
+            auto matches = plain.globalMatch( row );
+            int count = 0;
+            while ( matches.hasNext() && count < 100000 ) {
+                matches.next();
+                ++count;
+            }
+            const auto globalMs = timer.elapsed();
+            slow = anchoredMs + globalMs > 20000;
+            std::cout << "MEASURE length=" << length << " pattern=" << item.pattern.toStdString()
+                      << " anchored_ms=" << anchoredMs << " anchored_match=" << whole.hasMatch()
+                      << " anchored_valid=" << whole.isValid() << " global_ms=" << globalMs
+                      << " global_matches=" << count << std::endl;
+        }
+    }
 }
 
 TEST_CASE( "A start in the other direction leaves a stream running", "[previewassembly]" )

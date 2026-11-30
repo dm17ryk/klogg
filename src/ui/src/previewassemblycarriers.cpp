@@ -18,8 +18,10 @@ const QStringList CarrierKeys{
 };
 
 // What a regular expression can do, read from its text: the fewest characters a match takes
-// and whether a repeated group repeats something unbounded inside (such as `(a+)+`), which
-// backtracks without bound on rows that almost match. A heuristic over the PCRE syntax: it
+// and whether a repeated group repeats something unbounded inside (such as `(a+)+`) or holds
+// alternatives under a repeat without an upper bound (such as `(?:a|ab)*`, where alternatives
+// that overlap backtrack exponentially). Either backtracks without bound on rows that almost
+// match. A heuristic over the PCRE syntax: it
 // errs towards a smaller minimum (backreferences and subroutine calls count as empty).
 class PatternShape {
 public:
@@ -46,6 +48,7 @@ private:
     struct Part {
         qint64 min = 0;
         bool unbounded = false; // holds a repeat without an upper bound that can backtrack
+        bool choice = false;    // holds alternatives that can backtrack
     };
     static constexpr qint64 Cap = 1 << 20;
 
@@ -65,14 +68,18 @@ private:
     Part alternation()
     {
         Part result{ -1, false };
+        int branches = 0;
         for ( ;; ) {
             const auto branch = sequence();
+            ++branches;
             result.min = result.min < 0 ? branch.min : std::min( result.min, branch.min );
             result.unbounded = result.unbounded || branch.unbounded;
+            result.choice = result.choice || branch.choice;
             if ( !more() || p_[ i_ ] != '|' )
                 break;
             ++i_;
         }
+        result.choice = result.choice || branches > 1;
         return result;
     }
     Part sequence()
@@ -83,6 +90,7 @@ private:
             quantify( &part );
             total.min = std::min( total.min + part.min, Cap );
             total.unbounded = total.unbounded || part.unbounded;
+            total.choice = total.choice || part.choice;
         }
         return total;
     }
@@ -229,8 +237,10 @@ private:
             ++i_;
         if ( zeroWidth )
             return {};
-        if ( atomic )
+        if ( atomic ) {
             inner.unbounded = false;
+            inner.choice = false;
+        }
         return inner;
     }
     // A quantifier after an atom: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, lazy or possessive.
@@ -269,6 +279,8 @@ private:
         }
         const bool repeats = high < 0 || high > 1;
         if ( repeats && part->unbounded && !possessive )
+            nested_ = true;
+        if ( high < 0 && part->choice && !possessive )
             nested_ = true;
         part->min = std::min( part->min * low, Cap );
         part->unbounded = !possessive && ( part->unbounded || high < 0 );
@@ -418,23 +430,38 @@ struct Write {
     QString text;
 };
 
+// Why a row could not be split into writes.
+enum class SplitProblem { None, ZeroWidth, PatternLimit, TimeLimit };
+
 // Splits a row payload at the write markers. Text before the first marker continues the write
 // of `last` (the writer that wrote last); `last` becomes the writer of the row's last write.
-// A marker that matches no text cannot split a row: `zeroWidth` is then set.
+// A marker that matches no text cannot split a row (ZeroWidth). A match that PCRE2 gives up on
+// (its match limit or JIT stack: Qt then returns an invalid match) leaves the row unread
+// (PatternLimit), and so does the scan's time budget between two matches (TimeLimit).
 QVector<Write> splitWrites( const QString& payload, const QRegularExpression& marker, QString* last,
-                            bool* zeroWidth )
+                            const QElapsedTimer& clock, SplitProblem* problem )
 {
     QVector<Write> writes;
     QString writer = *last;
     qsizetype position = 0;
     bool marked = false;
-    auto matches = marker.globalMatch( payload );
-    while ( matches.hasNext() ) {
-        const auto match = matches.next();
-        if ( match.capturedLength() == 0 ) {
-            *zeroWidth = true;
+    for ( qsizetype offset = 0; offset <= payload.size(); ) {
+        if ( clock.elapsed() > CarrierScanBudgetMs ) {
+            *problem = SplitProblem::TimeLimit;
             return {};
         }
+        const auto match = marker.match( payload, offset );
+        if ( !match.isValid() ) {
+            *problem = SplitProblem::PatternLimit;
+            return {};
+        }
+        if ( !match.hasMatch() )
+            break;
+        if ( match.capturedLength() == 0 ) {
+            *problem = SplitProblem::ZeroWidth;
+            return {};
+        }
+        offset = match.capturedEnd();
         if ( marked || match.capturedStart() > 0 )
             writes.push_back(
                 { writer, payload.mid( position, match.capturedStart() - position ) } );
@@ -488,9 +515,22 @@ public:
                 return ScanEnd::TimeLimit;
             }
             const auto& [ direction, payload ] = rows_[ row ];
-            if ( payload.size() > MaxCarrierRowChars )
+            if ( payload.size() > MaxCarrierRowChars ) {
+                // Its writer and text are never read, so no stream of its direction can be
+                // known to go on past it.
+                if ( streams_.contains( direction ) )
+                    endAtUnreadRow( direction, row, "row_limit" );
                 continue;
+            }
             const auto start = carrier_.start.match( payload );
+            if ( !start.isValid() ) {
+                // PCRE2 gave up on the start pattern for this row: the row is unread too.
+                LOG_DEBUG << "Preview assembly carrier start pattern hit a match limit carrier="
+                          << carrier_.name << " row=" << row;
+                if ( streams_.contains( direction ) )
+                    endAtUnreadRow( direction, row, "pattern_limit" );
+                continue;
+            }
             if ( start.hasMatch() && requestLine.match( start.captured( "request" ) ).hasMatch() ) {
                 // Only a start in the same direction replaces a stream.
                 if ( streams_.contains( direction ) )
@@ -504,8 +544,13 @@ public:
                 streams_.insert( direction, stream );
                 continue;
             }
-            if ( streams_.contains( direction ) && !follow( direction, row, payload ) )
-                return ScanEnd::MessageLimit;
+            if ( !streams_.contains( direction ) )
+                continue;
+            const auto end = follow( direction, row, payload );
+            if ( end == ScanEnd::TimeLimit )
+                stopAll( "assembly_time_limit" );
+            if ( end != ScanEnd::Done )
+                return end;
         }
         for ( const auto& direction : streams_.keys() )
             stop( direction,
@@ -521,22 +566,40 @@ private:
             out_.messages[ stream.message ].reason = reason;
         LOG_DEBUG << "Preview assembly stream stopped flow=" << stream.flow << " reason=" << reason;
     }
+    // A row in a stream's direction that the carrier patterns could not read (too long:
+    // `row_limit`; PCRE2 gave up: `pattern_limit`) ends the stream. A message keeps the row, so
+    // selecting it reports why.
+    void endAtUnreadRow( const QString& direction, int row, const QString& reason )
+    {
+        const auto& stream = streams_[ direction ];
+        if ( stream.message >= 0 && !stream.rejected )
+            out_.messages[ stream.message ].physicalLines << first_ + static_cast<quint64>( row );
+        stop( direction, reason );
+    }
     void stopAll( const QString& reason )
     {
         for ( const auto& direction : streams_.keys() )
             stop( direction, reason );
     }
-    // A row of a stream's direction. False at the message limit.
-    bool follow( const QString& direction, int row, const QString& payload )
+    // A row of a stream's direction.
+    ScanEnd follow( const QString& direction, int row, const QString& payload )
     {
         auto& stream = streams_[ direction ];
-        bool zeroWidth = false;
-        const auto writes = splitWrites( payload, carrier_.marker, &stream.last, &zeroWidth );
-        if ( zeroWidth ) {
+        auto problem = SplitProblem::None;
+        const auto writes = splitWrites( payload, carrier_.marker, &stream.last, clock_, &problem );
+        if ( problem == SplitProblem::TimeLimit )
+            return ScanEnd::TimeLimit;
+        if ( problem == SplitProblem::ZeroWidth ) {
             LOG_WARNING << "Preview assembly carrier write marker matched no text carrier="
                         << carrier_.name;
             stop( direction, "zero_width_write_marker" );
-            return true;
+            return ScanEnd::Done;
+        }
+        if ( problem == SplitProblem::PatternLimit ) {
+            LOG_DEBUG << "Preview assembly carrier write marker hit a match limit carrier="
+                      << carrier_.name << " row=" << row;
+            endAtUnreadRow( direction, row, "pattern_limit" );
+            return ScanEnd::Done;
         }
         bool involved = false;
         QString text;
@@ -547,18 +610,19 @@ private:
             }
         }
         if ( !involved )
-            return true; // another writer's row, interleaved
+            return ScanEnd::Done; // another writer's row, interleaved
         if ( stream.rejected ) {
             out_.messages[ stream.message ].physicalLines << first_ + static_cast<quint64>( row );
-            return true;
+            return ScanEnd::Done;
         }
         if ( !stream.inBody ) {
             stream.headerRows << row;
-            return header( direction, trimRecordEnd( text ) );
+            return header( direction, trimRecordEnd( text ) ) ? ScanEnd::Done
+                                                              : ScanEnd::MessageLimit;
         }
         if ( !text.isEmpty() )
             body( direction, row, text );
-        return true;
+        return ScanEnd::Done;
     }
     // A header line of a stream; an empty one ends the header. False at the message limit.
     bool header( const QString& direction, const QString& line )
@@ -648,9 +712,13 @@ private:
         message.receivedBytes = stream.body.size();
         message.text = QString::fromUtf8( stream.body );
         if ( message.receivedBytes == message.expectedBytes ) {
+            const auto trailer = carrier_.hasTrailer ? carrier_.trailer.match( message.text )
+                                                     : QRegularExpressionMatch();
             if ( !stream.body.startsWith( carrier_.bodyPrefix ) )
                 stop( direction, "invalid_message_prefix" );
-            else if ( carrier_.hasTrailer && !carrier_.trailer.match( message.text ).hasMatch() )
+            else if ( carrier_.hasTrailer && !trailer.isValid() )
+                stop( direction, "pattern_limit" );
+            else if ( carrier_.hasTrailer && !trailer.hasMatch() )
                 stop( direction, "invalid_message_trailer" );
             else {
                 message.state = "complete";
