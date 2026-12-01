@@ -76,6 +76,7 @@
 
 #include "labqueuewindow.h"
 #include "mainwindow.h"
+#include "ipcexchange.h"
 #include "messagereceiver.h"
 #include "packexport.h"
 #include "pluginfeatures.h"
@@ -251,8 +252,16 @@ class KloggApp : public QApplication {
 
     CommanderResult sendCommandToPrimaryInstance( const CommanderRequest& request )
     {
+        return sendCommandToPrimaryInstance( singleApplication_, request );
+    }
+
+    // Static for the Commander thin client (#245), which runs without a KloggApp: `instance` is
+    // a secondary single-application handle of the running CILogg.
+    static CommanderResult sendCommandToPrimaryInstance( KDSingleApplication& instance,
+                                                         const CommanderRequest& request )
+    {
 #ifdef Q_OS_WIN
-        ::AllowSetForegroundWindow( static_cast<DWORD>( primaryPid() ) );
+        ::AllowSetForegroundWindow( static_cast<DWORD>( instance.primaryPid() ) );
 #endif
 
         const auto resultPath = createUniqueTempPath( QStringLiteral( "klogg_command_result_" ),
@@ -294,7 +303,7 @@ class KloggApp : public QApplication {
                   << commanderActionToString( request.action ).toStdString()
                   << " waitingForUi=" << waitsForUi << " timeoutMs=" << commanderConnectTimeoutMs;
         const bool sent
-            = singleApplication_.sendMessageWithTimeout( cbor.toCbor(), commanderConnectTimeoutMs );
+            = instance.sendMessageWithTimeout( cbor.toCbor(), commanderConnectTimeoutMs );
         const bool delivered = sent
                                || ( !receiptPath.isEmpty()
                                     && waitForFile( receiptPath, commanderConnectTimeoutMs ) );
@@ -1582,17 +1591,10 @@ class KloggApp : public QApplication {
         return true;
     }
 
+    // In the folder the primary accepts answer files in, whatever this process's TEMP (#229).
     static QString createUniqueTempPath( const QString& prefix, const QString& suffix )
     {
-        const auto tempDirPath = QDir::tempPath();
-        for ( auto attempt = 0; attempt < 16; ++attempt ) {
-            const auto candidate = QDir{ tempDirPath }.filePath(
-                prefix + QUuid::createUuid().toString( QUuid::WithoutBraces ) + suffix );
-            if ( !QFileInfo::exists( candidate ) ) {
-                return candidate;
-            }
-        }
-        return {};
+        return cilogg::ipc::createExchangePath( prefix, suffix );
     }
 
   private:

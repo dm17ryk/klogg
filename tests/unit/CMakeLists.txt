@@ -60,6 +60,8 @@ add_executable(cilogg_tests
     streamsession_actions_test.cpp
     streamsession_owner_test.cpp
     sessioninfo_test.cpp
+    singleinstance_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/app/messagereceiver.h
     versionchecker_test.cpp
     installprepare_test.cpp
     wrappedstring_test.cpp
@@ -73,7 +75,8 @@ set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetcontracts_test.cpp"
 # E17f: sparkline gaps are NaN.
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/plugin_layout_test.cpp")
 
-target_link_libraries(cilogg_tests klogg_ui klogg_utils klogg_logging klogg_mcp Catch2 Qt${QT_VERSION_MAJOR}::Test)
+target_link_libraries(cilogg_tests klogg_ui klogg_utils klogg_logging klogg_mcp kdsingleapp Catch2
+    Qt${QT_VERSION_MAJOR}::Test)
 target_include_directories(cilogg_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
 target_compile_definitions(cilogg_tests PRIVATE PLUGIN_FIXTURE_PATH="$<TARGET_FILE:plugin_fixture>"
     PLUGIN_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"

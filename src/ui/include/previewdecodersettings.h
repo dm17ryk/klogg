@@ -18,6 +18,8 @@ struct PreviewDecoderPacks {
     QVariantList python;
     QVariantMap previewRoutes;
     QVariantMap protocolRoutes;
+    // The packs' stream carriers for message assembly (`assemblyCarriers` items), in pack order.
+    QVariantList assemblyCarriers;
     // The packs' versions and file states: a new version whose Lua keeps its file names still
     // changes it, so sessions restart. Never sent to the worker.
     QString key;
@@ -43,7 +45,8 @@ struct PreviewDecoderPacks {
     bool sameSessions( const PreviewDecoderPacks& other ) const
     {
         return lua == other.lua && python == other.python && previewRoutes == other.previewRoutes
-               && protocolRoutes == other.protocolRoutes && key == other.key
+               && protocolRoutes == other.protocolRoutes
+               && assemblyCarriers == other.assemblyCarriers && key == other.key
                && pythonNames == other.pythonNames;
     }
     bool operator==( const PreviewDecoderPacks& other ) const
@@ -78,6 +81,9 @@ public:
     // user's routes, the packs' Lua under `packLua` and their Python modules under `packPython`.
     PreviewDecoderSnapshot snapshot() const;
     PreviewDecoderPacks packs() const;
+    // The effective stream carriers (snapshot()'s `assemblyCarriers`): the user's, then the
+    // packs' valid ones whose names the user's do not take, up to MaxAssemblyCarriers.
+    QVariantList assemblyCarriers() const;
     // Replaces the pack contributions; a change discards the warm TShark sessions (changed()). A
     // change of the Python check's results alone restarts nothing (pythonChecked()).
     void setPacks( const PreviewDecoderPacks& packs );

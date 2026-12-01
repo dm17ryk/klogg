@@ -39,6 +39,8 @@ public:
         QStringList luaFiles;
         QVariantMap previewRoutes;
         QVariantMap protocolRoutes;
+        // Its stream carriers for message assembly (decoder_routes.assemblyCarriers).
+        QVariantList assemblyCarriers;
         int pythonDecoders = 0;
         // MD03b: the folder the pack's content is read from and its Python decoder modules
         // (`{id, module}`, relative to it).
