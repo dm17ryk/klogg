@@ -48,34 +48,70 @@ case "$(basename "$0")" in
   python3)
     [[ "${TEST_FAILURE:-}" != plugins ]]
     ;;
+  sha256sum)
+    # The pinned digest for a runtime fixture, or a mismatch on request.
+    # shellcheck source=/dev/null
+    source "$TEST_RUNTIME_ENV"
+    case "$(basename "$1")" in
+      runtime-x86_64*) digest="$TYPE2_RUNTIME_SHA256_x86_64" ;;
+      runtime-aarch64*) digest="$TYPE2_RUNTIME_SHA256_aarch64" ;;
+      *) digest=0000 ;;
+    esac
+    [[ "${TEST_FAILURE:-}" != runtime-checksum ]] || digest=bad
+    echo "$digest  $1"
+    ;;
+  curl)
+    output="" url=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --output) output="$2"; shift 2 ;;
+        http*) url="$1"; shift ;;
+        *) shift ;;
+      esac
+    done
+    printf '%s\n' "$url" >> "$PWD/curl.log"
+    [[ "${TEST_FAILURE:-}" != runtime-download ]] || exit 22
+    printf 'runtime fixture\n' > "$output"
+    ;;
 esac
 EOF
 chmod +x "$test_root/bin/mock"
-for tool in uname qtpaths ninja readelf wget cp python3; do
+for tool in uname qtpaths ninja readelf wget cp python3 sha256sum curl; do
   cp "$test_root/bin/mock" "$test_root/bin/$tool"
 done
+# The linuxdeployqt fixture: deploys, and on --appimage-extract yields the appimagetool fixture.
 cat > "$test_root/deploy-tool" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-printf '%s\n' "$* extract=${APPIMAGE_EXTRACT_AND_RUN:-}" >> tool.log
-if [[ " $* " == *' -appimage '* ]]; then
-  [[ "${TEST_FAILURE:-}" != package ]] || exit 19
-  [[ "${TEST_FAILURE:-}" != missing-output ]] || exit 0
-  if [[ "${TEST_FAILURE:-}" == empty-output ]]; then
-    touch "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
-  else
-    printf 'image fixture\n' > "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
-    if [[ "${TEST_FAILURE:-}" == ambiguous ]]; then
-      cp "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage" "CILogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
-    fi
-  fi
-else
-  [[ "${TEST_FAILURE:-}" != deploy ]] || exit 18
+if [[ "${1:-}" == --appimage-extract ]]; then
+  mkdir -p squashfs-root/usr/bin
+  cp "$TEST_APPIMAGETOOL" squashfs-root/usr/bin/appimagetool
+  exit 0
 fi
+printf '%s\n' "$* extract=${APPIMAGE_EXTRACT_AND_RUN:-}" >> tool.log
+[[ "${TEST_FAILURE:-}" != deploy ]] || exit 18
 EOF
 chmod +x "$test_root/deploy-tool"
+cat > "$test_root/appimagetool" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$* version=${VERSION:-}" >> appimagetool.log
+[[ "${TEST_FAILURE:-}" != package ]] || exit 19
+[[ "${TEST_FAILURE:-}" != missing-output ]] || exit 0
+if [[ "${TEST_FAILURE:-}" == empty-output ]]; then
+  touch "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
+else
+  printf 'image fixture\n' > "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
+  if [[ "${TEST_FAILURE:-}" == ambiguous ]]; then
+    cp "cilogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage" "CILogg-$CILOGG_VERSION-${TEST_ARCH:-aarch64}.AppImage"
+  fi
+fi
+EOF
+chmod +x "$test_root/appimagetool"
 export TEST_REAL_CP="$(command -v cp)"
 export PATH="$test_root/bin:$PATH" TEST_TOOL="$test_root/deploy-tool"
+export TEST_APPIMAGETOOL="$test_root/appimagetool"
+export TEST_RUNTIME_ENV="$repo_root/packaging/linux/appimage/type2-runtime.env"
 export CILOGG_VERSION=26.test.1
 
 run_case() {
@@ -86,9 +122,14 @@ run_case() {
   if [[ "$failure" == stale-output ]]; then
     touch "$dir/cilogg-$CILOGG_VERSION-$arch.AppImage"
   fi
+  mkdir -p "$dir/runtime"
+  if [[ "$failure" != runtime-missing ]]; then
+    printf 'runtime fixture\n' > "$dir/runtime/runtime-x86_64"
+    printf 'runtime fixture\n' > "$dir/runtime/runtime-aarch64"
+  fi
   (
     cd "$dir"
-    export TEST_ARCH="$arch" TEST_FAILURE="$failure"
+    export TEST_ARCH="$arch" TEST_FAILURE="$failure" CILOGG_APPIMAGE_RUNTIME_DIR="$dir/runtime"
     if [[ "$failure" == version ]]; then export CILOGG_VERSION=../invalid; fi
     bash "$repo_root/packaging/linux/appimage/generate_appimage.sh"
   ) > "$dir/output.log" 2>&1 || status=$?
@@ -112,6 +153,18 @@ run_case() {
     grep -q "linuxdeployqt-continuous-$arch.AppImage" "$dir/downloads.log"
     grep -q 'extract=1' "$dir/tool.log"
     grep -q -- '-extra-plugins=platforms/libqoffscreen.so' "$dir/tool.log"
+    # The image comes from appimagetool with the pinned runtime, never from linuxdeployqt -appimage.
+    # (Explicit checks: set -e ignores a failing "! command".)
+    if grep -q -- ' -appimage' "$dir/tool.log"; then
+      echo "FAIL: $name ran linuxdeployqt -appimage" >&2
+      exit 1
+    fi
+    grep -q -- "--runtime-file $(readlink -f "$dir/runtime/runtime-$arch") version=$CILOGG_VERSION" \
+      "$dir/appimagetool.log"
+    if compgen -G "$dir/appimage-tools.*" > /dev/null; then
+      echo "FAIL: $name left its extracted tools behind" >&2
+      exit 1
+    fi
     if [[ "$arch" == aarch64 ]]; then
       grep -q -- '-unsupported-allow-new-glibc' "$dir/tool.log"
       test -s "$dir/appdir/usr/share/doc/libc6/copyright"
@@ -135,6 +188,52 @@ run_case ambiguous-artifact aarch64 ambiguous failure
 run_case download-failure aarch64 download failure
 run_case invalid-version aarch64 version failure
 run_case unsupported-arch riscv64 '' failure
+run_case runtime-missing aarch64 runtime-missing failure
+grep -q 'AppImage runtime missing' "$test_root/runtime-missing/output.log"
+run_case runtime-mismatch aarch64 runtime-checksum failure
+grep -q 'does not match type2-runtime' "$test_root/runtime-mismatch/output.log"
+
+# fetch_type2_runtime.sh: a verified cached runtime is kept, a missing one is downloaded once
+# from the pinned release, and a failed or mismatched download leaves no runtime behind.
+fetch_case() {
+  local name="$1" setup="$2" failure="$3" expected="$4" downloads="$5"
+  local dir="$test_root/$name" status=0
+  mkdir -p "$dir/runtime"
+  if [[ "$setup" == cached ]]; then
+    printf 'runtime fixture\n' > "$dir/runtime/runtime-x86_64"
+    printf 'runtime fixture\n' > "$dir/runtime/runtime-aarch64"
+  fi
+  (
+    cd "$dir"
+    export TEST_FAILURE="$failure"
+    bash "$repo_root/packaging/linux/appimage/fetch_type2_runtime.sh" "$dir/runtime"
+  ) > "$dir/output.log" 2>&1 || status=$?
+  if [[ "$expected" == success && "$status" != 0 ]] || [[ "$expected" == failure && "$status" == 0 ]]; then
+    cat "$dir/output.log"
+    echo "FAIL: $name returned $status, expected $expected" >&2
+    exit 1
+  fi
+  local count=0
+  [[ ! -f "$dir/curl.log" ]] || count="$(wc -l < "$dir/curl.log")"
+  test "$count" -eq "$downloads"
+  if [[ "$expected" == success ]]; then
+    test -s "$dir/runtime/runtime-x86_64"
+    test -s "$dir/runtime/runtime-aarch64"
+    if [[ "$downloads" -gt 0 ]]; then
+      # shellcheck source=/dev/null
+      source "$TEST_RUNTIME_ENV"
+      grep -q "type2-runtime/releases/download/$TYPE2_RUNTIME_RELEASE/runtime-aarch64" "$dir/curl.log"
+    fi
+  elif compgen -G "$dir/runtime/runtime-*" > /dev/null; then
+    echo "FAIL: $name left a runtime file behind" >&2
+    exit 1
+  fi
+  echo "PASS: $name"
+}
+fetch_case fetch-cached cached '' success 0
+fetch_case fetch-download empty '' success 2
+fetch_case fetch-download-failure empty runtime-download failure 1
+fetch_case fetch-checksum-mismatch empty runtime-checksum failure 1
 
 cat > "$test_root/image-fixture" <<'EOF'
 #!/usr/bin/env bash

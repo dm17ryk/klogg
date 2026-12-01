@@ -440,6 +440,17 @@ jobs:
             ${{ env.CILOGG_BUILD_ROOT }}/reports/workbench-*/**
             !${{ env.CILOGG_BUILD_ROOT }}/reports/**/payload-*/**
           if-no-files-found: warn
+      # The pinned AppImage type2 runtime (#252): restored from the cache, downloaded (with retries
+      # and a checksum) only when the pin changes, and passed to appimagetool with --runtime-file.
+      - name: Cache AppImage runtime
+        if: ${{ contains(matrix.config.artifacts_id, 'appimage') }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/appimage-runtime
+          key: appimage-type2-runtime-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
+      - name: Fetch AppImage runtime
+        if: ${{ contains(matrix.config.artifacts_id, 'appimage') }}
+        run: bash packaging/linux/appimage/fetch_type2_runtime.sh "${{ github.workspace }}/appimage-runtime"
       - uses: ./.github/actions/docker-package
 
 # Final upload of all packages
