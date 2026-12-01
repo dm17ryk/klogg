@@ -31,6 +31,9 @@
 #include "tabbedcrawlerwidget.h"
 
 class CrawlerWidget;
+class QDragEnterEvent;
+class QDragMoveEvent;
+class QDropEvent;
 class QLabel;
 class QMenu;
 class QSplitter;
@@ -107,9 +110,17 @@ class LogPane : public QWidget {
     void activated( LogPane* pane );
     // The user asked for the context menu of the pane while it has no tabs.
     void emptyContextMenuRequested( LogPane* pane, const QPoint& globalPosition );
+    // U16c: a tab of another pane of this window was dropped here, at `index` of the tab row
+    // (-1: at the end).
+    void tabDropped( const QString& tabId, LogPane* pane, int index );
+    // U16c: local files were dropped here; they open in this pane.
+    void filesDropped( LogPane* pane, const QStringList& paths );
 
 protected:
     bool eventFilter( QObject* watched, QEvent* event ) override;
+    void dragEnterEvent( QDragEnterEvent* event ) override;
+    void dragMoveEvent( QDragMoveEvent* event ) override;
+    void dropEvent( QDropEvent* event ) override;
     void mousePressEvent( QMouseEvent* event ) override;
     void paintEvent( QPaintEvent* event ) override;
     void changeEvent( QEvent* event ) override;
@@ -122,6 +133,10 @@ private:
     void retranslate();
     void setPresentation( bool active, bool multiPane );
     void updatePlaceholder();
+    // What a drag offers this pane: a tab of another pane of this window, or local files.
+    bool acceptsDrag( const QMimeData* mimeData ) const;
+    // Where a tab dropped at `position` (pane coordinates) goes in the tab row; -1 for the end.
+    int dropIndex( const QPoint& position ) const;
 
     QString paneId_;
     TabbedCrawlerWidget* tabs_ = nullptr;
@@ -233,6 +248,9 @@ class LogPaneArea : public QWidget {
     void activePaneChanged( LogPane* pane );
     // Panes were added or removed.
     void layoutChanged();
+    // U16c: drops on a pane (see LogPane).
+    void tabDropped( const QString& tabId, LogPane* pane, int index );
+    void filesDropped( LogPane* pane, const QStringList& paths );
 
   protected:
     // Activates the pane the user clicks into or moves the keyboard focus into.

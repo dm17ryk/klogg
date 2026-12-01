@@ -21,6 +21,10 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDrag>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMimeData>
 #include <QDir>
 #include <QFileInfo>
 #include <QInputDialog>
@@ -468,8 +472,70 @@ StreamSession* TabbedCrawlerWidget::firstOpenStreamSession() const
     return nullptr;
 }
 
+QMimeData* tabDragMimeData( const QString& tabId, const QWidget* window )
+{
+    auto* data = new QMimeData;
+    const QJsonObject payload{
+        { "tabId", tabId },
+        { "window", QString::number( reinterpret_cast<quintptr>( window ) ) },
+        { "process", QString::number( QCoreApplication::applicationPid() ) } };
+    data->setData( QLatin1String( TabDragMimeType ),
+                   QJsonDocument( payload ).toJson( QJsonDocument::Compact ) );
+    return data;
+}
+
+QString draggedTabId( const QMimeData* mimeData, const QWidget* window )
+{
+    if ( mimeData == nullptr || !mimeData->hasFormat( QLatin1String( TabDragMimeType ) ) ) {
+        return {};
+    }
+    const auto payload
+        = QJsonDocument::fromJson( mimeData->data( QLatin1String( TabDragMimeType ) ) ).object();
+    // Only a tab of this window: another window or CILogg process has its own tabs.
+    if ( payload.value( "window" ).toString()
+             != QString::number( reinterpret_cast<quintptr>( window ) )
+         || payload.value( "process" ).toString()
+                != QString::number( QCoreApplication::applicationPid() ) ) {
+        return {};
+    }
+    return payload.value( "tabId" ).toString();
+}
+
+void CrawlerTabBar::mousePressEvent( QMouseEvent* event )
+{
+    pressedTab_ = event->button() == Qt::LeftButton ? tabAt( event->pos() ) : -1;
+    pressPosition_ = event->pos();
+    QTabBar::mousePressEvent( event );
+}
+
+void CrawlerTabBar::mouseMoveEvent( QMouseEvent* event )
+{
+    const auto outside = event->pos().y() < -QApplication::startDragDistance()
+                         || event->pos().y() > height() + QApplication::startDragDistance();
+    if ( pressedTab_ < 0 || !( event->buttons() & Qt::LeftButton ) || !outside ) {
+        QTabBar::mouseMoveEvent( event );
+        return;
+    }
+    const auto tab = pressedTab_;
+    pressedTab_ = -1;
+    const auto tabId = tabData( tab ).toMap().value( QStringLiteral( "tabId" ) ).toString();
+    if ( tabId.isEmpty() ) {
+        QTabBar::mouseMoveEvent( event );
+        return;
+    }
+    // Ends the bar's own reordering first, so the tab is not left out of place.
+    QMouseEvent release( QEvent::MouseButtonRelease, pressPosition_, mapToGlobal( pressPosition_ ),
+                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier );
+    QTabBar::mouseReleaseEvent( &release );
+    auto* drag = new QDrag( this );
+    drag->setMimeData( tabDragMimeData( tabId, window() ) );
+    drag->setPixmap( grab( tabRect( tab ) ) );
+    drag->exec( Qt::MoveAction );
+}
+
 void CrawlerTabBar::mouseReleaseEvent( QMouseEvent* mouseEvent )
 {
+    pressedTab_ = -1;
     if ( mouseEvent->button() == Qt::RightButton ) {
         int tab = tabAt( mouseEvent->pos() );
         if ( tab != -1 ) {

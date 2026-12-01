@@ -21,12 +21,16 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFocusEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScopeGuard>
@@ -351,6 +355,89 @@ LogPane::LogPane( const QString& paneId, QWidget* parent )
     // give them focus, which activates the pane through the focus tracking of LogPaneArea.
     tabs_->tabBar()->installEventFilter( this );
     connect( tabs_, &TabbedCrawlerWidget::tabCountChanged, this, &LogPane::updatePlaceholder );
+    // U16c: a tab of another pane, or files, can be dropped on the pane.
+    setAcceptDrops( true );
+}
+
+bool LogPane::acceptsDrag( const QMimeData* mimeData ) const
+{
+    const auto tabId = draggedTabId( mimeData, window() );
+    if ( !tabId.isEmpty() ) {
+        // Within its own pane a tab is reordered by the tab bar itself.
+        return tabs_->findTabById( tabId ) < 0;
+    }
+    if ( mimeData == nullptr || !mimeData->hasUrls() ) {
+        return false;
+    }
+    const auto urls = mimeData->urls();
+    return std::any_of( urls.cbegin(), urls.cend(),
+                        []( const QUrl& url ) { return url.isLocalFile(); } );
+}
+
+int LogPane::dropIndex( const QPoint& position ) const
+{
+    auto* bar = tabs_->tabBar();
+    if ( !tabs_->isVisible() || !bar->isVisible() ) {
+        return -1;
+    }
+    const auto onBar = bar->mapFrom( this, position );
+    if ( !bar->rect().contains( onBar ) ) {
+        return -1;
+    }
+    const auto tab = bar->tabAt( onBar );
+    if ( tab < 0 ) {
+        return -1;
+    }
+    // Before the tab under the cursor, or after it past its middle.
+    return onBar.x() > bar->tabRect( tab ).center().x() ? tab + 1 : tab;
+}
+
+void LogPane::dragEnterEvent( QDragEnterEvent* event )
+{
+    if ( acceptsDrag( event->mimeData() ) ) {
+        event->setDropAction( event->mimeData()->hasFormat( QLatin1String( TabDragMimeType ) )
+                                  ? Qt::MoveAction
+                                  : Qt::CopyAction );
+        event->accept();
+        return;
+    }
+    event->ignore();
+}
+
+void LogPane::dragMoveEvent( QDragMoveEvent* event )
+{
+    if ( acceptsDrag( event->mimeData() ) ) {
+        event->setDropAction( event->mimeData()->hasFormat( QLatin1String( TabDragMimeType ) )
+                                  ? Qt::MoveAction
+                                  : Qt::CopyAction );
+        event->accept();
+        return;
+    }
+    event->ignore();
+}
+
+void LogPane::dropEvent( QDropEvent* event )
+{
+    if ( !acceptsDrag( event->mimeData() ) ) {
+        event->ignore();
+        return;
+    }
+    const auto tabId = draggedTabId( event->mimeData(), window() );
+    if ( !tabId.isEmpty() ) {
+        event->setDropAction( Qt::MoveAction );
+        event->accept();
+        Q_EMIT tabDropped( tabId, this, dropIndex( event->position().toPoint() ) );
+        return;
+    }
+    QStringList paths;
+    for ( const auto& url : event->mimeData()->urls() ) {
+        if ( url.isLocalFile() ) {
+            paths.append( url.toLocalFile() );
+        }
+    }
+    event->setDropAction( Qt::CopyAction );
+    event->accept();
+    Q_EMIT filesDropped( this, paths );
 }
 
 void LogPane::setPaneId( const QString& paneId )
@@ -361,8 +448,8 @@ void LogPane::setPaneId( const QString& paneId )
 void LogPane::retranslate()
 {
     placeholder_->setText(
-        tr( "Empty pane.\nOpen a file here, or move a tab here with its menu Move to Pane.\n"
-            "Right-click here for more pane commands." ) );
+        tr( "Empty pane.\nDrop a file or drag a tab here, open a file here, or move a tab here "
+            "with its menu Move to Pane.\nRight-click here for more pane commands." ) );
 }
 
 void LogPane::changeEvent( QEvent* event )
@@ -586,6 +673,8 @@ void LogPaneArea::connectPane( LogPane* pane )
             contextMenuExtension_( menu, pane, localIndex );
         }
     } );
+    connect( pane, &LogPane::tabDropped, this, &LogPaneArea::tabDropped );
+    connect( pane, &LogPane::filesDropped, this, &LogPaneArea::filesDropped );
     connect( pane, &LogPane::emptyContextMenuRequested, this,
              [ this ]( LogPane* emptyPane, const QPoint& globalPosition ) {
                  if ( !emptyPaneMenuExtension_ ) {

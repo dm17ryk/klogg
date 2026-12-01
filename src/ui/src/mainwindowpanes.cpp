@@ -353,7 +353,7 @@ LogPane* MainWindow::splitPane( LogPane* pane, Qt::Orientation orientation )
     return created;
 }
 
-bool MainWindow::moveTabToPane( const QString& tabId, LogPane* target )
+bool MainWindow::moveTabToPane( const QString& tabId, LogPane* target, int position )
 {
     const auto index = paneArea_->findTabById( tabId );
     const auto ref = paneArea_->tabRef( index );
@@ -363,10 +363,12 @@ bool MainWindow::moveTabToPane( const QString& tabId, LogPane* target )
     }
 
     if ( ref.pane != target ) {
-        const auto moved = paneArea_->moveTab( ref.pane, ref.index, target );
+        const auto moved = paneArea_->moveTab( ref.pane, ref.index, target, position );
         if ( moved < 0 ) {
             return false;
         }
+        LOG_INFO << "Tab moved to pane: tab_id=" << tabId << " pane=" << paneArea_->paneIndexOf( target )
+                 << " position=" << position;
     }
 
     paneArea_->setCurrentIndex( paneArea_->findTabById( tabId ) );
@@ -375,6 +377,18 @@ bool MainWindow::moveTabToPane( const QString& tabId, LogPane* target )
     updatePaneActions();
     focusCurrentTab( *paneArea_ );
     return true;
+}
+
+void MainWindow::openFilesInPane( LogPane* pane, const QStringList& paths )
+{
+    if ( pane == nullptr || paneArea_->paneIndexOf( pane ) < 0 ) {
+        return;
+    }
+    // New tabs open in the active pane: the pane the files were dropped on.
+    paneArea_->setActivePane( pane );
+    for ( const auto& path : paths ) {
+        loadFile( path );
+    }
 }
 
 LogPane* MainWindow::moveTabToNewPane( const QString& tabId, Qt::Orientation orientation )

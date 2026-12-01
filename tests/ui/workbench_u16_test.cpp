@@ -25,11 +25,16 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QLabel>
 #include <QMenu>
+#include <QMimeData>
+#include <QUrl>
 #include <QToolButton>
 
 #include <QFile>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -1237,4 +1242,138 @@ TEST_CASE( "narrow_pane_search_bar: a narrow pane folds buttons, keeps the patte
     CHECK( keep->isHidden() );
     CHECK( pattern->width() >= pattern->minimumWidth() );
     CHECK( pattern->minimumWidth() >= pattern->fontMetrics().averageCharWidth() * 15 );
+}
+
+namespace {
+// Sends a drag over `pane` and a drop at `position` (pane coordinates), as Qt does when the
+// mouse is released there. Returns whether the pane accepted the drag.
+bool dropOnPane( LogPane* pane, const QPoint& position, QMimeData* mimeData, Qt::DropAction action )
+{
+    QDragEnterEvent enter( position, action, mimeData, Qt::LeftButton, Qt::NoModifier );
+    QApplication::sendEvent( pane, &enter );
+    if ( !enter.isAccepted() ) {
+        return false;
+    }
+    QDropEvent drop( QPointF( position ), action, mimeData, Qt::LeftButton, Qt::NoModifier );
+    QApplication::sendEvent( pane, &drop );
+    return drop.isAccepted();
+}
+
+// The position of `pane`'s tab `index`, left or right of its middle, in pane coordinates.
+// Waits until a pane's tab row is shown and laid out, so tab positions are where they are drawn.
+bool tabBarLaidOut( LogPane* pane )
+{
+    return waitUiState( [ pane ] {
+        auto* bar = pane->tabs()->tabBar();
+        return bar->isVisible() && bar->count() > 0 && bar->width() > 0
+               && bar->rect().contains( bar->tabRect( 0 ).center() );
+    } );
+}
+
+// A pane's tabs by file name, for messages.
+std::string paneNames( const LogPane* pane )
+{
+    QStringList names;
+    for ( const auto& path : panePaths( pane ) ) {
+        names.append( QFileInfo( path ).fileName() );
+    }
+    return names.join( ',' ).toStdString();
+}
+
+QPoint tabPosition( LogPane* pane, int index, bool rightHalf )
+{
+    auto* bar = pane->tabs()->tabBar();
+    const auto rect = bar->tabRect( index );
+    const QPoint onBar( rightHalf ? rect.right() - 2 : rect.left() + 2, rect.center().y() );
+    return bar->mapTo( pane, onBar );
+}
+} // namespace
+
+TEST_CASE( "drag_and_drop: tabs dragged onto another pane move there, files dropped open there",
+           "[ui][workbench][U16][U16c]" )
+{
+    SessionRestoreGuard restoreSession;
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto a = writeLog( directory, "a.log" );
+    const auto b = writeLog( directory, "b.log" );
+    const auto c = writeLog( directory, "c.log" );
+    const auto d = writeLog( directory, "d.log" );
+    PaneFixture fixture( "U16DragDrop" );
+    auto& window = fixture.window();
+    const auto tabA = fixture.open( a );
+    const auto tabB = fixture.open( b );
+    const auto tabC = fixture.open( c );
+    auto* first = window.panes().front();
+    auto* second = window.splitPane( first, Qt::Horizontal );
+    REQUIRE( second != nullptr );
+    REQUIRE( paneTabIds( second ).isEmpty() );
+
+    // A tab dropped on the empty pane moves there with its tab id, and that pane becomes active.
+    std::unique_ptr<QMimeData> dragB( tabDragMimeData( tabB, &window ) );
+    REQUIRE( dropOnPane( second, second->rect().center(), dragB.get(), Qt::MoveAction ) );
+    CHECK( paneTabIds( second ) == QStringList{ tabB } );
+    CHECK( paneTabIds( first ) == QStringList{ tabA, tabC } );
+    CHECK( window.activePane() == second );
+    CHECK( fixture.currentTabId() == tabB );
+
+    // Dropped on the pane body it goes to the end; on a tab, before or after it by side.
+    std::unique_ptr<QMimeData> dragA( tabDragMimeData( tabA, &window ) );
+    REQUIRE( dropOnPane( second, second->rect().center(), dragA.get(), Qt::MoveAction ) );
+    REQUIRE( paneTabIds( second ) == QStringList{ tabB, tabA } );
+    REQUIRE( tabBarLaidOut( second ) );
+    std::unique_ptr<QMimeData> dragC( tabDragMimeData( tabC, &window ) );
+    REQUIRE( dropOnPane( second, tabPosition( second, 0, false ), dragC.get(), Qt::MoveAction ) );
+    CHECK( paneTabIds( second ) == QStringList{ tabC, tabB, tabA } );
+    CHECK( paneTabIds( first ).isEmpty() );
+
+    // Into the emptied first pane, then back right of tab C's middle: after C.
+    std::unique_ptr<QMimeData> toFirst( tabDragMimeData( tabA, &window ) );
+    REQUIRE( dropOnPane( first, first->rect().center(), toFirst.get(), Qt::MoveAction ) );
+    CHECK( paneTabIds( first ) == QStringList{ tabA } );
+    CHECK( paneTabIds( second ) == QStringList{ tabC, tabB } );
+    REQUIRE( tabBarLaidOut( second ) );
+    std::unique_ptr<QMimeData> afterC( tabDragMimeData( tabA, &window ) );
+    REQUIRE( dropOnPane( second, tabPosition( second, 0, true ), afterC.get(), Qt::MoveAction ) );
+    CHECK( paneTabIds( second ) == QStringList{ tabC, tabA, tabB } );
+    // Both back to the first pane.
+    std::unique_ptr<QMimeData> backA( tabDragMimeData( tabA, &window ) );
+    REQUIRE( dropOnPane( first, first->rect().center(), backA.get(), Qt::MoveAction ) );
+    std::unique_ptr<QMimeData> backB( tabDragMimeData( tabB, &window ) );
+    REQUIRE( dropOnPane( first, first->rect().center(), backB.get(), Qt::MoveAction ) );
+    CHECK( paneTabIds( first ) == QStringList{ tabA, tabB } );
+    CHECK( paneTabIds( second ) == QStringList{ tabC } );
+
+    // A pane refuses its own tab (the tab bar reorders it), a tab of another window and a drag
+    // that is neither a tab nor local files.
+    std::unique_ptr<QMimeData> own( tabDragMimeData( tabC, &window ) );
+    CHECK_FALSE( dropOnPane( second, second->rect().center(), own.get(), Qt::MoveAction ) );
+    QWidget otherWindow;
+    std::unique_ptr<QMimeData> foreign( tabDragMimeData( tabA, &otherWindow ) );
+    CHECK_FALSE( dropOnPane( second, second->rect().center(), foreign.get(), Qt::MoveAction ) );
+    QMimeData text;
+    text.setText( "not a tab" );
+    CHECK_FALSE( dropOnPane( second, second->rect().center(), &text, Qt::CopyAction ) );
+    // A remote address is not a file of a pane (the window, which takes any address list, opens
+    // nothing for it).
+    QMimeData remote;
+    remote.setUrls( { QUrl( "https://example.com/x.log" ) } );
+    dropOnPane( second, second->rect().center(), &remote, Qt::CopyAction );
+    CHECK( fixture.tabs().size() == 3 );
+    CHECK( paneTabIds( first ) == QStringList{ tabA, tabB } );
+    CHECK( paneTabIds( second ) == QStringList{ tabC } );
+
+    // Local files dropped on a pane open in that pane.
+    QMimeData files;
+    files.setUrls( { QUrl::fromLocalFile( d ) } );
+    REQUIRE( dropOnPane( second, second->rect().center(), &files, Qt::CopyAction ) );
+    REQUIRE( waitUiState( [ & ] { return !fixture.tabIdForPath( d ).isEmpty(); } ) );
+    CHECK( window.paneForTabId( fixture.tabIdForPath( d ) ) == second );
+    CHECK( window.activePane() == second );
+    // A file already open is shown where it is, not opened twice.
+    QMimeData again;
+    again.setUrls( { QUrl::fromLocalFile( a ) } );
+    REQUIRE( dropOnPane( second, second->rect().center(), &again, Qt::CopyAction ) );
+    CHECK( fixture.tabs().size() == 4 );
+    CHECK( window.paneForTabId( tabA ) == first );
 }

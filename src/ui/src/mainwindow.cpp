@@ -620,6 +620,15 @@ MainWindow::MainWindow( WindowSession session )
              &MainWindow::currentTabChanged );
     connect( paneArea_, &LogPaneArea::layoutChanged, this, &MainWindow::updatePaneActions );
     connect( paneArea_, &LogPaneArea::activePaneChanged, this, &MainWindow::updatePaneActions );
+    // U16c: a tab dragged onto another pane moves there; files dropped on a pane open in it.
+    connect( paneArea_, &LogPaneArea::tabDropped, this,
+             [ this ]( const QString& tabId, LogPane* pane, int index ) {
+                 moveTabToPane( tabId, pane, index );
+             } );
+    connect( paneArea_, &LogPaneArea::filesDropped, this,
+             [ this ]( LogPane* pane, const QStringList& paths ) {
+                 openFilesInPane( pane, paths );
+             } );
     paneArea_->setTabContextMenuExtension(
         [ this ]( QMenu& menu, LogPane* pane, int index ) {
             extendTabContextMenu( menu, pane, index );
