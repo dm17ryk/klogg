@@ -46,10 +46,12 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFuture>
 #include <QFutureWatcher>
 #include <QSet>
 #include <QSettings>
+#include <QThread>
 #include <QtConcurrent>
 
 #include <simdutf.h>
@@ -374,9 +376,12 @@ bool HighlighterSet::isCompilePending() const
 
 void HighlighterSet::waitForCompilation() const
 {
-    // The result is delivered on this thread's event loop.
-    while ( isCompilePending() ) {
-        QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+    // The result is delivered on this thread's event loop. Bounded: a test fails, never hangs.
+    QElapsedTimer timer;
+    timer.start();
+    while ( isCompilePending() && timer.elapsed() < 60000 ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents );
+        QThread::msleep( 5 );
     }
     takeFinishedCompilation();
 }

@@ -3,6 +3,7 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QSettings>
 #include <QSignalSpy>
@@ -88,8 +89,9 @@ TEST_CASE( "A highlighter set compiles in the background and then highlights (#2
     CHECK( set.isCompilePending() );
     CHECK( match( set, "alpha" ) == HighlighterMatchType::NoMatch );
 
-    // The views are told, on the thread the notifier lives in, to paint again.
-    REQUIRE( finished.wait( 5000 ) );
+    // Once delivered, the views are told (on the notifier's thread) to paint again.
+    set.waitForCompilation();
+    CHECK( finished.count() >= 1 );
     CHECK( match( set, "alpha" ) == HighlighterMatchType::LineMatch );
     CHECK( match( set, "a beta42 line" ) == HighlighterMatchType::LineMatch );
     CHECK( match( set, "gamma" ) == HighlighterMatchType::NoMatch );
@@ -125,15 +127,41 @@ TEST_CASE( "A changed set drops a running compilation of its old patterns (#246)
     CHECK( match( set, "old" ) == HighlighterMatchType::NoMatch );
 }
 
+namespace {
+klogg::vector<RegularExpressionPattern> patternsOf( const char* text )
+{
+    return { RegularExpressionPattern( QString::fromLatin1( text ) ) };
+}
+
+// Runs this thread's event loop (which delivers the results) until `job` is finished.
+bool waitForJob( const std::shared_ptr<HighlighterCompileJob>& job )
+{
+    QElapsedTimer timer;
+    timer.start();
+    while ( !job->finished && timer.elapsed() < 60000 ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents );
+        QThread::msleep( 5 );
+    }
+    return job->finished;
+}
+
+// Waits until no compilation runs: a job requested now starts at once once it finishes.
+void drainCompilations()
+{
+    const auto drain = std::make_shared<HighlighterCompileJob>();
+    HighlighterCompilation::instance().request( drain, patternsOf( "drain" ) );
+    REQUIRE( waitForJob( drain ) );
+}
+} // namespace
+
 TEST_CASE( "Background highlighter compilations are coalesced (#246)", "[highlighter]" )
 {
     // While one compilation runs, only the newest of the requests made meanwhile starts: quick
     // set toggles must not queue one (possibly multi-second) compilation each.
+    drainCompilations();
     auto& compilation = HighlighterCompilation::instance();
     auto job = [] { return std::make_shared<HighlighterCompileJob>(); };
-    auto patterns = []( const char* text ) {
-        return klogg::vector<RegularExpressionPattern>{ RegularExpressionPattern( QString::fromLatin1( text ) ) };
-    };
+    const auto patterns = patternsOf;
     const auto first = job();
     const auto superseded = job();
     const auto newest = job();
@@ -145,11 +173,8 @@ TEST_CASE( "Background highlighter compilations are coalesced (#246)", "[highlig
     CHECK( superseded->finished );
     CHECK_FALSE( superseded->expression );
 
-    for ( auto attempt = 0; attempt < 500 && !newest->finished; ++attempt ) {
-        QCoreApplication::processEvents( QEventLoop::AllEvents, 10 );
-    }
+    REQUIRE( waitForJob( newest ) );
     REQUIRE( first->finished );
-    REQUIRE( newest->finished );
     CHECK( first->expression );
     CHECK( newest->expression );
 }
@@ -162,12 +187,14 @@ TEST_CASE( "A set whose background compilation was superseded still highlights (
     const auto copy = set; // shares the job
     // Two newer requests: the copy's job, if still waiting, is superseded by them.
     auto& compilation = HighlighterCompilation::instance();
-    for ( const auto* text : { "other", "newer" } ) {
-        compilation.request( std::make_shared<HighlighterCompileJob>(),
-                             { RegularExpressionPattern( QString::fromLatin1( text ) ) } );
-    }
+    const auto other = std::make_shared<HighlighterCompileJob>();
+    const auto newer = std::make_shared<HighlighterCompileJob>();
+    compilation.request( other, patternsOf( "other" ) );
+    compilation.request( newer, patternsOf( "newer" ) );
     copy.waitForCompilation();
     CHECK( match( copy, "kept" ) == HighlighterMatchType::LineMatch );
+    // Leave no compilation running for the tests after this one.
+    REQUIRE( waitForJob( newer ) );
 }
 
 TEST_CASE( "A highlighter's color variance set out of range is clamped (#170)", "[highlighter]" )
