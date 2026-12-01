@@ -29,6 +29,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -830,6 +831,134 @@ TEST_CASE( "view_tooltips_stay_while_a_followed_file_grows", "[ui][previewhover]
     // Leaving the cell for the text of its line ends it.
     moveMouse( filtered, QPoint( filtered->viewport()->width() / 2, cellPoint.y() ) );
     REQUIRE( toolTipEnds( label ) );
+}
+
+TEST_CASE( "new_tab_views_show_scroll_bars_without_a_resize", "[ui][issue243]" )
+{
+    // A new tab comes to the front at once, empty, and its lines arrive later; nothing resizes
+    // it. Both its views get their vertical scroll bar as soon as their lines no longer fit,
+    // with and without text wrap (taken from the settings, as in the app), also while the file
+    // grows as a live capture does.
+    const bool wrap = GENERATE( false, true );
+    INFO( "wrap=" << wrap );
+    const auto wrapSetting = Configuration::get().useTextWrap();
+    Configuration::get().setUseTextWrap( wrap );
+    const auto restoreWrap = qScopeGuard( [ wrapSetting ] {
+        Configuration::get().setUseTextWrap( wrapSetting );
+    } );
+    QTemporaryFile file{ "crawler_new_tab_scroll_XXXXXX" };
+    REQUIRE( file.open() );
+    const auto writeLines = [ & ]( int first, int count ) {
+        for ( int line = first; line < first + count; ++line )
+            file.write( ( line % 3 ? QByteArray( "noise " ) : QByteArray( "MATCH " ) )
+                        + QByteArray::number( line ) + ' ' + QByteArray( 120, 'z' ) + '\n' );
+        file.flush();
+    };
+    writeLines( 0, 300 );
+
+    Session session;
+    QTabWidget tabs;
+    tabs.resize( 1000, 700 );
+    tabs.addTab( new QWidget, QStringLiteral( "current" ) );
+    tabs.show();
+    QTest::qWait( 50 );
+    CrawlerWidgetVisitor visitor;
+    visitor.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    tabs.addTab( visitor.crawler.get(), QStringLiteral( "new" ) );
+    tabs.setCurrentWidget( visitor.crawler.get() );
+    REQUIRE( waitUiState( [ & ] { return visitor.isLoadingFinished(); } ) );
+    REQUIRE( visitor.crawler->isTextWrapEnabled() == wrap );
+    visitor.disableBooleanCombinationMode();
+    visitor.enableRegexSearch();
+    visitor.setAutoRefresh( true );
+    visitor.setSearchPattern( "MATCH" );
+    visitor.runSearch();
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 100_lcount; } ) );
+    auto* main = visitor.crawler->findChild<LogMainView*>( "logMainView" );
+    auto* filtered = visitor.activeFilteredView();
+    REQUIRE( main != nullptr );
+    REQUIRE( filtered != nullptr );
+
+    const auto barsShown = [ & ] {
+        return main->verticalScrollBar()->maximum() > 0
+               && main->verticalScrollBar()->isVisible()
+               && filtered->verticalScrollBar()->maximum() > 0
+               && filtered->verticalScrollBar()->isVisible();
+    };
+    const auto describe = [ & ] {
+        return "main max=" + std::to_string( main->verticalScrollBar()->maximum() )
+               + " visible=" + std::to_string( main->verticalScrollBar()->isVisible() )
+               + " filtered max=" + std::to_string( filtered->verticalScrollBar()->maximum() )
+               + " visible=" + std::to_string( filtered->verticalScrollBar()->isVisible() );
+    };
+    {
+        const auto shown = waitUiState( barsShown );
+        INFO( describe() );
+        CHECK( shown );
+    }
+
+    // Growing like a live capture, still without a resize.
+    Q_EMIT visitor.crawler->followSet( true );
+    writeLines( 300, 60 );
+    visitor.reportFileChanged( file.fileName() );
+    REQUIRE( waitUiState( [ & ] { return visitor.getLogFilteredNbLines() == 120_lcount; } ) );
+    {
+        const auto shown = waitUiState( barsShown );
+        INFO( describe() );
+        CHECK( shown );
+    }
+}
+
+TEST_CASE( "scroll_to_top_reaches_the_first_row_past_a_long_wrapped_record", "[ui][issue255]" )
+{
+    // #255: with text wrap on, "Scroll to top" from a few lines down stepped back through the
+    // visual rows. A record above that is still being laid out (it wraps over more rows than the
+    // view shows) stopped the step at its end, so the view did not reach the first row.
+    QTemporaryFile file{ "crawler_scroll_top_XXXXXX" };
+    REQUIRE( file.open() );
+    // Hundreds of rows: more than the view shows, so it is laid out in slices, and few enough
+    // that the slices end soon after the view moves to it.
+    file.write( "first " + QByteArray( 40000, 'y' ) + '\n' );
+    // Enough short lines that the view's tail, which is laid out too, never reaches the first.
+    for ( int line = 1; line < 400; ++line )
+        file.write( "short " + QByteArray::number( line ) + '\n' );
+    file.flush();
+
+    Session session;
+    CrawlerWidgetVisitor visitor;
+    visitor.crawler.reset( static_cast<CrawlerWidget*>(
+        session.open( file.fileName(), [] { return new CrawlerWidget(); } ) ) );
+    REQUIRE( waitUiState( [ & ] { return visitor.isLoadingFinished(); } ) );
+    visitor.disableTextWrap();
+    visitor.resizeAndShow( 800, 600 );
+    auto* main = visitor.crawler->findChild<LogMainView*>( "logMainView" );
+    REQUIRE( main != nullptr );
+    auto* bar = main->verticalScrollBar();
+    // A few lines down, then wrap: the first record is above the view and not laid out yet
+    // (only the top and the tail are), and the top of the range is a small move away.
+    bar->setValue( 5 );
+    visitor.render();
+    REQUIRE( main->getTopLine().get() == 5u );
+    visitor.enableTextWrap();
+    visitor.render();
+    REQUIRE( main->getTopLine().get() == 5u );
+    const auto page = main->viewport()->height() / main->fontMetrics().height();
+    INFO( "value=" << bar->value() << " page=" << page );
+    REQUIRE( bar->value() > 0 );
+    REQUIRE( bar->value() <= 3 * page );
+
+    // The scroll bar's "Scroll to top".
+    bar->triggerAction( QAbstractSlider::SliderToMinimum );
+    visitor.render();
+    // The first record is laid out in slices now; when they end, the stepping code moved the
+    // view to the record's last row. Nothing marks "nothing moved", so the test gives the
+    // slices time to end, then checks that the view is still at the first row.
+    QTest::qWait( 1500 );
+    visitor.render();
+    INFO( "after: value=" << bar->value() << " top=" << main->getTopLine().get() );
+    CHECK( main->getTopLine().get() == 0u );
+    CHECK( bar->value() == 0 );
 }
 
 TEST_CASE( "filtered_scroll_bar_follows_growing_wrapped_results", "[ui][issue243]" )
