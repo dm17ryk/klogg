@@ -2,6 +2,8 @@
 #include <catch2/catch.hpp>
 
 #include <QColor>
+#include <QCoreApplication>
+#include <QEventLoop>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStringList>
@@ -80,18 +82,11 @@ TEST_CASE( "A highlighter set compiles in the background and then highlights (#2
     QSignalSpy finished( &HighlighterCompilation::instance(), &HighlighterCompilation::finished );
 
     set.compileInBackground();
-    // Until the compilation is done a line is not highlighted, and nothing compiles here.
-    for ( auto pending = true; pending; ) {
-        // The compilation can finish between the two calls: only a match while it was still
-        // running before the call would mean a compilation on this thread.
-        const auto wasPending = set.isCompilePending();
-        const auto result = match( set, "alpha" );
-        if ( wasPending && result != HighlighterMatchType::NoMatch ) {
-            CHECK_FALSE( set.isCompilePending() );
-        }
-        pending = result == HighlighterMatchType::NoMatch;
-        QThread::msleep( 1 );
-    }
+    // The result arrives through this thread's event loop: until then a line is not
+    // highlighted, however long the worker took, and nothing compiles on this thread.
+    QThread::msleep( 50 );
+    CHECK( set.isCompilePending() );
+    CHECK( match( set, "alpha" ) == HighlighterMatchType::NoMatch );
 
     // The views are told, on the thread the notifier lives in, to paint again.
     REQUIRE( finished.wait( 5000 ) );
@@ -128,6 +123,51 @@ TEST_CASE( "A changed set drops a running compilation of its old patterns (#246)
     set.waitForCompilation();
     CHECK( match( set, "new" ) == HighlighterMatchType::LineMatch );
     CHECK( match( set, "old" ) == HighlighterMatchType::NoMatch );
+}
+
+TEST_CASE( "Background highlighter compilations are coalesced (#246)", "[highlighter]" )
+{
+    // While one compilation runs, only the newest of the requests made meanwhile starts: quick
+    // set toggles must not queue one (possibly multi-second) compilation each.
+    auto& compilation = HighlighterCompilation::instance();
+    auto job = [] { return std::make_shared<HighlighterCompileJob>(); };
+    auto patterns = []( const char* text ) {
+        return klogg::vector<RegularExpressionPattern>{ RegularExpressionPattern( QString::fromLatin1( text ) ) };
+    };
+    const auto first = job();
+    const auto superseded = job();
+    const auto newest = job();
+    compilation.request( first, patterns( "first" ) );
+    compilation.request( superseded, patterns( "second" ) );
+    compilation.request( newest, patterns( "third" ) );
+
+    // The superseded request is done at once, without a result (its owner compiles on demand).
+    CHECK( superseded->finished );
+    CHECK_FALSE( superseded->expression );
+
+    for ( auto attempt = 0; attempt < 500 && !newest->finished; ++attempt ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents, 10 );
+    }
+    REQUIRE( first->finished );
+    REQUIRE( newest->finished );
+    CHECK( first->expression );
+    CHECK( newest->expression );
+}
+
+TEST_CASE( "A set whose background compilation was superseded still highlights (#246)",
+           "[highlighter]" )
+{
+    const auto set = makeSet( { "kept" } );
+    set.compileInBackground();
+    const auto copy = set; // shares the job
+    // Two newer requests: the copy's job, if still waiting, is superseded by them.
+    auto& compilation = HighlighterCompilation::instance();
+    for ( const auto* text : { "other", "newer" } ) {
+        compilation.request( std::make_shared<HighlighterCompileJob>(),
+                             { RegularExpressionPattern( QString::fromLatin1( text ) ) } );
+    }
+    copy.waitForCompilation();
+    CHECK( match( copy, "kept" ) == HighlighterMatchType::LineMatch );
 }
 
 TEST_CASE( "A highlighter's color variance set out of range is clamped (#170)", "[highlighter]" )

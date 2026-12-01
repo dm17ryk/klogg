@@ -126,6 +126,8 @@ class Highlighter {
 
 enum class HighlighterMatchType { NoMatch, WordMatch, LineMatch };
 
+struct HighlighterCompileJob;
+
 // Represents an ordered set of filters to be applied to each line displayed.
 class HighlighterSet {
   public:
@@ -190,18 +192,40 @@ class HighlighterSet {
     mutable QVector<int> compiledPatternToHighlighterIndex_;
     mutable QString compiledPatternSignature_;
 
-    struct PendingCompilation;
-    mutable std::shared_ptr<PendingCompilation> pendingCompilation_;
+    mutable std::shared_ptr<HighlighterCompileJob> pendingCompilation_;
 };
 
-// Tells the views that a background highlighter compilation finished (#246), on the GUI thread.
+// One background compilation of a highlighter set (#246); read and written on the GUI thread.
+struct HighlighterCompileJob {
+    QString signature;
+    QVector<int> patternToHighlighterIndex;
+    // Set when finished; empty when the job failed or was superseded before it started.
+    std::shared_ptr<MultiRegularExpression> expression;
+    bool finished = false;
+};
+
+// Runs the background highlighter compilations, one at a time, and tells the views when one
+// finished (#246), on the GUI thread.
 class HighlighterCompilation final : public QObject {
     Q_OBJECT
   public:
     static HighlighterCompilation& instance();
 
+    // Compiles `patterns` into `job` now, or once the running compilation ends; a request still
+    // waiting then is superseded (finished without a result) and never compiled.
+    void request( std::shared_ptr<HighlighterCompileJob> job,
+                  klogg::vector<RegularExpressionPattern> patterns );
+
   Q_SIGNALS:
     void finished();
+
+  private:
+    void start( std::shared_ptr<HighlighterCompileJob> job,
+                klogg::vector<RegularExpressionPattern> patterns );
+
+    bool running_ = false;
+    std::shared_ptr<HighlighterCompileJob> next_;
+    klogg::vector<RegularExpressionPattern> nextPatterns_;
 
   private:
     HighlighterCompilation() = default;

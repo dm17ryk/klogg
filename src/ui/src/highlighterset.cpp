@@ -322,12 +322,6 @@ HighlighterSet::validPatterns( QVector<int>& highlighterIndexes ) const
     return patterns;
 }
 
-struct HighlighterSet::PendingCompilation {
-    QString signature;
-    QVector<int> patternToHighlighterIndex;
-    QFuture<std::shared_ptr<MultiRegularExpression>> result;
-};
-
 void HighlighterSet::compile() const
 {
     auto signature = patternSignature();
@@ -335,11 +329,9 @@ void HighlighterSet::compile() const
         LOG_DEBUG << "Reusing compiled highlighter set " << name_;
         return;
     }
-    // A compilation of the same patterns already runs: take its result rather than compiling
-    // them again.
-    if ( pendingCompilation_ && pendingCompilation_->signature == signature ) {
-        pendingCompilation_->result.waitForFinished();
-        takeFinishedCompilation();
+    // A finished background compilation of the same patterns: take it rather than compiling.
+    if ( pendingCompilation_ && pendingCompilation_->signature == signature
+         && takeFinishedCompilation() && compiledExpression_ ) {
         return;
     }
 
@@ -360,9 +352,9 @@ void HighlighterSet::compileInBackground() const
     }
 
     invalidateCompiled();
-    auto pending = std::make_shared<PendingCompilation>();
-    pending->signature = std::move( signature );
-    auto patterns = validPatterns( pending->patternToHighlighterIndex );
+    auto job = std::make_shared<HighlighterCompileJob>();
+    job->signature = std::move( signature );
+    auto patterns = validPatterns( job->patternToHighlighterIndex );
     if ( patterns.empty() ) {
         // Nothing to compile on a worker (and nothing for the accelerated engine to accept).
         compile();
@@ -371,53 +363,40 @@ void HighlighterSet::compileInBackground() const
 
     LOG_INFO << "Compiling highlighter set " << name_ << " in the background, patterns="
              << patterns.size();
-    // The worker touches no QObject: a watcher owned by the notifier, on this (GUI) thread,
-    // reports the end; at exit it is destroyed with the notifier while the worker may still run.
-    pending->result = QtConcurrent::run( [ compiledPatterns = std::move( patterns ) ]() {
-        return std::make_shared<MultiRegularExpression>( compiledPatterns );
-    } );
-    auto& notifier = HighlighterCompilation::instance();
-    auto* watcher = new QFutureWatcher<std::shared_ptr<MultiRegularExpression>>( &notifier );
-    QObject::connect( watcher, &QFutureWatcherBase::finished, &notifier, [ watcher, &notifier ]() {
-        Q_EMIT notifier.finished();
-        watcher->deleteLater();
-    } );
-    watcher->setFuture( pending->result );
-    pendingCompilation_ = std::move( pending );
+    pendingCompilation_ = job;
+    HighlighterCompilation::instance().request( std::move( job ), std::move( patterns ) );
 }
 
 bool HighlighterSet::isCompilePending() const
 {
-    return pendingCompilation_ != nullptr && !pendingCompilation_->result.isFinished();
+    return pendingCompilation_ != nullptr && !pendingCompilation_->finished;
 }
 
 void HighlighterSet::waitForCompilation() const
 {
-    if ( pendingCompilation_ ) {
-        pendingCompilation_->result.waitForFinished();
-        takeFinishedCompilation();
+    // The result is delivered on this thread's event loop.
+    while ( isCompilePending() ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
     }
+    takeFinishedCompilation();
 }
 
 bool HighlighterSet::takeFinishedCompilation() const
 {
-    if ( !pendingCompilation_ || !pendingCompilation_->result.isFinished() ) {
+    if ( !pendingCompilation_ || !pendingCompilation_->finished ) {
         return false;
     }
 
-    // Copies of the set share the pending compilation: each takes the result for itself.
-    try {
-        compiledExpression_ = pendingCompilation_->result.result();
-    } catch ( const std::exception& error ) {
-        // Never let a worker's failure escape into painting: compile here instead.
-        LOG_ERROR << "Background highlighter compilation failed: " << error.what();
-        pendingCompilation_.reset();
+    // Copies of the set share the job: each takes the result for itself.
+    const auto job = std::move( pendingCompilation_ );
+    if ( !job->expression ) {
+        // Superseded before it started, or failed: compile here instead.
         compile();
         return true;
     }
-    compiledPatternToHighlighterIndex_ = pendingCompilation_->patternToHighlighterIndex;
-    compiledPatternSignature_ = pendingCompilation_->signature;
-    pendingCompilation_.reset();
+    compiledExpression_ = job->expression;
+    compiledPatternToHighlighterIndex_ = job->patternToHighlighterIndex;
+    compiledPatternSignature_ = job->signature;
     return true;
 }
 
@@ -426,7 +405,6 @@ void HighlighterSet::invalidateCompiled() const
     compiledExpression_.reset();
     compiledPatternToHighlighterIndex_.clear();
     compiledPatternSignature_.clear();
-    // A running compilation is abandoned (it finishes on its own; its result is dropped).
     pendingCompilation_.reset();
 }
 
@@ -434,7 +412,7 @@ HighlighterCompilation& HighlighterCompilation::instance()
 {
     static HighlighterCompilation* const compilation = [] {
         auto* notifier = new HighlighterCompilation();
-        // Its watchers and signal belong to the GUI thread, whichever thread asks first.
+        // Its watcher and signal belong to the GUI thread, whichever thread asks first.
         if ( auto* application = QCoreApplication::instance() ) {
             notifier->moveToThread( application->thread() );
             notifier->setParent( application );
@@ -442,6 +420,51 @@ HighlighterCompilation& HighlighterCompilation::instance()
         return notifier;
     }();
     return *compilation;
+}
+
+void HighlighterCompilation::request( std::shared_ptr<HighlighterCompileJob> job,
+                                      klogg::vector<RegularExpressionPattern> patterns )
+{
+    if ( running_ ) {
+        // One compilation runs at a time; of the requests made meanwhile only the newest starts
+        // (#246: quick set toggles must not queue one multi-second compilation each).
+        if ( next_ ) {
+            next_->finished = true; // superseded: never compiled, its owner compiles on demand
+        }
+        next_ = std::move( job );
+        nextPatterns_ = std::move( patterns );
+        return;
+    }
+    start( std::move( job ), std::move( patterns ) );
+}
+
+void HighlighterCompilation::start( std::shared_ptr<HighlighterCompileJob> job,
+                                    klogg::vector<RegularExpressionPattern> patterns )
+{
+    running_ = true;
+    // The worker touches no QObject: the watcher, a child of this object on the GUI thread,
+    // reports the end (at exit it is destroyed with this object while the worker may run on).
+    auto future = QtConcurrent::run( [ compiledPatterns = std::move( patterns ) ]() {
+        return std::make_shared<MultiRegularExpression>( compiledPatterns );
+    } );
+    auto* watcher = new QFutureWatcher<std::shared_ptr<MultiRegularExpression>>( this );
+    connect( watcher, &QFutureWatcherBase::finished, this, [ this, watcher, job ]() {
+        try {
+            job->expression = watcher->result();
+        } catch ( const std::exception& error ) {
+            // Never let a worker's failure reach painting: the owner compiles on demand.
+            LOG_ERROR << "Background highlighter compilation failed: " << error.what();
+        }
+        job->finished = true;
+        watcher->deleteLater();
+        running_ = false;
+        if ( next_ ) {
+            auto next = std::move( next_ );
+            start( std::move( next ), std::move( nextPatterns_ ) );
+        }
+        Q_EMIT finished();
+    } );
+    watcher->setFuture( future );
 }
 
 HighlighterMatchType HighlighterSet::matchLine( const QString& line,
