@@ -142,8 +142,8 @@ QString onCatalogBranch( const QString& address, const GitHubCatalogLocation& lo
     if ( query.hasQueryItem( QStringLiteral( "ref" ) ) ) {
         return address;
     }
-    query.addQueryItem( QStringLiteral( "ref" ),
-                        QString::fromLatin1( QUrl::toPercentEncoding( location.branch ) ) );
+    // QUrlQuery takes the value decoded and encodes it itself (Codex review of #253).
+    query.addQueryItem( QStringLiteral( "ref" ), location.branch );
     url.setQuery( query );
     return url.toString( QUrl::FullyEncoded );
 }

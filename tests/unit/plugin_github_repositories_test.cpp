@@ -15,6 +15,8 @@
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QUrl>
+#include <QUrlQuery>
 #include <catch2/catch.hpp>
 
 using namespace cilogg::plugins;
@@ -84,6 +86,18 @@ TEST_CASE( "A GitHub catalog location is the repository, its branch and the cata
     CHECK( onCatalogBranch( "https://api.github.com/repos/o/p/contents/x.zip",
                             *parseGitHubCatalog( "https://github.com/o/p", "", "" ).location )
            == "https://api.github.com/repos/o/p/contents/x.zip" );
+    // A branch with characters a query encodes is encoded once: GitHub reads the branch itself.
+    for ( const auto* branch : { "release/1.x", "feature+one", "a&b=c" } ) {
+        INFO( branch );
+        const auto at = parseGitHubCatalog( "https://github.com/o/p", QString::fromLatin1( branch ), "" );
+        REQUIRE( at.location );
+        const QUrl result( onCatalogBranch( "https://api.github.com/repos/o/p/contents/x.zip", *at.location ) );
+        CHECK( QUrlQuery( result ).queryItemValue( "ref", QUrl::FullyDecoded ) == QString::fromLatin1( branch ) );
+        CHECK_FALSE( result.toString( QUrl::FullyEncoded ).contains( "%25" ) );
+        // The catalog address carries the same branch.
+        CHECK( QUrlQuery( QUrl( at.location->contentsAddress() ) ).queryItemValue( "ref", QUrl::FullyDecoded )
+               == QString::fromLatin1( branch ) );
+    }
 }
 
 TEST_CASE( "GitHub repositories are added with an address, a branch and a catalog path",
