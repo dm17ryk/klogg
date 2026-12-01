@@ -72,7 +72,7 @@ QString PluginManager::persistSettings()
 QString PluginManager::tokenKey( const QString& repositoryId ) const
 {
     const auto record = repositories_.find( repositoryId );
-    return record && record->isAzureDevOps() ? tokenKeyFor( *record ) : QString{};
+    return record && record->signsIn() ? tokenKeyFor( *record ) : QString{};
 }
 
 QString PluginManager::tokenKeyFor( const RepositoryRecord& record ) const
@@ -307,6 +307,12 @@ void PluginManager::downloadHop( const QUrl& target, const std::shared_ptr<Downl
             request.setRawHeader( "Accept", "application/octet-stream" );
         }
     }
+    if ( state->auth.gitHub && isGitHubContentsAddress( target.toString( QUrl::FullyEncoded ) ) ) {
+        // The file's bytes instead of its JSON description (issue #242).
+        request.setRawHeader( "Accept", "application/vnd.github.raw" );
+        request.setRawHeader( "X-GitHub-Api-Version", "2022-11-28" );
+        request.setRawHeader( "User-Agent", "CILogg" );
+    }
     auto* reply = networkAccess_->get( request );
     auto bytes = std::make_shared<QByteArray>();
     auto oversized = std::make_shared<bool>( false );
@@ -369,6 +375,33 @@ void PluginManager::downloadHop( const QUrl& target, const std::shared_ptr<Downl
             }
             if ( state->auth.azureDevOps && status == 401 ) {
                 handler( {}, { SignInNeededText, true, credentialAttached } );
+                return;
+            }
+            // GitHub answers a request without access to a private repository with 404 (or 403):
+            // a missing file and a sign-in without access look the same, so both are said. Only
+            // 401 refuses the credential itself (issue #242).
+            const bool gitHubAnswer
+                = state->auth.gitHub && target.host().compare( GitHubApiHost, Qt::CaseInsensitive ) == 0;
+            // A rate limit (429, or 403 with an exhausted limit or a retry time) is temporary: the
+            // credential is fine, so the repository is not marked "Sign-in needed" (Codex review of
+            // #253).
+            if ( gitHubAnswer
+                 && ( status == 429
+                      || ( status == 403
+                           && ( reply->rawHeader( "x-ratelimit-remaining" ) == "0"
+                                || reply->hasRawHeader( "retry-after" ) ) ) ) ) {
+                handler( {}, { QStringLiteral( "GitHub's rate limit was reached; try again later "
+                                               "(HTTP %1)." )
+                                   .arg( status ) } );
+                return;
+            }
+            if ( gitHubAnswer && ( status == 401 || status == 403 || status == 404 ) ) {
+                handler( {},
+                         { status == 401 ? SignInNeededText
+                                         : QStringLiteral( "Not found, or this sign-in has no access "
+                                                           "to it (HTTP %1)." )
+                                               .arg( status ),
+                           true, status == 401 && credentialAttached } );
                 return;
             }
             if ( reply->error() != QNetworkReply::NoError ) {
@@ -448,10 +481,113 @@ void PluginManager::acquireCredential( const RepositoryRecord& record,
         } );
 }
 
+void PluginManager::acquireGitHubCredential( const RepositoryRecord& record,
+                                             const SignInRequest& request, CredentialDone done )
+{
+    const auto method = request.method.isEmpty() ? record.credentialSource : request.method;
+    if ( method == CredentialSourcePersonalAccessToken ) {
+        if ( !request.token.isEmpty() ) {
+            done( std::make_shared<const Credential>( Credential::Source::PersonalAccessToken,
+                                                      authorizationForGitHubToken( request.token ) ),
+                  {} );
+            return;
+        }
+        // The repository's own token (not Propose Changes' GitHub sign-in): Contents read on
+        // that repository is all it needs.
+        QPointer<PluginManager> self( this );
+        patStore_->read( tokenKeyFor( record ), [ self, done ]( std::optional<QByteArray> token,
+                                                                PatStore::Status status ) {
+            if ( !self ) {
+                return;
+            }
+            if ( !token || token->isEmpty() ) {
+                done( nullptr, status.error.isEmpty()
+                                   ? QStringLiteral( "Sign in with a personal access token." )
+                                   : status.error );
+                return;
+            }
+            auto credential = std::make_shared<const Credential>(
+                Credential::Source::PersonalAccessToken, authorizationForGitHubToken( *token ) );
+            wipeSecret( *token );
+            done( credential, {} );
+        } );
+        return;
+    }
+    // The Git credential manager keeps one credential for github.com.
+    GitCredentialHelper::fill(
+        gitExecutable(), GitHubHost, request.interactive, this,
+        [ done ]( CredentialPtr credential, GitCredentialHelper::Outcome outcome ) {
+            done( credential, credential ? QString{} : GitCredentialHelper::outcomeText( outcome ) );
+        } );
+}
+
+void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
+                                         const DownloadAuth& base, bool interactive, bool retried,
+                                         const std::function<void( CredentialDone )>& credentialFor,
+                                         const std::function<void()>& retry, DownloadHandler done )
+{
+    credentialFor( [ this, url, limit, jobId, base, interactive, retried, retry,
+                     done ]( CredentialPtr credential, const QString& error ) {
+        const auto it = jobs_.find( jobId );
+        if ( it == jobs_.end() || it->second.cancelRequested || shuttingDown_ ) {
+            return;
+        }
+        if ( !credential ) {
+            done( {}, { SignInNeededText + ' ' + error, true, false } );
+            return;
+        }
+        auto auth = base;
+        auth.credential = credential;
+        download(
+            url, limit, jobId,
+            [ this, interactive, retried, retry, done,
+              credential ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
+                const bool manager = credential->source() == Credential::Source::GitCredentialManager;
+                if ( outcome.error.isEmpty() ) {
+                    if ( manager ) {
+                        GitCredentialHelper::approve( gitExecutable(), *credential, this );
+                    }
+                    done( bytes, outcome );
+                    return;
+                }
+                // `git credential reject` deletes the credential Git itself uses: only after an
+                // in-scope 401 in an operation started in the GUI (design 3.5).
+                if ( manager && outcome.credentialRefused && interactive && !retried ) {
+                    GitCredentialHelper::reject( gitExecutable(), *credential, this,
+                                                 [ retry ]( GitCredentialHelper::Outcome ) { retry(); } );
+                    return;
+                }
+                done( bytes, outcome );
+            },
+            std::move( auth ) );
+    } );
+}
+
 void PluginManager::fetchRepositoryCatalog( const RepositoryRecord& record, const QString& jobId,
                                             const SignInRequest& request, DownloadHandler done,
                                             bool retried )
 {
+    if ( record.isGitHub() ) {
+        const auto location = record.gitHub();
+        if ( !location ) {
+            QTimer::singleShot( 0, this, [ done ] {
+                done( {}, { QStringLiteral( "The repository address is not valid." ) } );
+            } );
+            return;
+        }
+        fetchWithCredential(
+            location->contentsAddress(), MaxMessageBytes, jobId,
+            DownloadAuth{ nullptr, CredentialScope::forHost( GitHubApiHost ), false, true },
+            request.interactive, retried,
+            [ this, record, request ]( CredentialDone credentialDone ) {
+                acquireGitHubCredential( record, request, std::move( credentialDone ) );
+            },
+            [ this, record, jobId, request, done ] {
+                fetchRepositoryCatalog( record, jobId, request, done, true );
+            },
+            done );
+        return;
+    }
     if ( !record.isAzureDevOps() ) {
         download( record.url, MaxMessageBytes, jobId, std::move( done ), DownloadAuth{} );
         return;
@@ -509,8 +645,50 @@ void PluginManager::fetchRepositoryCatalog( const RepositoryRecord& record, cons
 void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId, bool interactive,
                                   bool retried )
 {
-    const auto url = entry.value( "url" ).toString();
     const auto record = repositories_.find( entry.value( "repository" ).toString() );
+    if ( record && record->isGitHub() ) {
+        // A package of a GitHub catalog: the repository's credential goes only to
+        // api.github.com, and a contents API address answers with the file (issue #242). A file
+        // of the same repository is read from the catalog's branch (Codex review of #253).
+        const auto location = record->gitHub();
+        const auto written = entry.value( "url" ).toString();
+        const auto url = location ? onCatalogBranch( written, *location ) : written;
+        const auto scope = CredentialScope::forHost( GitHubApiHost );
+        if ( !scope.contains( QUrl( url ) ) ) {
+            downloadPackage( entry, jobId, url, DownloadAuth{ nullptr, scope, false, true } );
+            return;
+        }
+        const auto repositoryId = record->id;
+        fetchWithCredential(
+            url, MaxPackageDownloadBytes, jobId, DownloadAuth{ nullptr, scope, false, true },
+            interactive, retried,
+            [ this, source = *record, interactive ]( CredentialDone credentialDone ) {
+                acquireGitHubCredential( source, SignInRequest{ interactive, {}, {} },
+                                         std::move( credentialDone ) );
+            },
+            [ this, entry, jobId, interactive, repositoryId ] {
+                const auto running = jobs_.find( jobId );
+                if ( running == jobs_.end() || running->second.cancelRequested || shuttingDown_ ) {
+                    return;
+                }
+                // Never retried without the repository it came from.
+                const auto source = repositories_.find( repositoryId );
+                if ( !source || !source->isGitHub() ) {
+                    finishJob( jobId, QStringLiteral( "The repository was removed." ) );
+                    return;
+                }
+                fetchPackage( entry, jobId, interactive, true );
+            },
+            [ this, entry, jobId ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
+                if ( !outcome.error.isEmpty() ) {
+                    finishJob( jobId, outcome.error );
+                    return;
+                }
+                stagePackage( entry, jobId, bytes );
+            } );
+        return;
+    }
+    const auto url = entry.value( "url" ).toString();
     const auto location = record ? record->azureDevOps() : std::nullopt;
     if ( !location ) {
         downloadPackage( entry, jobId, url, DownloadAuth{} );
@@ -719,7 +897,7 @@ Result PluginManager::manageRepositories( const QString& operation, const QVaria
             // No token is left orphaned in the credential store (design 3.1): its deletion is
             // listed in the same settings write that removes the repository, and a deletion that
             // fails, or an exit before it, is tried again later.
-            if ( record && record->isAzureDevOps() ) {
+            if ( record && record->signsIn() ) {
                 listTokenDeletion( tokenKeyFor( *record ) );
             }
         }
@@ -753,8 +931,8 @@ Result PluginManager::signIn( const QVariantMap& options, const QString& origin 
     if ( !record ) {
         return { "Repository not found.", {} };
     }
-    if ( !record->isAzureDevOps() ) {
-        return { "repository_sign_in applies only to Azure DevOps repositories.", {} };
+    if ( !record->signsIn() ) {
+        return { "repository_sign_in applies only to Azure DevOps and GitHub repositories.", {} };
     }
     const auto method = options.value( "method", record->credentialSource ).toString();
     if ( method != CredentialSourceGitCredentialManager
@@ -903,8 +1081,8 @@ Result PluginManager::signOut( const QVariantMap& options )
     if ( !record ) {
         return { "Repository not found.", {} };
     }
-    if ( !record->isAzureDevOps() ) {
-        return { "repository_sign_out applies only to Azure DevOps repositories.", {} };
+    if ( !record->signsIn() ) {
+        return { "repository_sign_out applies only to Azure DevOps and GitHub repositories.", {} };
     }
     const auto jobId = addJob( {}, "repository_sign_out", { { "repository", id } }, true );
     if ( jobId.isEmpty() ) {

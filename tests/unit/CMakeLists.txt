@@ -28,6 +28,7 @@ add_executable(cilogg_tests
     plugin_repositories_test.cpp
     plugin_credentials_test.cpp
     plugin_signin_test.cpp
+    plugin_github_repositories_test.cpp
     plugin_updates_test.cpp
     configpack_test.cpp
     packmerge_test.cpp

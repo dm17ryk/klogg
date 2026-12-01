@@ -300,6 +300,9 @@ private:
         CredentialPtr credential;
         std::optional<CredentialScope> scope;
         bool azureDevOps = false; // X-TFS-FedAuthRedirect: Suppress; 203 or HTML is a sign-in page
+        // A GitHub repository (issue #242): its contents API answers with the raw file; 401 is a
+        // refused credential, and 403 or 404 (GitHub's answer without access) need a sign-in.
+        bool gitHub = false;
     };
     struct DownloadOutcome {
         QString error;
@@ -422,6 +425,17 @@ private:
     QString gitExecutable() const;
     void acquireCredential( const RepositoryRecord& record, const AzureDevOpsLocation& location,
                             const SignInRequest& request, CredentialDone done );
+    // A GitHub repository's credential (issue #242): its stored token as a Bearer token, or the Git
+    // credential manager's for github.com.
+    void acquireGitHubCredential( const RepositoryRecord& record, const SignInRequest& request,
+                                  CredentialDone done );
+    // A download with a repository's credential: after success a credential manager credential is
+    // approved; after a refused one (401 with it attached) in an interactive operation, it is
+    // rejected and `retry` runs once. `credentialFor` acquires the credential.
+    void fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
+                              const DownloadAuth& base, bool interactive, bool retried,
+                              const std::function<void( CredentialDone )>& credentialFor,
+                              const std::function<void()>& retry, DownloadHandler done );
     // The catalog of one repository, signed in when it needs it. A credential manager
     // credential refused with 401 is rejected and asked for once more only when interactive.
     void fetchRepositoryCatalog( const RepositoryRecord& record, const QString& jobId,

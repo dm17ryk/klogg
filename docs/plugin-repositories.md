@@ -132,10 +132,10 @@ keeps its own list:
 |---|---|
 | `id` | Lowercase identifier made from the name when the repository is added, with a numeric suffix if it is taken (`team`, `team-2`). It never changes, and the IDs of removed repositories are kept in a list and never given to a new repository, so a new repository cannot inherit old source records or a stored PAT. |
 | `name` | Display name. |
-| `url` | For sign-in `none`: the `plugins.json` address. For Azure DevOps: the repository address, a file link copied from the web portal, or an Items API address (section 3.5). |
-| `branch`, `path` | Azure DevOps only. Default branch `catalog`, default path `/plugins.json`. A file link sets both. |
-| `signIn` | `none` or `azure-devops`. |
-| `credentialSource` | Azure DevOps only: `git-credential-manager` (default) or `personal-access-token`. Never the credential itself. |
+| `url` | For sign-in `none`: the `plugins.json` address. For Azure DevOps: the repository address, a file link copied from the web portal, or an Items API address (section 3.5). For GitHub: `https://github.com/<owner>/<repository>` (section 3.5). |
+| `branch`, `path` | Azure DevOps and GitHub only. Azure DevOps: default branch `catalog`, default path `/plugins.json`; a file link sets both. GitHub: an empty branch is the repository's default branch; the default path is `plugins.json`, relative to the repository root. |
+| `signIn` | `none`, `azure-devops` or `github`. |
+| `credentialSource` | Azure DevOps and GitHub only: `git-credential-manager` (default) or `personal-access-token`. Never the credential itself. |
 | `enabled` | Disabled repositories are not fetched or checked for updates. |
 | `autoUpdate` | Off by default (section 3.7). |
 | `lastCheck`, `lastError` | Time of the last successful check and the last error text, shown in the Plugins window. |
@@ -331,6 +331,44 @@ and the scope always use one host.
 Every Azure DevOps request also sends `X-TFS-FedAuthRedirect: Suppress`, so a missing or expired
 credential gives 401 instead of a redirect to a sign-in page. An HTML page or a 203 status in reply
 to a catalog or package request is treated as "Sign-in needed" and is never parsed as a catalog.
+
+**GitHub** (issue #242). For a catalog in a private GitHub repository.
+
+1. **Address.** The repository address is `https://github.com/<owner>/<repository>` (a trailing
+   `.git` is accepted).
+   - The branch may be empty, which means the repository's default branch.
+   - The path is the catalog file relative to the repository root, default `plugins.json`. A
+     leading `/` is accepted and dropped.
+   - CILogg reads the catalog through the contents API,
+     `https://api.github.com/repos/<owner>/<repository>/contents/<path>[?ref=<branch>]`, with
+     `Accept: application/vnd.github.raw`, so the reply is the file itself.
+   - Package addresses in a GitHub catalog are downloaded as written. A contents API address,
+     such as `.../contents/catalog/packages/<id>-<version>.zip` from `build_catalog.py
+     --base-url https://api.github.com/repos/<owner>/<repository>/contents/catalog`, gets the
+     same credential and Accept header.
+   - A contents API address of the same repository without a `ref` is read from the
+     repository's branch, as the catalog is. An address with its own `ref`, or in another
+     repository, is read as written.
+   - GitHub sends `Cache-Control: max-age=60`, so a change can take up to a minute to show.
+2. **Git Credential Manager (default).** As for Azure DevOps, with the request `protocol=https`,
+   `host=github.com`. The credential manager keeps one github.com credential, which is the one
+   Propose Changes uses. It is sent as `Authorization: Bearer`.
+3. **Personal access token.** A fine-grained token with Contents (Read) on that repository. It is
+   stored per repository like an Azure DevOps PAT, not as Propose Changes' GitHub sign-in, and is
+   sent as `Authorization: Bearer`.
+
+**Errors.** GitHub answers a request without access to a private repository with 404 (or 403),
+so a missing catalog and a sign-in without access look the same.
+- Both are reported as "Sign-in needed" with the text "Not found, or this sign-in has no access
+  to it".
+- Only a 401 counts as a refused credential, the case in which the GUI may run `git credential
+  reject` and ask again.
+- A rate limit is a temporary failure, "GitHub's rate limit was reached; try again later", and
+  not "Sign-in needed". GitHub signals one with 429, or with 403 together with
+  `x-ratelimit-remaining: 0` or `retry-after`.
+- The scope is `api.github.com`. The credential goes nowhere else, and never across a redirect
+  that leaves that host.
+- The tests use a fake GitHub host. They were not run against the real one.
 
 Git, the credential manager and the PAT are only ways to obtain a credential. CILogg does not clone
 or fetch Git repositories; all downloads stay in `PluginManager::fetch()` with its limits and

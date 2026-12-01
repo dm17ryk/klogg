@@ -305,8 +305,15 @@ TEST_CASE( "Repository IDs are unique and never reused, and the address cannot b
                  .manage( "repository_add", {},
                           { { "name", "Other" },
                             { "url", "https://example.test/other.json" },
+                            { "sign_in", "gitlab" } } )
+                 .error.contains( "sign_in must be none, azure-devops or github" ) );
+    // github (issue #242) names a repository on github.com, not a file address.
+    REQUIRE( manager
+                 .manage( "repository_add", {},
+                          { { "name", "Other" },
+                            { "url", "https://example.test/other.json" },
                             { "sign_in", "github" } } )
-                 .error.contains( "sign_in must be none or azure-devops" ) );
+                 .error.contains( "https://github.com/<owner>/<repository>" ) );
     REQUIRE( manager
                  .manage( "repository_add", {},
                           { { "name", "Branch" },

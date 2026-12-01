@@ -1,6 +1,7 @@
 #pragma once
 
 #include "azuredevops.h"
+#include "githubhost.h"
 #include <QDateTime>
 #include <QList>
 #include <QSettings>
@@ -11,6 +12,8 @@
 namespace cilogg::plugins {
 inline const QString SignInNone = QStringLiteral( "none" );
 inline const QString SignInAzureDevOps = QStringLiteral( "azure-devops" );
+// A catalog in a private GitHub repository (issue #242).
+inline const QString SignInGitHub = QStringLiteral( "github" );
 inline const QString CredentialSourceGitCredentialManager
     = QStringLiteral( "git-credential-manager" );
 inline const QString CredentialSourcePersonalAccessToken = QStringLiteral( "personal-access-token" );
@@ -25,11 +28,11 @@ inline const QString SignInRequiredState = QStringLiteral( "sign_in_required" );
 struct RepositoryRecord {
     QString id;
     QString name;
-    QString url; // the catalog address; for Azure DevOps the repository address
+    QString url; // the catalog address; for Azure DevOps and GitHub the repository address
     QString signIn = SignInNone;
-    QString branch;           // Azure DevOps only
-    QString path;             // Azure DevOps only
-    QString credentialSource; // Azure DevOps only
+    QString branch;           // Azure DevOps and GitHub only (GitHub: empty for the default)
+    QString path;             // Azure DevOps and GitHub only
+    QString credentialSource; // Azure DevOps and GitHub only
     bool enabled = true;
     bool autoUpdate = false;
     QString lastCheck;    // ISO 8601 UTC time of the last successful check
@@ -43,8 +46,20 @@ struct RepositoryRecord {
     {
         return signIn == SignInAzureDevOps;
     }
+    bool isGitHub() const
+    {
+        return signIn == SignInGitHub;
+    }
+    // A repository that signs in (Azure DevOps or GitHub): it has a branch, a path, a credential
+    // source and possibly a stored token.
+    bool signsIn() const
+    {
+        return isAzureDevOps() || isGitHub();
+    }
     // The catalog location of an Azure DevOps repository; nullopt for any other one.
     std::optional<AzureDevOpsLocation> azureDevOps() const;
+    // The catalog location of a GitHub repository; nullopt for any other one.
+    std::optional<GitHubCatalogLocation> gitHub() const;
     QVariantMap toVariant( int position ) const;
 };
 

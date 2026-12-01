@@ -82,6 +82,14 @@ std::optional<AzureDevOpsLocation> RepositoryRecord::azureDevOps() const
     return parseAzureDevOpsAddress( url, branch, path ).location;
 }
 
+std::optional<GitHubCatalogLocation> RepositoryRecord::gitHub() const
+{
+    if ( !isGitHub() ) {
+        return std::nullopt;
+    }
+    return parseGitHubCatalog( url, branch, path ).location;
+}
+
 const QString PluginRepositories::DefaultCatalogUrl
     = QStringLiteral( "https://raw.githubusercontent.com/dm17ryk/klogg/master/plugins.json" );
 const QString PluginRepositories::DefaultName = QStringLiteral( "CILogg examples (GitHub)" );
@@ -96,11 +104,11 @@ QVariantMap RepositoryRecord::toVariant( int position ) const
              { "id", id },
              { "name", name },
              { "url", url },
-             { "branch", isAzureDevOps() ? QVariant( branch ) : QVariant{} },
-             { "path", isAzureDevOps() ? QVariant( path ) : QVariant{} },
+             { "branch", signsIn() ? QVariant( branch ) : QVariant{} },
+             { "path", signsIn() ? QVariant( path ) : QVariant{} },
              { "signIn", signIn },
              { "credentialSource", credentialSource },
-             { "signedIn", isAzureDevOps() ? QVariant( accepted ) : QVariant{} },
+             { "signedIn", signsIn() ? QVariant( accepted ) : QVariant{} },
              { "enabled", enabled },
              { "autoUpdate", autoUpdate },
              { "lastCheck", lastCheck },
@@ -248,6 +256,13 @@ QString PluginRepositories::identity( const RepositoryRecord& record )
                   location->repository.toLower(), location->branch.toLower(),
                   location->path.toLower() );
     }
+    if ( const auto location = record.gitHub() ) {
+        // GitHub compares owner and repository names without regard to case; branches and paths
+        // are Git names, compared as they are.
+        return QStringLiteral( "github|%1|%2|%3|%4" )
+            .arg( location->repository.owner.toLower(), location->repository.repository.toLower(),
+                  location->branch, location->path );
+    }
     return QStringLiteral( "none|" ) + normalizedAddress( record.url );
 }
 
@@ -293,14 +308,14 @@ QString PluginRepositories::add( const QVariantMap& options, RepositoryRecord* a
                                            "credential_source", "enabled", "auto_update" } );
     RepositoryRecord record;
     record.signIn = options.value( "sign_in", SignInNone ).toString();
-    if ( error.isEmpty() && record.signIn != SignInNone && !record.isAzureDevOps() ) {
-        error = QStringLiteral( "sign_in must be none or azure-devops." );
+    if ( error.isEmpty() && record.signIn != SignInNone && !record.signsIn() ) {
+        error = QStringLiteral( "sign_in must be none, azure-devops or github." );
     }
-    if ( error.isEmpty() && !record.isAzureDevOps()
+    if ( error.isEmpty() && !record.signsIn()
          && ( options.contains( "branch" ) || options.contains( "path" )
               || options.contains( "credential_source" ) ) ) {
-        error = QStringLiteral(
-            "branch, path and credential_source apply only to Azure DevOps repositories." );
+        error = QStringLiteral( "branch, path and credential_source apply only to Azure DevOps "
+                                "and GitHub repositories." );
     }
     const auto name = options.value( "name" ).toString().trimmed();
     const auto url = options.value( "url" ).toString().trimmed();
@@ -315,6 +330,25 @@ QString PluginRepositories::add( const QVariantMap& options, RepositoryRecord* a
         // Paste the repository address, a file link or an Items API address (design 3.5).
         const auto parsed = parseAzureDevOpsAddress( url, options.value( "branch" ).toString(),
                                                      options.value( "path" ).toString() );
+        if ( !parsed.location ) {
+            error = parsed.error;
+        }
+        else {
+            record.url = parsed.location->repositoryAddress();
+            record.branch = parsed.location->branch;
+            record.path = parsed.location->path;
+            record.credentialSource
+                = options
+                      .value( "credential_source", CredentialSourceGitCredentialManager )
+                      .toString();
+            error = credentialSourceError( record.credentialSource );
+        }
+    }
+    else if ( error.isEmpty() && record.isGitHub() ) {
+        // https://github.com/<owner>/<repository>, the branch (empty: the default one) and the
+        // catalog file in the repository (issue #242).
+        const auto parsed = parseGitHubCatalog( url, options.value( "branch" ).toString(),
+                                                options.value( "path" ).toString() );
         if ( !parsed.location ) {
             error = parsed.error;
         }
@@ -360,7 +394,7 @@ QString PluginRepositories::add( const QVariantMap& options, RepositoryRecord* a
     settings_.setValue( key( record.id, "name" ), record.name );
     settings_.setValue( key( record.id, "url" ), record.url );
     settings_.setValue( key( record.id, "signIn" ), record.signIn );
-    if ( record.isAzureDevOps() ) {
+    if ( record.signsIn() ) {
         settings_.setValue( key( record.id, "branch" ), record.branch );
         settings_.setValue( key( record.id, "path" ), record.path );
         settings_.setValue( key( record.id, "credentialSource" ), record.credentialSource );
@@ -392,9 +426,9 @@ QString PluginRepositories::update( const QString& id, const QVariantMap& option
     auto error
         = unknownOption( options, { "name", "enabled", "auto_update", "credential_source" } );
     if ( error.isEmpty() && options.contains( "credential_source" ) ) {
-        if ( !record->isAzureDevOps() ) {
-            error
-                = QStringLiteral( "credential_source applies only to Azure DevOps repositories." );
+        if ( !record->signsIn() ) {
+            error = QStringLiteral(
+                "credential_source applies only to Azure DevOps and GitHub repositories." );
         }
         else {
             record->credentialSource = options.value( "credential_source" ).toString();
@@ -417,7 +451,7 @@ QString PluginRepositories::update( const QString& id, const QVariantMap& option
     settings_.setValue( key( id, "name" ), record->name );
     settings_.setValue( key( id, "enabled" ), record->enabled );
     settings_.setValue( key( id, "autoUpdate" ), record->autoUpdate );
-    if ( record->isAzureDevOps() ) {
+    if ( record->signsIn() ) {
         settings_.setValue( key( id, "credentialSource" ), record->credentialSource );
         // The last check used the other source and says nothing about this one: the repository
         // is not signed in until it is checked with the new source.
