@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect x="3" y="3" width="26" height="26" rx="4" fill="#204d74"/>
   <path d="M8 9h16M8 16h10M8 23h6" stroke="#8ee0c4" stroke-width="3" stroke-linecap="round"/>
-  <text x="23" y="26" text-anchor="middle" font-size="12" font-family="sans-serif" font-weight="bold" fill="#fff">#</text>
+  <!-- The "#" is drawn, not text: text needs a font lookup, and a generic family such as
+       sans-serif makes Qt populate every fallback font family on first paint (#246). -->
+  <path d="M21.5 18.5l-1 8M25.5 18.5l-1 8M18.5 21h8M18 24.5h8" stroke="#fff" stroke-width="1.6"
+        stroke-linecap="round"/>
 </svg>
