@@ -892,15 +892,25 @@ TEST_CASE( "filtered_scroll_bar_follows_growing_wrapped_results", "[ui][issue243
     }
     // Without a resize the scroll range covers every result row: its start shows the first
     // match at the top, and its end the last match.
+    // Leave follow mode first, as scrolling up does for the user; following would take the
+    // view back to the last match.
     auto* bar = filtered->verticalScrollBar();
     REQUIRE( bar->maximum() > 0 );
     const auto lastMatch = static_cast<uint64_t>( written - 1 );
+    Q_EMIT visitor.crawler->followSet( false );
+    visitor.render();
+    QTest::qWait( 200 ); // wrapped rows still being laid out settle first
+    visitor.render();
     bar->setValue( 0 );
+    visitor.render();
+    QTest::qWait( 200 );
     visitor.render();
     CHECK( bar->value() == 0 );
     CHECK( filtered->getTopLine().get() == 0u );
     CHECK( filtered->visibleLineEnd().get() < lastMatch );
     bar->setValue( bar->maximum() );
+    visitor.render();
+    QTest::qWait( 200 );
     visitor.render();
     INFO( "top=" << filtered->getTopLine().get() << " end=" << filtered->visibleLineEnd().get()
                  << " max=" << bar->maximum() );
