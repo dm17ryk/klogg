@@ -30,8 +30,10 @@ for arch in x86_64 aarch64; do
   url="https://github.com/AppImage/type2-runtime/releases/download/$TYPE2_RUNTIME_RELEASE/runtime-$arch"
   partial="$target.partial"
   echo "Downloading AppImage runtime $arch ($TYPE2_RUNTIME_RELEASE): $url"
-  if ! curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-delay 5 \
-      --output "$partial" "$url"; then
+  # Each attempt is bounded (the file is about 1 MB), so a stalled transfer fails and is retried
+  # instead of blocking the job until it times out.
+  if ! curl --fail --location --silent --show-error --connect-timeout 20 --max-time 120 \
+      --retry 5 --retry-all-errors --retry-delay 5 --output "$partial" "$url"; then
     rm -f "$partial"
     echo "ERROR: could not download the AppImage runtime for $arch." >&2
     exit 1

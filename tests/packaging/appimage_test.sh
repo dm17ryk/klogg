@@ -49,15 +49,15 @@ case "$(basename "$0")" in
     [[ "${TEST_FAILURE:-}" != plugins ]]
     ;;
   sha256sum)
-    # The pinned digest for a runtime fixture, or a mismatch on request.
+    # Stands in for the real digest: only the genuine runtime fixture content of an architecture
+    # hashes to that architecture's pinned digest, whatever the file is called.
     # shellcheck source=/dev/null
     source "$TEST_RUNTIME_ENV"
-    case "$(basename "$1")" in
-      runtime-x86_64*) digest="$TYPE2_RUNTIME_SHA256_x86_64" ;;
-      runtime-aarch64*) digest="$TYPE2_RUNTIME_SHA256_aarch64" ;;
+    case "$(cat "$1")" in
+      'runtime fixture x86_64') digest="$TYPE2_RUNTIME_SHA256_x86_64" ;;
+      'runtime fixture aarch64') digest="$TYPE2_RUNTIME_SHA256_aarch64" ;;
       *) digest=0000 ;;
     esac
-    [[ "${TEST_FAILURE:-}" != runtime-checksum ]] || digest=bad
     echo "$digest  $1"
     ;;
   curl)
@@ -71,7 +71,11 @@ case "$(basename "$0")" in
     done
     printf '%s\n' "$url" >> "$PWD/curl.log"
     [[ "${TEST_FAILURE:-}" != runtime-download ]] || exit 22
-    printf 'runtime fixture\n' > "$output"
+    if [[ "${TEST_FAILURE:-}" == runtime-checksum ]]; then
+      printf 'tampered runtime\n' > "$output"
+    else
+      printf 'runtime fixture %s\n' "${url##*/runtime-}" > "$output"
+    fi
     ;;
 esac
 EOF
@@ -123,9 +127,12 @@ run_case() {
     touch "$dir/cilogg-$CILOGG_VERSION-$arch.AppImage"
   fi
   mkdir -p "$dir/runtime"
-  if [[ "$failure" != runtime-missing ]]; then
-    printf 'runtime fixture\n' > "$dir/runtime/runtime-x86_64"
-    printf 'runtime fixture\n' > "$dir/runtime/runtime-aarch64"
+  if [[ "$failure" == runtime-checksum ]]; then
+    printf 'tampered runtime\n' > "$dir/runtime/runtime-x86_64"
+    printf 'tampered runtime\n' > "$dir/runtime/runtime-aarch64"
+  elif [[ "$failure" != runtime-missing ]]; then
+    printf 'runtime fixture x86_64\n' > "$dir/runtime/runtime-x86_64"
+    printf 'runtime fixture aarch64\n' > "$dir/runtime/runtime-aarch64"
   fi
   (
     cd "$dir"
@@ -200,8 +207,11 @@ fetch_case() {
   local dir="$test_root/$name" status=0
   mkdir -p "$dir/runtime"
   if [[ "$setup" == cached ]]; then
-    printf 'runtime fixture\n' > "$dir/runtime/runtime-x86_64"
-    printf 'runtime fixture\n' > "$dir/runtime/runtime-aarch64"
+    printf 'runtime fixture x86_64\n' > "$dir/runtime/runtime-x86_64"
+    printf 'runtime fixture aarch64\n' > "$dir/runtime/runtime-aarch64"
+  elif [[ "$setup" == corrupt-cache ]]; then
+    printf 'tampered runtime\n' > "$dir/runtime/runtime-x86_64"
+    printf 'tampered runtime\n' > "$dir/runtime/runtime-aarch64"
   fi
   (
     cd "$dir"
@@ -217,8 +227,8 @@ fetch_case() {
   [[ ! -f "$dir/curl.log" ]] || count="$(wc -l < "$dir/curl.log")"
   test "$count" -eq "$downloads"
   if [[ "$expected" == success ]]; then
-    test -s "$dir/runtime/runtime-x86_64"
-    test -s "$dir/runtime/runtime-aarch64"
+    test "$(cat "$dir/runtime/runtime-x86_64")" = 'runtime fixture x86_64'
+    test "$(cat "$dir/runtime/runtime-aarch64")" = 'runtime fixture aarch64'
     if [[ "$downloads" -gt 0 ]]; then
       # shellcheck source=/dev/null
       source "$TEST_RUNTIME_ENV"
@@ -231,6 +241,7 @@ fetch_case() {
   echo "PASS: $name"
 }
 fetch_case fetch-cached cached '' success 0
+fetch_case fetch-corrupt-cache corrupt-cache '' success 2
 fetch_case fetch-download empty '' success 2
 fetch_case fetch-download-failure empty runtime-download failure 1
 fetch_case fetch-checksum-mismatch empty runtime-checksum failure 1
