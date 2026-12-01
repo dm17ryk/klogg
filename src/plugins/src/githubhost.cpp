@@ -2,6 +2,7 @@
 
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 #include <algorithm>
 
 namespace cilogg::plugins {
@@ -123,6 +124,28 @@ bool isGitHubContentsAddress( const QString& address )
     // "", "repos", <owner>, <repository>, "contents", <file>...
     return parts.size() >= 6 && parts.at( 0 ).isEmpty() && parts.at( 1 ) == QLatin1String( "repos" )
            && parts.at( 4 ) == QLatin1String( "contents" ) && !parts.last().isEmpty();
+}
+
+QString onCatalogBranch( const QString& address, const GitHubCatalogLocation& location )
+{
+    if ( location.branch.isEmpty() || !isGitHubContentsAddress( address ) ) {
+        return address;
+    }
+    QUrl url( address, QUrl::StrictMode );
+    const auto parts = url.path( QUrl::FullyDecoded ).split( '/' );
+    // Another repository's file keeps its own branch.
+    if ( parts.at( 2 ).compare( location.repository.owner, Qt::CaseInsensitive ) != 0
+         || parts.at( 3 ).compare( location.repository.repository, Qt::CaseInsensitive ) != 0 ) {
+        return address;
+    }
+    QUrlQuery query( url );
+    if ( query.hasQueryItem( QStringLiteral( "ref" ) ) ) {
+        return address;
+    }
+    query.addQueryItem( QStringLiteral( "ref" ),
+                        QString::fromLatin1( QUrl::toPercentEncoding( location.branch ) ) );
+    url.setQuery( query );
+    return url.toString( QUrl::FullyEncoded );
 }
 
 bool safeSourcePath( const QString& path )

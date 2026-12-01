@@ -68,6 +68,22 @@ TEST_CASE( "A GitHub catalog location is the repository, its branch and the cata
     CHECK_FALSE( isGitHubContentsAddress( "https://api.github.com/repos/o/p/releases/1" ) );
     CHECK_FALSE( isGitHubContentsAddress( "https://example.com/repos/o/p/contents/x.zip" ) );
     CHECK_FALSE( isGitHubContentsAddress( "http://api.github.com/repos/o/p/contents/x.zip" ) );
+
+    // Codex review of #253: a package of the same repository is read from the catalog's branch.
+    const auto onMain = parseGitHubCatalog( "https://github.com/Owner/Packs", "release", "" ).location;
+    REQUIRE( onMain );
+    CHECK( onCatalogBranch( "https://api.github.com/repos/owner/packs/contents/p/x.zip", *onMain )
+           == "https://api.github.com/repos/owner/packs/contents/p/x.zip?ref=release" );
+    // A ref of its own, another repository, another host or the default branch: unchanged.
+    for ( const auto* kept : { "https://api.github.com/repos/owner/packs/contents/x.zip?ref=v1",
+                               "https://api.github.com/repos/other/packs/contents/x.zip",
+                               "https://downloads.example.test/x.zip" } ) {
+        INFO( kept );
+        CHECK( onCatalogBranch( QString::fromLatin1( kept ), *onMain ) == QString::fromLatin1( kept ) );
+    }
+    CHECK( onCatalogBranch( "https://api.github.com/repos/o/p/contents/x.zip",
+                            *parseGitHubCatalog( "https://github.com/o/p", "", "" ).location )
+           == "https://api.github.com/repos/o/p/contents/x.zip" );
 }
 
 TEST_CASE( "GitHub repositories are added with an address, a branch and a catalog path",
@@ -331,6 +347,22 @@ TEST_CASE( "GitHub's 404 and 403 need a sign-in; only a 401 is a refused credent
     CHECK( fixture.fetch( id, "mcp" ).value( "error" ).toString().contains( "no access" ) );
     CHECK( git.verbs().count( "reject" ) == 0 );
 
+    // Codex review of #253: a rate limit (403 with the limit used up or a retry time, or 429) is
+    // temporary, not a sign-in to replace.
+    for ( const auto& limited :
+          { testhttps::Route{ 403, R"({"message":"API rate limit exceeded"})", "application/json", 0,
+                              { { "x-ratelimit-remaining", "0" } } },
+            testhttps::Route{ 403, R"({"message":"secondary rate limit"})", "application/json", 0,
+                              { { "retry-after", "60" } } },
+            testhttps::Route{ 429, R"({"message":"Too many"})", "application/json", 0 } } ) {
+        fixture.server.route( ContentsPath, limited );
+        const auto limitedJob = fixture.fetch( id, "mcp" );
+        INFO( limited.status );
+        CHECK( limitedJob.value( "error" ).toString().contains( "rate limit" ) );
+        CHECK( fixture.repository( id ).value( "state" ) == "failed" );
+    }
+    CHECK( git.verbs().count( "reject" ) == 0 );
+
     // 401 refuses the credential: a silent check leaves it, the GUI rejects it and asks once more.
     fixture.server.route( ContentsPath, { 401, R"({"message":"Bad credentials"})", "application/json" } );
     auto before = git.verbs().size();
@@ -430,6 +462,8 @@ TEST_CASE( "Packages of a GitHub catalog get the credential only on api.github.c
     CHECK( inside.value( "error" ).toString().contains( "SHA-256" ) );
     const auto insideRequests = requestsTo( fixture.server, insidePath );
     REQUIRE( insideRequests.size() == 1 );
+    // From the catalog's branch, as the catalog was read (Codex review of #253).
+    CHECK( insideRequests.at( 0 ).target == insidePath + "?ref=main" );
     CHECK( insideRequests.at( 0 ).headers.value( "authorization" ) == "Bearer package-token" );
     CHECK( insideRequests.at( 0 ).headers.value( "accept" ) == "application/vnd.github.raw" );
 

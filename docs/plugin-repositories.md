@@ -346,6 +346,9 @@ to a catalog or package request is treated as "Sign-in needed" and is never pars
      such as `.../contents/catalog/packages/<id>-<version>.zip` from `build_catalog.py
      --base-url https://api.github.com/repos/<owner>/<repository>/contents/catalog`, gets the
      same credential and Accept header.
+   - A contents API address of the same repository without a `ref` is read from the
+     repository's branch, as the catalog is. An address with its own `ref`, or in another
+     repository, is read as written.
    - GitHub sends `Cache-Control: max-age=60`, so a change can take up to a minute to show.
 2. **Git Credential Manager (default).** As for Azure DevOps, with the request `protocol=https`,
    `host=github.com`. The credential manager keeps one github.com credential, which is the one
@@ -360,6 +363,9 @@ so a missing catalog and a sign-in without access look the same.
   to it".
 - Only a 401 counts as a refused credential, the case in which the GUI may run `git credential
   reject` and ask again.
+- A rate limit is a temporary failure, "GitHub's rate limit was reached; try again later", and
+  not "Sign-in needed". GitHub signals one with 429, or with 403 together with
+  `x-ratelimit-remaining: 0` or `retry-after`.
 - The scope is `api.github.com`. The credential goes nowhere else, and never across a redirect
   that leaves that host.
 - The tests use a fake GitHub host. They were not run against the real one.

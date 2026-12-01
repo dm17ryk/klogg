@@ -56,6 +56,11 @@ GitHubCatalogParse parseGitHubCatalog( const QString& address, const QString& br
 // a GitHub catalog's package entries, read with Accept: application/vnd.github.raw.
 bool isGitHubContentsAddress( const QString& address );
 
+// A package address of the catalog at `location`: a contents API address of the same repository
+// without a `ref` is read from the catalog's branch, as the catalog was (Codex review of #253);
+// any other address is returned as it is.
+QString onCatalogBranch( const QString& address, const GitHubCatalogLocation& location );
+
 // The branch Propose creates (decided by Dmitry on 2026-11-30):
 // cilogg/<login>/<pack>-<YYYYMMDD>, with "-<attempt>" from the second attempt on. The login is
 // lower case, with characters outside [a-z0-9._-] replaced by "-" ("user" when nothing is left).

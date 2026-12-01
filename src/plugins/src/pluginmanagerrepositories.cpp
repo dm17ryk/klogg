@@ -380,8 +380,22 @@ void PluginManager::downloadHop( const QUrl& target, const std::shared_ptr<Downl
             // GitHub answers a request without access to a private repository with 404 (or 403):
             // a missing file and a sign-in without access look the same, so both are said. Only
             // 401 refuses the credential itself (issue #242).
-            if ( state->auth.gitHub && target.host().compare( GitHubApiHost, Qt::CaseInsensitive ) == 0
-                 && ( status == 401 || status == 403 || status == 404 ) ) {
+            const bool gitHubAnswer
+                = state->auth.gitHub && target.host().compare( GitHubApiHost, Qt::CaseInsensitive ) == 0;
+            // A rate limit (429, or 403 with an exhausted limit or a retry time) is temporary: the
+            // credential is fine, so the repository is not marked "Sign-in needed" (Codex review of
+            // #253).
+            if ( gitHubAnswer
+                 && ( status == 429
+                      || ( status == 403
+                           && ( reply->rawHeader( "x-ratelimit-remaining" ) == "0"
+                                || reply->hasRawHeader( "retry-after" ) ) ) ) ) {
+                handler( {}, { QStringLiteral( "GitHub's rate limit was reached; try again later "
+                                               "(HTTP %1)." )
+                                   .arg( status ) } );
+                return;
+            }
+            if ( gitHubAnswer && ( status == 401 || status == 403 || status == 404 ) ) {
                 handler( {},
                          { status == 401 ? SignInNeededText
                                          : QStringLiteral( "Not found, or this sign-in has no access "
@@ -631,11 +645,14 @@ void PluginManager::fetchRepositoryCatalog( const RepositoryRecord& record, cons
 void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId, bool interactive,
                                   bool retried )
 {
-    const auto url = entry.value( "url" ).toString();
     const auto record = repositories_.find( entry.value( "repository" ).toString() );
     if ( record && record->isGitHub() ) {
         // A package of a GitHub catalog: the repository's credential goes only to
-        // api.github.com, and a contents API address answers with the file (issue #242).
+        // api.github.com, and a contents API address answers with the file (issue #242). A file
+        // of the same repository is read from the catalog's branch (Codex review of #253).
+        const auto location = record->gitHub();
+        const auto written = entry.value( "url" ).toString();
+        const auto url = location ? onCatalogBranch( written, *location ) : written;
         const auto scope = CredentialScope::forHost( GitHubApiHost );
         if ( !scope.contains( QUrl( url ) ) ) {
             downloadPackage( entry, jobId, url, DownloadAuth{ nullptr, scope, false, true } );
@@ -671,6 +688,7 @@ void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId
             } );
         return;
     }
+    const auto url = entry.value( "url" ).toString();
     const auto location = record ? record->azureDevOps() : std::nullopt;
     if ( !location ) {
         downloadPackage( entry, jobId, url, DownloadAuth{} );
