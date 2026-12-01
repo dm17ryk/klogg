@@ -360,7 +360,7 @@ class KloggApp : public QApplication {
         for ( auto&& windowSession : session_->windowSessions() ) {
             try {
                 auto* window = newWindow( std::move( windowSession ) );
-                if ( !automationModeEnabled_ && !startupBootstrapEnabled_ ) {
+                if ( !automationModeEnabled_ ) {
                     window->reloadGeometry();
                 }
                 StartupProgress::advance( QObject::tr( "Restoring window" ),
@@ -404,7 +404,7 @@ class KloggApp : public QApplication {
                     applyAutomationGeometry( window );
                 }
                 else if ( startupBootstrapEnabled_ ) {
-                    applyStartupBootstrapGeometry( window );
+                    hideDuringStartupBootstrap( window );
                 }
                 window->show();
             }
@@ -535,9 +535,6 @@ class KloggApp : public QApplication {
         if ( automationModeEnabled_ ) {
             applyAutomationGeometry( window );
         }
-        else if ( startupBootstrapEnabled_ ) {
-            applyStartupBootstrapGeometry( window );
-        }
         else {
             window->restoreGeometry( geometry );
         }
@@ -545,10 +542,12 @@ class KloggApp : public QApplication {
         return window;
     }
 
-    void setStartupBootstrapGeometry( const QPoint& topLeft )
+    // #246: from here until finishStartupBootstrap(), main windows take their real geometry but
+    // stay transparent behind the splash screen: their layout and first paint (fonts, icons,
+    // highlighting) happen while the splash covers startup, and they appear ready.
+    void beginStartupBootstrap()
     {
         startupBootstrapEnabled_ = true;
-        startupBootstrapTopLeft_ = topLeft;
     }
 
     void setAutomationMode( bool enabled, const QPoint& topLeft = {}, const QSize& size = {} )
@@ -567,7 +566,8 @@ class KloggApp : public QApplication {
 
     bool automationModeEnabled() const { return automationModeEnabled_; }
 
-    void finalizeStartupBootstrapGeometry()
+    // Shows the main windows that startup kept transparent; they are laid out and painted.
+    void finishStartupBootstrap()
     {
         if ( !startupBootstrapEnabled_ ) {
             return;
@@ -576,13 +576,15 @@ class KloggApp : public QApplication {
         startupBootstrapEnabled_ = false;
         for ( auto& [ session, window ] : mainWindows_ ) {
             Q_UNUSED( session );
+            if ( window != nullptr && window->isVisible() ) {
+                // A window shown just now (no session to restore) has not painted yet.
+                window->repaint();
+            }
+        }
+        for ( auto& [ session, window ] : mainWindows_ ) {
+            Q_UNUSED( session );
             if ( window != nullptr ) {
-                if ( automationModeEnabled_ ) {
-                    applyAutomationGeometry( window );
-                }
-                else {
-                    window->reloadGeometry();
-                }
+                window->setWindowOpacity( 1.0 );
             }
         }
     }
@@ -1282,11 +1284,8 @@ class KloggApp : public QApplication {
         if ( automationModeEnabled_ ) {
             applyAutomationGeometry( fallbackWindow );
         }
-        else if ( !startupBootstrapEnabled_ ) {
-            fallbackWindow->reloadGeometry();
-        }
         else {
-            applyStartupBootstrapGeometry( fallbackWindow );
+            fallbackWindow->reloadGeometry();
         }
         fallbackWindow->show();
     }
@@ -1328,7 +1327,7 @@ class KloggApp : public QApplication {
             applyAutomationGeometry( window );
         }
         else if ( startupBootstrapEnabled_ ) {
-            applyStartupBootstrapGeometry( window );
+            hideDuringStartupBootstrap( window );
         }
 
         activeWindows_.push( QPointer<MainWindow>( window ) );
@@ -1409,22 +1408,15 @@ class KloggApp : public QApplication {
         }
     }
 
-    void applyStartupBootstrapGeometry( MainWindow* window ) const
+    // A window shown during startup is laid out and painted at its real geometry, but transparent
+    // until finishStartupBootstrap() (#246). Before, it waited at a minimal size next to the
+    // splash and got its real size only after the splash closed: its first full layout and paint
+    // then ran with the splash gone, in a half-painted "(Not Responding)" window.
+    static void hideDuringStartupBootstrap( MainWindow* window )
     {
-        if ( window == nullptr ) {
-            return;
+        if ( window != nullptr ) {
+            window->setWindowOpacity( 0.0 );
         }
-
-        auto bootstrapSize = window->minimumSizeHint().expandedTo( QSize( 320, 200 ) );
-        if ( !bootstrapSize.isValid() ) {
-            bootstrapSize = QSize( 320, 200 );
-        }
-
-        const auto titleBarHeight = window->style()->pixelMetric( QStyle::PM_TitleBarHeight, nullptr, window );
-        const auto bootstrapTopLeft
-            = startupBootstrapTopLeft_ + QPoint( 0, std::max( titleBarHeight, 24 ) );
-
-        window->setGeometry( QRect( bootstrapTopLeft, bootstrapSize ) );
     }
 
     void applyAutomationGeometry( MainWindow* window ) const
@@ -1750,7 +1742,6 @@ class KloggApp : public QApplication {
     std::list<std::pair<WindowSession, MainWindow*>> mainWindows_;
     std::stack<QPointer<MainWindow>> activeWindows_;
     bool startupBootstrapEnabled_ = false;
-    QPoint startupBootstrapTopLeft_;
     bool automationModeEnabled_ = false;
     bool startupCommanderReady_ = false;
     QPoint automationTopLeft_ = QPoint( 40, 40 );

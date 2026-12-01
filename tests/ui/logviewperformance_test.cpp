@@ -15,6 +15,7 @@
 #include <QTimer>
 
 #include "abstractlogview.h"
+#include "highlighterset.h"
 #include "quickfindpattern.h"
 
 namespace {
@@ -737,4 +738,54 @@ TEST_CASE( "Horizontal scrolling draws repeated text at the viewport origin",
     view.paintNow();
     const auto after = view.viewport()->grab().toImage().copy( sample );
     REQUIRE( after == before );
+}
+
+TEST_CASE( "Lines painted during a background highlighter compilation are highlighted once it "
+           "finishes (#246)",
+           "[ui][highlighter][drawing]" )
+{
+    // The view caches its painted text area. Lines painted while the active set still compiled
+    // carry no highlighting; when the compilation finishes the cache must not be reused.
+    auto& collection = HighlighterSetCollection::get();
+    const auto savedSets = collection.highlighterSets();
+    const auto savedActive = collection.activeSetIds();
+    const QColor highlight( 0xff, 0x00, 0xff );
+    auto set = HighlighterSet::createNewSet( QStringLiteral( "Background compile" ) );
+    set.highlighters().append(
+        Highlighter( QStringLiteral( "needle" ), false, false, QColor( Qt::black ), highlight ) );
+
+    CountingLogData data;
+    data.records = { QStringLiteral( "a needle in this line" ),
+                     QStringLiteral( "a needle in this line" ) };
+    QuickFindPattern pattern;
+    TestLogView view( &data, &pattern );
+
+    collection.setHighlighterSets( { set } );
+    collection.deactivateAll();
+    collection.activateSet( set.id() ); // starts the background compilation
+    const auto containsHighlight = [ & ] {
+        const auto image = view.viewport()->grab().toImage();
+        for ( auto y = 0; y < image.height(); ++y ) {
+            for ( auto x = 0; x < image.width(); ++x ) {
+                if ( image.pixelColor( x, y ) == highlight ) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    // Painted (and cached) before the result is delivered: not highlighted yet.
+    REQUIRE( collection.isActiveSetCompiling() );
+    CHECK_FALSE( containsHighlight() );
+
+    // The result arrives through the event loop and the views paint again, not from the cache.
+    REQUIRE( QTest::qWaitFor( [ & ] { return !collection.isActiveSetCompiling(); }, 60000 ) );
+    QApplication::processEvents();
+    CHECK( containsHighlight() );
+
+    collection.setHighlighterSets( savedSets );
+    collection.deactivateAll();
+    for ( const auto& id : savedActive ) {
+        collection.activateSet( id );
+    }
 }
