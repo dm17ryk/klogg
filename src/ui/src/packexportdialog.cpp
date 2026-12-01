@@ -498,6 +498,17 @@ void openPackChanges( QWidget* parent, Executor executor, const QString& packId,
 }
 
 namespace {
+// A message box whose text comes from a job: plain text, because errors name items from the pack's
+// source, which must not be read as rich text (Codex review of #239). Returns the button pressed.
+QMessageBox::StandardButton plainMessage( QWidget* parent, QMessageBox::Icon icon, const QString& title,
+                                          const QString& text,
+                                          QMessageBox::StandardButtons buttons = QMessageBox::Ok )
+{
+    QMessageBox box( icon, title, text, buttons, parent );
+    box.setTextFormat( Qt::PlainText );
+    return static_cast<QMessageBox::StandardButton>( box.exec() );
+}
+
 // Sign In to GitHub (decided on 2026-11-30): the Git Credential Manager, or a fine-grained token
 // with Contents and Pull requests read and write. Runs github_sign_in; `done` gets true on success.
 void signInToGitHub( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
@@ -550,8 +561,8 @@ void signInToGitHub( QWidget* parent, QPointer<cilogg::plugins::PluginManager> m
                    }
                    const bool ok = job.value( "state" ) == QLatin1String( "completed" );
                    if ( !ok ) {
-                       QMessageBox::warning( owner, PackExportDialog::tr( "Sign In to GitHub" ),
-                                             job.value( "error" ).toString() );
+                       plainMessage( owner, QMessageBox::Warning, PackExportDialog::tr( "Sign In to GitHub" ),
+                                     job.value( "error" ).toString() );
                    }
                    done( ok );
                } );
@@ -680,9 +691,10 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
             return;
         }
         if ( result.value( "exportChanges" ).toBool() ) {
-            if ( QMessageBox::question( owner, PackExportDialog::tr( "Propose Changes" ),
-                                        error + QStringLiteral( "\n\n" )
-                                            + PackExportDialog::tr( "Export your changes now?" ) )
+            if ( plainMessage( owner, QMessageBox::Question, PackExportDialog::tr( "Propose Changes" ),
+                               error + QStringLiteral( "\n\n" )
+                                   + PackExportDialog::tr( "Export your changes now?" ),
+                               QMessageBox::Yes | QMessageBox::No )
                  == QMessageBox::Yes ) {
                 const auto done = exportPackChanges( owner, executor, packId, packName, version );
                 if ( !done.isEmpty() ) {
@@ -697,7 +709,7 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
             details += QStringLiteral( "\n- %1 %2" ).arg( conflict.value( "item" ).toString(),
                                                           conflict.value( "field" ).toString() );
         }
-        QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), error + details );
+        plainMessage( owner, QMessageBox::Warning, PackExportDialog::tr( "Propose Changes" ), error + details );
         status( error );
     };
     // The flow keeps itself alive only through the jobs it waits for: the function holds a weak
@@ -714,7 +726,8 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
         const auto preview = executor( changesRequest( "pack_propose", packId, previewOptions ) );
         if ( !preview.ok() ) {
             if ( owner ) {
-                QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), preview.message );
+                plainMessage( owner, QMessageBox::Warning, PackExportDialog::tr( "Propose Changes" ),
+                              preview.message );
             }
             status( preview.message );
             return;
@@ -745,7 +758,8 @@ void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManage
                        const auto started
                            = executor( changesRequest( "pack_propose", packId, confirmOptions ) );
                        if ( !started.ok() ) {
-                           QMessageBox::warning( owner, PackExportDialog::tr( "Propose Changes" ), started.message );
+                           plainMessage( owner, QMessageBox::Warning, PackExportDialog::tr( "Propose Changes" ),
+                                         started.message );
                            return;
                        }
                        status( PackExportDialog::tr( "Proposing your changes..." ) );
