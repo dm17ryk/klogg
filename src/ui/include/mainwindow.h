@@ -124,8 +124,12 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     LogPane* paneForTabId( const QString& tabId ) const;
     // Returns the new pane, or nullptr when the window already has the maximum of panes.
     LogPane* splitPane( LogPane* pane, Qt::Orientation orientation );
-    bool moveTabToPane( const QString& tabId, LogPane* target );
+    // Moves a tab to `target` at `index` of its tab row (-1: at the end).
+    bool moveTabToPane( const QString& tabId, LogPane* target, int index = -1 );
     LogPane* moveTabToNewPane( const QString& tabId, Qt::Orientation orientation );
+    // U16c: opens local files in `pane` (files dropped on it); a file already open is shown where
+    // it is.
+    void openFilesInPane( LogPane* pane, const QStringList& paths );
     // A pane with tabs asks whether to close its tabs or move them to the neighbouring pane
     // (PaneTabsOnClose::Ask); automation passes Close or Move.
     bool closePane( LogPane* pane, PaneTabsOnClose tabs = PaneTabsOnClose::Ask );

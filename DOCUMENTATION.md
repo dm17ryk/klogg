@@ -645,7 +645,8 @@ own log view, search line and filtered view.
 | To | Use |
 |---|---|
 | Split the active pane | `View->Split Right` (`Ctrl+Alt+Right`) or `View->Split Down` (`Ctrl+Alt+Down`), or the tab context menu |
-| Move a tab to another pane | Tab context menu `Move to Pane`, or `View->Move Tab to Pane`; `New Pane Right` / `New Pane Down` split and move in one step |
+| Move a tab to another pane | Drag the tab out of its tab row onto another pane (onto a tab to place it before or after that tab), or use the tab context menu `Move to Pane` or `View->Move Tab to Pane`; `New Pane Right` / `New Pane Down` split and move in one step |
+| Open files in a pane | Drop them on that pane; elsewhere in the window they open in the active pane |
 | Close a pane | `View->Close Pane` or the tab context menu. A pane with tabs asks whether to **close all its tabs** or **move them to the neighbouring pane** |
 | Resize | Drag the splitter between panes; `View->Equalize Panes` gives all panes the same size |
 | Go back to one pane | `View->Merge All Panes` moves every tab into one pane, in the same order |

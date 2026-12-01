@@ -36,6 +36,7 @@
 #include "loadingstatus.h"
 
 class QMenu;
+class QMimeData;
 class StreamSession;
 struct SerialCaptureSettings;
 
@@ -58,6 +59,14 @@ struct DetachedTab {
 // This is a very slightly customised QTabWidget, with
 // a particular style.
 
+// U16c: a tab dragged out of its tab bar onto another pane of the same window. The drag carries
+// the tab id and the window it came from; a pane of another window refuses it.
+inline constexpr auto TabDragMimeType = "application/x-cilogg-tab";
+QMimeData* tabDragMimeData( const QString& tabId, const QWidget* window );
+// The id of the tab `mimeData` drags out of `window`, or empty (not a tab drag, or one from
+// another window or process).
+QString draggedTabId( const QMimeData* mimeData, const QWidget* window );
+
 class CrawlerTabBar : public QTabBar {
   Q_OBJECT
 
@@ -65,8 +74,17 @@ class CrawlerTabBar : public QTabBar {
     void showTabContextMenu(int tab, QPoint point);
 
   protected:
+    void mousePressEvent( QMouseEvent* event ) override;
+    // Dragging a tab along the bar reorders it; dragging it out of the bar (up or down past the
+    // drag distance) starts a drag to another pane (U16c).
+    void mouseMoveEvent( QMouseEvent* event ) override;
     void mouseReleaseEvent( QMouseEvent* ) override;
 
+  private:
+    QPoint pressPosition_;
+    // The pressed tab's id: the bar may reorder tabs before the drag starts, so its index can
+    // change (Codex review of #254).
+    QString pressedTabId_;
 };
 
 class TabbedCrawlerWidget : public QTabWidget {

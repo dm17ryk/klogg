@@ -5,8 +5,27 @@
 move through menus, the tab transfer API, active pane, session and project restore with migration) is
 implemented in [PR #108](https://github.com/dm17ryk/klogg/pull/108); U16b (Commander / CLI / MCP /
 Python pane operations and the `get_info` pane fields) in [PR #111](https://github.com/dm17ryk/klogg/pull/111);
-U16c (drag and drop) is next. The user guide is in
+U16c (drag and drop) in issue #154. The user guide is in
 [DOCUMENTATION.md](../DOCUMENTATION.md#split-panes).
+
+**As built in U16c (issue #154):**
+- **Tab drag.** Dragging a tab out of its tab bar, up or down past the system drag distance,
+  starts a drag. Dragging along the bar still reorders the tabs within the pane.
+  - The drag carries the MIME type `application/x-cilogg-tab` with the tab id, the window and the
+    process.
+  - A pane accepts it only from another pane of the same window, so its own tab and tabs of other
+    windows or CILogg processes are refused. Moving a tab between windows is not part of U16c.
+- **Tab drop.**
+  - On a tab, the tab goes before it when dropped left of the tab's middle and after it when
+    dropped right of the middle. Dropped anywhere else in the pane, it goes to the end.
+  - The move uses the same transfer as `Move to Pane`, so the tab keeps everything it owns, and
+    the pane it lands in becomes active.
+  - A pane emptied by a drag stays open, as it does after `Move to Pane`.
+- **File drop.** Local files dropped on a pane open in that pane. A file that is already open is
+  shown where it is. Files dropped elsewhere in the window open in the active pane, as before.
+- The UI case `drag_and_drop` in `tests/ui/workbench_u16_test.cpp` drives the drops with
+  synthetic drag events. The drag start itself (`QDrag::exec`) runs a nested event loop and is
+  not automated.
 
 **As built in U16a:** the pane layout is a JSON string per window (`paneLayout`) in the session, so the
 session format version is unchanged; a single pane stores no layout. A pane becomes active only on user
