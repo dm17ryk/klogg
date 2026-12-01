@@ -60,6 +60,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cstdio>
+#include <optional>
 
 #ifdef Q_OS_WIN
 #define WIN32_LEAN_AND_MEAN
@@ -487,6 +488,56 @@ bool printsFailurePayload( const CommanderRequest& request, const CommanderResul
                 && result.payload.contains( QStringLiteral( "reason" ) ) );
 }
 
+// Prints a Commander result the way every `cilogg command` call does; returns the exit code.
+int reportCommanderResult( const CommanderRequest& request, const CommanderResult& result )
+{
+    if ( result.ok() ) {
+        writeCliPayload( result.payload, request.prettyOutput );
+        return EXIT_SUCCESS;
+    }
+
+    writeCliMessage( result.message, true );
+    if ( printsFailurePayload( request, result ) ) {
+        writeCliPayload( result.payload, request.prettyOutput );
+    }
+    return EXIT_FAILURE;
+}
+
+// #245: `cilogg command` is a thin client. It parses its arguments, hands the request to the
+// running instance and prints the reply; it starts nothing of the GUI (no QApplication, windows,
+// configuration, plugin host, configuration packs, previews, Lua/TShark/Python, update or
+// catalog checks), so a call costs the process start and one round trip.
+// Returns the exit code, or nothing when no instance runs and the request opens something: this
+// process then starts CILogg itself (the full startup in main()) and runs the request there.
+std::optional<int> runCommanderClient( int& argc, char* argv[] )
+{
+    const QCoreApplication clientApp( argc, argv );
+    const CliParameters parameters( QCoreApplication::arguments() );
+    if ( parameters.exit_requested ) {
+        writeCliMessage( parameters.exit_message, parameters.exit_code != EXIT_SUCCESS );
+        return parameters.exit_code;
+    }
+    if ( parameters.parse_error || !parameters.commander_request ) {
+        writeCliMessage( parameters.parse_error_message, true );
+        return EXIT_FAILURE;
+    }
+
+    const auto& request = *parameters.commander_request;
+    // The same identity as KloggApp's: the single-application name is the executable's name.
+    KDSingleApplication instance;
+    if ( instance.isPrimaryInstance() ) {
+        if ( parameters.commander_require_running || !isCommanderOpenAction( request.action ) ) {
+            writeCliMessage( QObject::tr( "No running CILogg instance." ), true );
+            return EXIT_FAILURE;
+        }
+        // Leaving this scope releases the instance role before the full startup claims it.
+        return std::nullopt;
+    }
+
+    return reportCommanderResult( request,
+                                  KloggApp::sendCommandToPrimaryInstance( instance, request ) );
+}
+
 bool writeCliPayloadToFile( const QString& path, const QVariantMap& payload, bool pretty = false )
 {
     if ( path.isEmpty() ) {
@@ -552,6 +603,12 @@ int main( int argc, char* argv[] )
     }
     if ( argc > 1 && QString::fromLocal8Bit( argv[1] ).compare( "mcp", Qt::CaseInsensitive ) == 0 ) {
         return cilogg::mcp::runCli( argc, argv, QString::fromLatin1( kloggVersion() ) );
+    }
+    if ( argc > 1
+         && QString::fromLocal8Bit( argv[ 1 ] ).compare( "command", Qt::CaseInsensitive ) == 0 ) {
+        if ( const auto code = runCommanderClient( argc, argv ) ) {
+            return *code;
+        }
     }
 #ifdef KLOGG_USE_MIMALLOC
     mi_process_init();
@@ -740,17 +797,10 @@ int main( int argc, char* argv[] )
     if ( !parameters.multi_instance && app.isSecondary() ) {
         LOG_INFO << "Found another klogg, pid " << app.primaryPid();
         if ( parameters.commander_request ) {
-            const auto result = app.sendCommandToPrimaryInstance( *parameters.commander_request );
-            if ( result.ok() ) {
-                writeCliPayload( result.payload, parameters.commander_request->prettyOutput );
-                return EXIT_SUCCESS;
-            }
-
-            writeCliMessage( result.message, true );
-            if ( printsFailurePayload( *parameters.commander_request, result ) ) {
-                writeCliPayload( result.payload, parameters.commander_request->prettyOutput );
-            }
-            return EXIT_FAILURE;
+            // Only when another instance started after the thin client found none (#245).
+            return reportCommanderResult(
+                *parameters.commander_request,
+                app.sendCommandToPrimaryInstance( *parameters.commander_request ) );
         }
 
         if ( !parameters.dump_state_json_path.isEmpty() ) {
@@ -839,15 +889,9 @@ int main( int argc, char* argv[] )
 
     if ( parameters.commander_request ) {
         const auto result = app.executeCommanderRequest( *parameters.commander_request );
-        if ( !result.ok() ) {
-            writeCliMessage( result.message, true );
-            if ( printsFailurePayload( *parameters.commander_request, result ) ) {
-                writeCliPayload( result.payload, parameters.commander_request->prettyOutput );
-            }
+        if ( reportCommanderResult( *parameters.commander_request, result ) != EXIT_SUCCESS ) {
             return EXIT_FAILURE;
         }
-
-        writeCliPayload( result.payload, parameters.commander_request->prettyOutput );
     }
     else if ( !automationDumpRequested ) {
         for ( const auto& filename : parameters.filenames ) {
