@@ -6,6 +6,8 @@
 
 class QCheckBox;
 class QComboBox;
+class QDialogButtonBox;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class ActionParametersEditorWidget;
@@ -20,17 +22,28 @@ class ActionEditDialog : public QDialog {
     void setAction( const ActionDefinition& action );
     ActionDefinition action() const;
 
+    // A pack's action (#257): a note over the form, and buttons of the caller's (History,
+    // Reset to Pack Version) beside OK and Cancel.
+    void setNote( const QString& text );
+    QPushButton* addButton( const QString& text, const QString& objectName );
+
   protected:
     void accept() override;
     bool eventFilter( QObject* watched, QEvent* event ) override;
 
   private:
+    // Reads the form into action_; false (after saying why) when it is not a valid action.
+    bool collect();
+    // Edit as JSON: the form's action as JSON text; Apply loads the edited text into the form.
+    void editAsJson();
     void populateFromAction( const ActionDefinition& action );
     void syncHexFromString();
     void syncStringFromHex();
     void setSequenceEditors( const ActionSequence& sequence );
 
     ActionDefinition action_;
+    QLabel* noteLabel_ = nullptr;
+    QDialogButtonBox* buttons_ = nullptr;
     QLineEdit* nameEdit_ = nullptr;
     QPlainTextEdit* descriptionEdit_ = nullptr;
     QComboBox* sequenceTypeCombo_ = nullptr;

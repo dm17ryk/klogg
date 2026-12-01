@@ -999,8 +999,15 @@ the packs' responses give way with the actions they run. Disabling or updating a
 of its responses are on; removing it forgets that (`PluginManager::setPackRemoved`), so installing
 it again starts them off. The Actions and Responses windows list the packs' items after the user's
 as "<name> (<pack name>)", read only (Duplicate, Delete and Move disabled), with the pack and its
-`<pack-id>/<local-id>` in the tooltip: **Edit** opens the pack item editor on `actions/<id>.json`
-or `responses/<id>.json`, **Copy to My Actions** and **Copy to My Responses** call
+`<pack-id>/<local-id>` in the tooltip: **Edit** opens the same Edit Action or Edit Response form
+as for the user's items on `actions/<id>.json` or `responses/<id>.json` (#257,
+`pluginsui::editPackAction` / `editPackResponse`): read with `pack_read`, saved with `pack_edit`,
+with **History...** and **Reset to Pack Version** in the form. A pack's response form offers only
+its pack's actions, by their ids in the pack. The save writes over the stored item only the keys
+the form changed (`packItemWithEdit`), so keys the form does not know stay and the pack's later
+versions merge with the real edit only; an item the form cannot read opens in the pack item editor
+as text. Both forms have **Edit as JSON...** (the built-in editor, or an external one with Reload),
+whose Apply loads the text into the form (the id cannot change). **Copy to My Actions** and **Copy to My Responses** call
 `copyPackAction` / `copyPackResponse` (a response's copy brings copies of the actions it runs and
 starts off, so it never answers alongside the pack's), **Turn On All...** turns on every response
 of the selected response's pack after a confirmation that lists them, the Enabled check box turns

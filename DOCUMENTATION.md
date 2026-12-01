@@ -226,7 +226,12 @@ choice, also across pack updates); the Highlighters dialog shows them after your
 **Copy to My Highlighters**, **Edit…** and **Packs…**. Pack actions and automatic responses follow
 yours in the Actions and Responses windows as "<name> (<pack>)", read only: **Copy to My Actions**
 and **Copy to My Responses** make your own copies (a response's copy brings the actions it runs),
-**Edit** edits the pack's item in place and **Packs…** opens the Plugins and Packs window. Every
+**Edit** opens the pack's item in the same **Edit Action** or **Edit Response** form as your own
+and saves your change in the pack (kept when the pack is updated; the form also has **History…**
+and **Reset to Pack Version**), and **Packs…** opens the Plugins and Packs window. Both forms, for
+your items and the packs', have **Edit as JSON…**: the item as JSON text, in the built-in editor or
+an external one (**Open in External Editor**, then **Reload From External Editor**); **Apply**
+loads the text into the form, and **OK** saves it. Every
 pack response starts **off**, because it sends to your device without a click: turn one on with
 its **Enabled** box, or all of a pack's with **Turn On All…**, which lists them first. Your
 responses are matched first, then the packs'. In scripts, scenarios, the CLI and Commander a pack
