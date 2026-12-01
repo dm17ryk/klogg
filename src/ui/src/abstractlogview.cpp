@@ -2741,6 +2741,40 @@ void AbstractLogView::considerMouseHovering( int xPos, int yPos )
     }
 }
 
+namespace {
+// Blocks the signals of a scroll bar, so a new range or value does not scroll the view again,
+// and tells the scroll area about a new range once unblocked. QAbstractScrollArea shows or hides
+// an as-needed scroll bar when the bar emits rangeChanged, which a plain QSignalBlocker swallows
+// as well: the range grew, but the bar stayed hidden until the view was resized (#243).
+// Nested guards emit once, from the outermost one, as QSignalBlocker restores the outer block.
+class QuietScrollRange {
+  public:
+    explicit QuietScrollRange( QScrollBar* bar )
+        : bar_( bar )
+        , minimum_( bar->minimum() )
+        , maximum_( bar->maximum() )
+        , blocker_( bar )
+    {
+    }
+    ~QuietScrollRange()
+    {
+        blocker_.unblock();
+        if ( !bar_->signalsBlocked()
+             && ( bar_->minimum() != minimum_ || bar_->maximum() != maximum_ ) ) {
+            Q_EMIT bar_->rangeChanged( bar_->minimum(), bar_->maximum() );
+        }
+    }
+    QuietScrollRange( const QuietScrollRange& ) = delete;
+    QuietScrollRange& operator=( const QuietScrollRange& ) = delete;
+
+  private:
+    QScrollBar* bar_;
+    int minimum_;
+    int maximum_;
+    QSignalBlocker blocker_;
+};
+} // namespace
+
 LinesCount AbstractLogView::getNbBottomWrappedVisibleLines() const
 {
     const LinesCount visibleLines = getNbVisibleLines();
@@ -2771,7 +2805,7 @@ void AbstractLogView::updateScrollBars()
         if ( firstLine_ < logData_->getNbLine() ) {
             wrappedLayoutForLine( firstLine_ );
         }
-        const QSignalBlocker blocker( verticalScrollBar() );
+        const QuietScrollRange quietRange( verticalScrollBar() );
         wrappedScrollRows_.clear();
         for ( const auto& entry : wrappedLayouts_ ) {
             // Reserve a page at an unresolved frontier. Single/page scrolling
@@ -3571,7 +3605,7 @@ void AbstractLogView::indexWrappedLayouts()
         }
     }
 
-    const QSignalBlocker blocker( verticalScrollBar() );
+    const QuietScrollRange quietRange( verticalScrollBar() );
     updateScrollBars();
     if ( wantBottom && !isWrappedLayoutPending() ) {
         auto position = verticalScrollToWrappedPosition( verticalScrollBar()->maximum() );

@@ -21,7 +21,27 @@ cpmaddpackage(
   -P
   ${CMAKE_CURRENT_LIST_DIR}/../cmake/patch_type_safe_debug_assert.cmake
 )
+# klogg uses only the roaring library (#250). With its defaults CRoaring also configures its tests
+# and benchmarks and, for them, includes its own cmake/CPM.cmake, which downloads CPM.cmake from
+# GitHub on every fresh configure and then clones cmocka: two network fetches at configure time
+# that failed CI jobs intermittently ("file DOWNLOAD cannot compute hash on failed download").
+# Set before the package is added (cache values, so they also correct existing build trees), not
+# as CPM OPTIONS, so CPM's source-cache key for CRoaring and the prefilled CI caches stay valid.
+set(ENABLE_ROARING_TESTS OFF CACHE BOOL "CRoaring tests and benchmarks (not used by klogg)" FORCE)
+set(ROARING_USE_CPM OFF CACHE BOOL "CRoaring fetches its test dependencies with CPM" FORCE)
 cpmaddpackage("gh:RoaringBitmap/CRoaring@4.2.1")
+# Guard: CRoaring's cmake/CPM.cmake (the downloader) sets CPM_DOWNLOAD_VERSION in its directory.
+# Fail the configure if a CRoaring update or a changed option brings the nested download back.
+# Only a value CRoaring set counts: one inherited from this scope (a parent project's CPM bootstrap
+# or the cache) is the same in both directories.
+if(CRoaring_ADDED)
+  get_directory_property(_croaring_nested_cpm DIRECTORY "${CRoaring_SOURCE_DIR}"
+                         DEFINITION CPM_DOWNLOAD_VERSION)
+  if(_croaring_nested_cpm AND NOT "${_croaring_nested_cpm}" STREQUAL "${CPM_DOWNLOAD_VERSION}")
+    message(FATAL_ERROR "CRoaring included its own CPM.cmake (${_croaring_nested_cpm}), which "
+                        "downloads CPM at configure time (#250)")
+  endif()
+endif()
 cpmaddpackage(
   NAME
   streamvbyte

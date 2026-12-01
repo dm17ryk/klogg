@@ -36,6 +36,13 @@ Set it, for example from a private configuration pack, to the host names your
 devices use; the comparison ignores case. The list applies even while the TShark
 decoder is disabled.
 
+Configurable *stream carriers* (`assemblyCarriers` in the same settings, or a
+configuration pack's `decoder_routes.assemblyCarriers`) assemble requests that
+are logged as writes started by writer markers, interleaved with other writers'
+rows. They are searched after the adapter above and follow the same Host rule;
+see [TShark preview](workbench/tshark-preview.md) for the keys and an example.
+Without configured carriers nothing changes.
+
 For continuations, a unique suffix immediately preceding the send diagnostic
 may exclude unrelated raw replies such as `OK`. Exclusions are counted in
 `excludedPrefixRows` and logged without their text. Ambiguous boundaries remain

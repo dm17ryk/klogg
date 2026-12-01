@@ -2,6 +2,7 @@
 #include "crawlerwidget.h"
 #include "log.h"
 #include "logdata.h"
+#include "previewassembly.h"
 #include "previewservice.h"
 #include "previewsource.h"
 #include <QCryptographicHash>
@@ -69,8 +70,7 @@ void CrawlerWidget::handleLinePreviewRequested( quint64 physicalLine, const QPoi
                   << " source=" << prepared.snapshot.sourceId << " line=" << physicalLine;
         destination->presentLinePreview( serial, result );
     };
-    if ( prepared.assembly.value( "protocol" ) == "EHCI"
-         && prepared.assembly.value( "state" ) != "complete" ) {
+    if ( assemblyBlocksDecoding( prepared.assembly ) ) {
         view->trackLinePreview( serial, nullptr, valid );
         completed( { { "state", "incomplete" },
                      { "available", false },

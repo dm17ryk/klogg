@@ -110,6 +110,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewmanager.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewmessagetab.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewassembly.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/previewassemblycarriers.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewservice.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewdecodersettings.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/previewdecodersettingsdialog.h
@@ -223,6 +224,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewmanager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewmessagetab.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewassembly.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/previewassemblycarriers.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewservice.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewdecodersettings.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/previewdecodersettingsdialog.cpp

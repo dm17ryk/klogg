@@ -102,26 +102,26 @@ set_target_properties(
 # complements of each other, so every case runs exactly once: the [plugins] cases; the other cases
 # of the plugin-repository, pack and bridge slices (E13, E15, E16, E17); and all the rest. Each
 # excludes the hidden [.] cases: Catch2 skips them only when no spec is given, and a spec of
-# negations alone would run them (independent review of #241).
+# negations alone would run them (independent review of #241). No entry keeps the old name
+# cilogg_tests, so a run that names it exactly finds nothing instead of a third of the suite; all
+# three carry the label cilogg_unit (ctest -L cilogg_unit) (Sourcery review of #241).
 set(CILOGG_UNIT_TEST_GROUPS
-    "cilogg_tests_plugins|~[.][plugins]"
-    "cilogg_tests_packs_bridges|~[.]~[plugins][E13],~[.]~[plugins][E15],~[.]~[plugins][E16],~[.]~[plugins][E17]"
-    "cilogg_tests|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17]")
+  "cilogg_tests_plugins|~[.][plugins]"
+  "cilogg_tests_packs_bridges|~[.]~[plugins][E13],~[.]~[plugins][E15],~[.]~[plugins][E16],~[.]~[plugins][E17]"
+  "cilogg_tests_other|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17]")
 foreach(group IN LISTS CILOGG_UNIT_TEST_GROUPS)
-    string(FIND "${group}" "|" separator)
-    string(SUBSTRING "${group}" 0 ${separator} name)
-    math(EXPR start "${separator} + 1")
-    string(SUBSTRING "${group}" ${start} -1 spec)
-    add_test(
-        NAME ${name}
-        COMMAND $<TARGET_FILE:cilogg_tests> "${spec}" -platform offscreen
-        WORKING_DIRECTORY "$<TARGET_FILE_DIR:klogg>"
-    )
-    # The three share the working directory (portable settings beside the binary), so they never
-    # run at the same time, not even under ctest -j.
-    set_tests_properties(${name} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+  string(FIND "${group}" "|" separator)
+  string(SUBSTRING "${group}" 0 ${separator} name)
+  math(EXPR start "${separator} + 1")
+  string(SUBSTRING "${group}" ${start} -1 spec)
+  add_test(
+    NAME ${name}
+    COMMAND $<TARGET_FILE:cilogg_tests> "${spec}" -platform offscreen
+    WORKING_DIRECTORY "$<TARGET_FILE_DIR:klogg>")
+  # The three share the working directory (portable settings beside the binary), so they never
+  # run at the same time, not even under ctest -j.
+  set_tests_properties(${name} PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE LABELS cilogg_unit)
 endforeach()
-# set_tests_properties(cilogg_tests PROPERTIES WORKING_DIRECTORY "$<TARGET_FILE_DIR:cilogg_tests>")
 
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetschema_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetreference_test.cpp")

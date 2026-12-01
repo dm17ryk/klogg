@@ -4,6 +4,7 @@
 #include "log.h"
 #include "logdata.h"
 #include "mainwindow.h"
+#include "previewassembly.h"
 #include "previewdecodersettings.h"
 #include "previewservice.h"
 #include "previewsource.h"
@@ -123,8 +124,7 @@ CommanderResult MainWindow::commanderPreview( const CommanderRequest& request )
     if ( !prepared.error.isEmpty() )
         return invalid( prepared.error );
     QVariantMap result;
-    const bool incomplete = prepared.assembly.value( "protocol" ) == "EHCI"
-                            && prepared.assembly.value( "state" ) != "complete";
+    const bool incomplete = assemblyBlocksDecoding( prepared.assembly );
     if ( incomplete ) {
         result = { { "state", "incomplete" },
                    { "available", false },

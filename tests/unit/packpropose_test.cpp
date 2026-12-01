@@ -18,8 +18,16 @@
 #include <QUrlQuery>
 #include <kzip.h>
 
+#include <QApplication>
+#include <QDialog>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QTimer>
+#include <QTreeWidget>
+
 #include "githubhost.h"
 #include "packcanonical.h"
+#include "packexportdialog.h"
 #include "plugincatalog.h"
 #include "pluginmanager.h"
 
@@ -746,7 +754,7 @@ TEST_CASE( "Propose Changes takes a free branch name, refuses without write acce
 #endif
 }
 
-TEST_CASE( "Propose Changes merges onto a source that moved, or asks to update the pack first",
+TEST_CASE( "Propose Changes merges onto a source that moved past the installed version",
            "[plugins][E16][E16e][https]" )
 {
 #ifdef CILOGG_TEST_HTTPS_SERVER
@@ -771,21 +779,6 @@ TEST_CASE( "Propose Changes merges onto a source that moved, or asks to update t
         CHECK( QJsonDocument::fromJson( files.value( "filters/new.json" ) ).object().value( "filter" ) == "added upstream" );
     }
     {
-        // The source changed the same filter: nothing is written, update the pack first.
-        ProposeFixture fixture( GitHubSource );
-        fixture.editFilter( "edited" );
-        fixture.signInToGitHub();
-        fixture.tip[ "filters.conf" ] = filtersFile( { { "pf", "changed upstream" } } );
-        const auto refused = finishedJob( *fixture.manager, fixture.manager->manage( "pack_propose", ProposedPack, { { "confirm", true } } ) );
-        CHECK( refused[ "state" ] == "failed" );
-        CHECK( refused[ "error" ].toString().contains( "Update the pack first" ) );
-        const auto result = refused[ "result" ].toMap();
-        CHECK( result[ "updateFirst" ] == true );
-        REQUIRE( result[ "conflicts" ].toList().size() == 1 );
-        CHECK( result[ "conflicts" ].toList().first().toMap()[ "path" ] == "filters/pf.json" );
-        CHECK( fixture.writes().isEmpty() );
-    }
-    {
         // The edit is already in the source: nothing to propose.
         ProposeFixture fixture( GitHubSource );
         fixture.editFilter( "edited" );
@@ -795,6 +788,265 @@ TEST_CASE( "Propose Changes merges onto a source that moved, or asks to update t
         CHECK( none[ "state" ] == "failed" );
         CHECK( none[ "error" ].toString().contains( "already in the pack's source" ) );
     }
+#endif
+}
+
+#ifdef CILOGG_TEST_HTTPS_SERVER
+namespace {
+// The filter `pf` of the pack the confirmed proposal wrote (its first write, the blob or push).
+QString proposedFilter( const ProposeFixture& fixture )
+{
+    const auto writes = fixture.writes();
+    REQUIRE( !writes.isEmpty() );
+    QString error;
+    const auto files = packcanonical::fromFilters(
+        QByteArray::fromBase64( requestJson( writes.first() ).value( "content" ).toString().toLatin1() ),
+        &error );
+    REQUIRE( error.isEmpty() );
+    return QJsonDocument::fromJson( files.value( "filters/pf.json" ) ).object().value( "filter" ).toString();
+}
+} // namespace
+#endif
+
+TEST_CASE( "Propose Changes merges conflicts with the source as an update does (E16e2)",
+           "[plugins][E16][E16e][E16e2][https]" )
+{
+#ifdef CILOGG_TEST_HTTPS_SERVER
+    // The source changed the filter the user edited. Proposing never changes the local pack, so one
+    // fixture serves every way of settling the conflict.
+    ProposeFixture fixture( GitHubSource );
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    auto& manager = *fixture.manager;
+    fixture.editFilter( "edited" );
+    fixture.signInToGitHub();
+    fixture.tip[ "filters.conf" ] = filtersFile( { { "pf", "changed upstream" } } );
+    const auto propose = [ &manager ]( QVariantMap options ) {
+        return finishedJob( manager, manager.manage( "pack_propose", ProposedPack, options ) );
+    };
+
+    // Without a strategy the conflict stays open: what the merge window shows, nothing written.
+    const auto open = propose( { { "preview", true } } );
+    CHECK( open[ "state" ] == "failed" );
+    CHECK( open[ "error" ].toString().contains( "Merge it in Propose Changes" ) );
+    const auto shown = open[ "result" ].toMap();
+    CHECK( shown[ "needsMerge" ] == true );
+    CHECK( !shown.contains( "updateFirst" ) );
+    REQUIRE( shown[ "conflicts" ].toList().size() == 1 );
+    const auto conflict = shown[ "conflicts" ].toList().first().toMap();
+    CHECK( conflict[ "path" ] == "filters/pf.json" );
+    CHECK( conflict[ "field" ] == "filter" );
+    CHECK( shown[ "items" ].toMap().contains( "filters/pf.json" ) );
+    const auto revision = shown[ "revision" ].toString();
+    CHECK( !revision.isEmpty() );
+    CHECK( fixture.writes().isEmpty() );
+    // A confirmation without the merge stops the same way.
+    CHECK( propose( { { "confirm", true } } )[ "result" ].toMap()[ "needsMerge" ] == true );
+    CHECK( fixture.writes().isEmpty() );
+
+    // The options are checked as an update checks them.
+    CHECK( manager.manage( "pack_propose", ProposedPack, { { "preview", true }, { "strategy", "both" } } )
+               .error.contains( "strategy is fail, keep_mine or take_theirs" ) );
+    CHECK( manager.manage( "pack_propose", ProposedPack, { { "preview", true }, { "revision", 3 } } )
+               .error.contains( "revision is the revision" ) );
+    const QVariantList resolutions{ QVariantMap{
+        { "path", "filters/pf.json" }, { "field", "filter" }, { "value", "resolved by hand" } } };
+    const auto unbound = propose( { { "preview", true }, { "resolutions", resolutions } } );
+    CHECK( unbound[ "state" ] == "failed" );
+    CHECK( unbound[ "error" ].toString().contains( "revision of the failed proposal's result" ) );
+
+    // Resolutions chosen in the merge window for this revision: the preview shows the merged
+    // proposal, and the confirmation writes the resolved value.
+    const QVariantMap merge{ { "resolutions", resolutions }, { "revision", revision } };
+    auto previewOptions = merge;
+    previewOptions.insert( "preview", true );
+    const auto resolved = propose( previewOptions );
+    INFO( resolved.value( "error" ).toString().toStdString() );
+    REQUIRE( resolved[ "state" ] == "completed" );
+    CHECK( resolved[ "result" ].toMap()[ "files" ].toStringList() == QStringList{ "filters.conf" } );
+    auto confirmOptions = merge;
+    confirmOptions.insert( "confirm", true );
+    confirmOptions.insert( "plan", resolved[ "result" ].toMap()[ "plan" ] );
+    const auto proposed = propose( confirmOptions );
+    INFO( proposed.value( "error" ).toString().toStdString() );
+    REQUIRE( proposed[ "state" ] == "completed" );
+    CHECK( proposedFilter( fixture ) == "resolved by hand" );
+
+    // Other resolutions for the same plan: the confirmation would write something else, so it
+    // stops and asks for a new preview.
+    auto otherChoice = merge;
+    otherChoice.insert( "resolutions", QVariantList{ QVariantMap{
+                                           { "path", "filters/pf.json" }, { "field", "filter" }, { "value", "other" } } } );
+    otherChoice.insert( "confirm", true );
+    otherChoice.insert( "plan", resolved[ "result" ].toMap()[ "plan" ] );
+    CHECK( propose( otherChoice )[ "result" ].toMap()[ "previewOutdated" ] == true );
+
+    // Resolutions chosen for another revision (the source or the edits moved since the merge was
+    // shown) are not applied: the merge is asked for again.
+    auto stale = merge;
+    stale.insert( "revision", "0000000000:000000000000000000000000" );
+    stale.insert( "preview", true );
+    const auto outdated = propose( stale );
+    CHECK( outdated[ "state" ] == "failed" );
+    CHECK( outdated[ "error" ].toString().contains( "nothing was proposed" ) );
+    CHECK( outdated[ "result" ].toMap()[ "needsMerge" ] == true );
+    CHECK( outdated[ "result" ].toMap()[ "mergeOutdated" ] == true );
+
+    // keep_mine proposes the edit over the source's change.
+    fixture.server.requests.clear();
+    const auto mine = propose( { { "confirm", true }, { "strategy", "keep_mine" } } );
+    INFO( mine.value( "error" ).toString().toStdString() );
+    REQUIRE( mine[ "state" ] == "completed" );
+    CHECK( proposedFilter( fixture ) == "edited" );
+    // take_theirs keeps the source's change, so nothing of the edit is left to propose.
+    const auto theirs = propose( { { "preview", true }, { "strategy", "take_theirs" } } );
+    CHECK( theirs[ "state" ] == "failed" );
+    CHECK( theirs[ "error" ].toString().contains( "already in the pack's source" ) );
+
+    // With a source that did not move there is nothing to merge: resolutions are refused, not
+    // ignored.
+    fixture.tip[ "filters.conf" ] = filtersFile( { { "pf", "shipped" } } );
+    const auto unmoved = propose( previewOptions );
+    CHECK( unmoved[ "state" ] == "failed" );
+    CHECK( unmoved[ "error" ].toString().contains( "nothing to merge" ) );
+    CHECK( unmoved[ "result" ].toMap()[ "nothingToMerge" ] == true );
+    // A strategy has nothing to do then, as for an update without conflicts; no merge warning.
+    const auto plain = propose( { { "preview", true }, { "strategy", "keep_mine" } } );
+    INFO( plain.value( "error" ).toString().toStdString() );
+    REQUIRE( plain[ "state" ] == "completed" );
+    CHECK( !plain[ "result" ].toMap().contains( "warning" ) );
+
+    // Codex review of #239: a source that no longer has the edited document drops the edit with
+    // a warning; with nothing else edited, nothing is left, and the job says why instead of
+    // "already in the pack's source".
+    auto manifest = QJsonDocument::fromJson( packManifest() ).object();
+    manifest.insert( "content", QJsonObject{ { "highlights", "highlights.conf" } } );
+    fixture.tip = { { "plugin.json", QJsonDocument( manifest ).toJson() },
+                    { "highlights.conf", "[HighlighterSetCollection]\nversion=2\nsets\\size=0\n" } };
+    const auto dropped = propose( { { "preview", true } } );
+    INFO( dropped.value( "error" ).toString().toStdString() );
+    CHECK( dropped[ "state" ] == "failed" );
+    CHECK( dropped[ "error" ].toString().contains( "Nothing is left to propose" ) );
+    CHECK( !dropped[ "error" ].toString().contains( "already in the pack's source" ) );
+    CHECK( dropped[ "result" ].toMap()[ "droppedEdits" ] == true );
+    CHECK( dropped[ "result" ].toMap()[ "warning" ].toString().contains( "no longer has" ) );
+#endif
+}
+
+#ifdef CILOGG_TEST_HTTPS_SERVER
+namespace {
+// Runs `step` once the modal window named `objectName` is open (the dialogs run their own loop).
+// The timer belongs to `context`, so it stops with the test that set it up; a step reports what is
+// wrong through its own checks instead of throwing out of a Qt slot.
+void whenOpen( QObject* context, const QString& objectName, std::function<void( QWidget* )> step )
+{
+    auto* timer = new QTimer( context );
+    auto clock = std::make_shared<QElapsedTimer>();
+    clock->start();
+    timer->setInterval( 20 );
+    QObject::connect( timer, &QTimer::timeout, context, [ timer, clock, objectName, step ] {
+        auto* widget = QApplication::activeModalWidget();
+        const bool found = widget && widget->objectName() == objectName;
+        if ( found || clock->elapsed() > 20000 ) {
+            timer->stop();
+            timer->deleteLater();
+            if ( found ) {
+                step( widget );
+            }
+        }
+    } );
+    timer->start();
+}
+
+// Clicks the button, or closes the window when it is missing (the test then fails on what the
+// flow did not reach).
+void clickIn( QWidget* window, const char* name, QStringList* problems )
+{
+    if ( auto* found = window->findChild<QPushButton*>( name ) ) {
+        found->click();
+        return;
+    }
+    problems->append( QStringLiteral( "no button %1" ).arg( QLatin1String( name ) ) );
+    if ( auto* dialog = qobject_cast<QDialog*>( window ) ) {
+        dialog->reject();
+    }
+}
+} // namespace
+#endif
+
+TEST_CASE( "Propose Changes in the GUI opens the merge window and proposes its result (E16e2)",
+           "[plugins][E16][E16e][E16e2][https][packeditors]" )
+{
+#ifdef CILOGG_TEST_HTTPS_SERVER
+    ProposeFixture fixture( GitHubSource );
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    auto& manager = *fixture.manager;
+    fixture.editFilter( "edited" );
+    fixture.signInToGitHub();
+    fixture.tip[ "filters.conf" ] = filtersFile( { { "pf", "changed upstream" } } );
+    const pluginsui::Executor executor = [ &manager ]( const CommanderRequest& request ) {
+        const auto result = manager.manage( request.pluginOperation, request.pluginId,
+                                            request.pluginArguments, RequestOriginGui );
+        CommanderResult answer;
+        answer.payload = result.payload;
+        if ( !result.ok() ) {
+            answer.code = CommanderResultCode::ExecutionFailed;
+            answer.message = result.error;
+        }
+        return answer;
+    };
+    // The merge window over the conflict; the field takes the source's value, then Apply. The
+    // confirmation shows the merged proposal; Propose, then the pull request's link.
+    QStringList seen;
+    QStringList problems;
+    // The flow ends when its window is gone, so it needs one; it also owns the dialog timers.
+    QWidget window;
+    auto* context = &window;
+    whenOpen( context, "packMergeDialog", [ &seen, &problems, context ]( QWidget* dialog ) {
+        // Worded for the source, without Keep Both: a proposal does not change the local pack.
+        seen << dialog->windowTitle();
+        auto* keepBoth = dialog->findChild<QPushButton*>( "packMergeKeepBoth" );
+        if ( !keepBoth || !keepBoth->isHidden() ) {
+            problems << "Keep Both offered";
+        }
+        auto* tree = dialog->findChild<QTreeWidget*>( "packMergeTree" );
+        if ( !tree || tree->topLevelItemCount() != 1 ) {
+            problems << "no single conflicting item";
+        }
+        else {
+            seen << tree->topLevelItem( 0 )->text( 0 );
+        }
+        // Keep Mine is the default choice.
+        whenOpen( context, "packProposeDialog", [ &seen, &problems, context ]( QWidget* confirm ) {
+            seen << "confirm";
+            whenOpen( context, "packProposeDone", [ &seen ]( QWidget* done ) {
+                seen << "done";
+                if ( auto* box = qobject_cast<QMessageBox*>( done ) ) {
+                    box->accept();
+                }
+            } );
+            clickIn( confirm, "packProposeConfirm", &problems );
+        } );
+        clickIn( dialog, "packMergeApply", &problems );
+    } );
+    QString status;
+    pluginsui::proposePackChanges( &window, fixture.manager.get(), executor, ProposedPack,
+                                   "Example pack", "1.0.0",
+                                   [ &status ]( const QString& text ) { status = text; } );
+    waitUntil( [ &status ] { return status.startsWith( "Pull request opened" ); }, 30000 );
+    INFO( "status: " << status.toStdString() << "; seen: " << seen.join( ", " ).toStdString() );
+    CHECK( problems.isEmpty() );
+    REQUIRE( status.startsWith( "Pull request opened" ) );
+    REQUIRE( seen.size() == 4 );
+    CHECK( seen.at( 0 ).contains( "Source" ) );
+    CHECK( seen.at( 1 ).contains( "pf" ) );
+    CHECK( seen.mid( 2 ) == QStringList{ "confirm", "done" } );
+    CHECK( proposedFilter( fixture ) == "edited" );
 #endif
 }
 

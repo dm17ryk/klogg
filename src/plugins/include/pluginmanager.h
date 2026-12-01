@@ -20,6 +20,8 @@
 #include <vector>
 
 namespace cilogg::plugins {
+class PackStore;
+
 struct Result {
     QString error;
     QVariantMap payload;
@@ -497,6 +499,13 @@ private:
     QString preparePackInstall( const StagedPlugin& staged, const QVariantMap& context,
                                 PackFiles* shipped, std::optional<PackFiles>* merged,
                                 QVariantMap* result ) const;
+    // The local edits of the pack in `store` merged onto `incoming` (a new version, or the tip of
+    // the pack's source for Propose Changes, E16e2) with the context's strategy, resolutions and
+    // revision. Fails, with the conflicts, items and revision for the merge window in `result`
+    // (needsMerge), while conflicts stay open; `proposal` words the messages for pack_propose.
+    QString mergePackEdits( const PackStore& store, const PackFiles& incoming,
+                            const QJsonObject& incomingManifest, const QVariantMap& context,
+                            bool proposal, PackFiles* merged, QVariantMap* result ) const;
     // The store's part of an install or update, made before the package folder is replaced
     // (and put back with PackStore::rollback when that fails).
     QString finishPackInstall( const StagedPlugin& staged, const PackFiles& shipped,

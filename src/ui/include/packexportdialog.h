@@ -60,8 +60,9 @@ QString exportPackChanges( QWidget* parent, Executor executor, const QString& pa
 // Propose Changes... (E16e1, design 4.8): previews the proposal (pack_propose preview), signs in to
 // GitHub when needed, asks for confirmation with the target repository, the branches and the
 // changed items (title and description editable), then proposes and shows the pull request.
-// Without write access it offers Export Changes; when the source changed the same items it says to
-// update the pack first. `status` gets the outcome text.
+// Without write access it offers Export Changes. When the source changed the same items, it opens
+// the update's merge window and previews the proposal again with its choices (E16e2). `status`
+// gets the outcome text.
 void proposePackChanges( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
                          Executor executor, const QString& packId, const QString& packName,
                          const QString& version, std::function<void( const QString& )> status );
