@@ -34,7 +34,6 @@
 #include <QToolButton>
 
 #include <QFile>
-#include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
@@ -1268,16 +1267,6 @@ bool tabBarLaidOut( LogPane* pane )
         return bar->isVisible() && bar->count() > 0 && bar->width() > 0
                && bar->rect().contains( bar->tabRect( 0 ).center() );
     } );
-}
-
-// A pane's tabs by file name, for messages.
-std::string paneNames( const LogPane* pane )
-{
-    QStringList names;
-    for ( const auto& path : panePaths( pane ) ) {
-        names.append( QFileInfo( path ).fileName() );
-    }
-    return names.join( ',' ).toStdString();
 }
 
 QPoint tabPosition( LogPane* pane, int index, bool rightHalf )
