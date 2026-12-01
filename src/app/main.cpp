@@ -832,10 +832,6 @@ int main( int argc, char* argv[] )
         LOG_WARNING << "Failed to contact primary instance, starting a new window";
     }
 
-    LOG_INFO << "Initializing persisted highlighter collection before creating the first main window";
-    HighlighterSetCollection::getSynced();
-    LOG_INFO << "Persisted highlighter collection initialized; subsequent windows reuse compiled sets";
-
     StyleManager::applyStyle( config.style() );
 
     QPixmap splashPixmap( QStringLiteral( ":/images/splash.png" ) );
@@ -859,6 +855,14 @@ int main( int argc, char* argv[] )
     StartupProgress::setRange( 0, 100 );
     StartupProgress::setValue( 1, QObject::tr( "Starting CILogg" ),
                                QObject::tr( "Preparing application state" ) );
+
+    // After the splash is up (#246): reading a large highlighter collection and validating its
+    // active patterns takes visible time. Still before the first main window is created.
+    StartupProgress::message( QObject::tr( "Loading highlighters" ),
+                              QObject::tr( "Reading the highlighter sets" ) );
+    LOG_INFO << "Initializing persisted highlighter collection before creating the first main window";
+    HighlighterSetCollection::getSynced();
+    LOG_INFO << "Persisted highlighter collection initialized";
 
     if ( parameters.commander_request
          && ( parameters.commander_require_running
