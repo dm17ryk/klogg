@@ -1376,4 +1376,13 @@ TEST_CASE( "drag_and_drop: tabs dragged onto another pane move there, files drop
     REQUIRE( dropOnPane( second, second->rect().center(), &again, Qt::CopyAction ) );
     CHECK( fixture.tabs().size() == 4 );
     CHECK( window.paneForTabId( tabA ) == first );
+    // Several files at once, an open one first: the new one still opens in the drop pane (Codex
+    // review of #254).
+    const auto e = writeLog( directory, "e.log" );
+    QMimeData mixed;
+    mixed.setUrls( { QUrl::fromLocalFile( a ), QUrl::fromLocalFile( e ) } );
+    REQUIRE( dropOnPane( second, second->rect().center(), &mixed, Qt::CopyAction ) );
+    REQUIRE( waitUiState( [ & ] { return !fixture.tabIdForPath( e ).isEmpty(); } ) );
+    CHECK( window.paneForTabId( fixture.tabIdForPath( e ) ) == second );
+    CHECK( window.paneForTabId( tabA ) == first );
 }

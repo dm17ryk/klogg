@@ -503,7 +503,10 @@ QString draggedTabId( const QMimeData* mimeData, const QWidget* window )
 
 void CrawlerTabBar::mousePressEvent( QMouseEvent* event )
 {
-    pressedTab_ = event->button() == Qt::LeftButton ? tabAt( event->pos() ) : -1;
+    const auto pressed = event->button() == Qt::LeftButton ? tabAt( event->pos() ) : -1;
+    pressedTabId_ = pressed < 0
+                        ? QString{}
+                        : tabData( pressed ).toMap().value( QStringLiteral( "tabId" ) ).toString();
     pressPosition_ = event->pos();
     QTabBar::mousePressEvent( event );
 }
@@ -512,14 +515,20 @@ void CrawlerTabBar::mouseMoveEvent( QMouseEvent* event )
 {
     const auto outside = event->pos().y() < -QApplication::startDragDistance()
                          || event->pos().y() > height() + QApplication::startDragDistance();
-    if ( pressedTab_ < 0 || !( event->buttons() & Qt::LeftButton ) || !outside ) {
+    if ( pressedTabId_.isEmpty() || !( event->buttons() & Qt::LeftButton ) || !outside ) {
         QTabBar::mouseMoveEvent( event );
         return;
     }
-    const auto tab = pressedTab_;
-    pressedTab_ = -1;
-    const auto tabId = tabData( tab ).toMap().value( QStringLiteral( "tabId" ) ).toString();
-    if ( tabId.isEmpty() ) {
+    const auto tabId = pressedTabId_;
+    pressedTabId_.clear();
+    // Where the pressed tab is now: the bar may have moved it along the row meanwhile.
+    auto tab = -1;
+    for ( int index = 0; index < count() && tab < 0; ++index ) {
+        if ( tabData( index ).toMap().value( QStringLiteral( "tabId" ) ).toString() == tabId ) {
+            tab = index;
+        }
+    }
+    if ( tab < 0 ) {
         QTabBar::mouseMoveEvent( event );
         return;
     }
@@ -535,7 +544,7 @@ void CrawlerTabBar::mouseMoveEvent( QMouseEvent* event )
 
 void CrawlerTabBar::mouseReleaseEvent( QMouseEvent* mouseEvent )
 {
-    pressedTab_ = -1;
+    pressedTabId_.clear();
     if ( mouseEvent->button() == Qt::RightButton ) {
         int tab = tabAt( mouseEvent->pos() );
         if ( tab != -1 ) {

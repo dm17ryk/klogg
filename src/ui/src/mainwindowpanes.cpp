@@ -384,9 +384,14 @@ void MainWindow::openFilesInPane( LogPane* pane, const QStringList& paths )
     if ( pane == nullptr || paneArea_->paneIndexOf( pane ) < 0 ) {
         return;
     }
-    // New tabs open in the active pane: the pane the files were dropped on.
-    paneArea_->setActivePane( pane );
+    // New tabs open in the active pane: the pane the files were dropped on. A file already open
+    // activates the pane holding it, so the drop pane is activated again for every file (Codex
+    // review of #254).
     for ( const auto& path : paths ) {
+        if ( paneArea_->paneIndexOf( pane ) < 0 ) {
+            return;
+        }
+        paneArea_->setActivePane( pane );
         loadFile( path );
     }
 }

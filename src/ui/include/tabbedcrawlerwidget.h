@@ -82,7 +82,9 @@ class CrawlerTabBar : public QTabBar {
 
   private:
     QPoint pressPosition_;
-    int pressedTab_ = -1;
+    // The pressed tab's id: the bar may reorder tabs before the drag starts, so its index can
+    // change (Codex review of #254).
+    QString pressedTabId_;
 };
 
 class TabbedCrawlerWidget : public QTabWidget {
