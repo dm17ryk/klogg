@@ -32,10 +32,12 @@ set(ROARING_USE_CPM OFF CACHE BOOL "CRoaring fetches its test dependencies with 
 cpmaddpackage("gh:RoaringBitmap/CRoaring@4.2.1")
 # Guard: CRoaring's cmake/CPM.cmake (the downloader) sets CPM_DOWNLOAD_VERSION in its directory.
 # Fail the configure if a CRoaring update or a changed option brings the nested download back.
+# Only a value CRoaring set counts: one inherited from this scope (a parent project's CPM bootstrap
+# or the cache) is the same in both directories.
 if(CRoaring_ADDED)
   get_directory_property(_croaring_nested_cpm DIRECTORY "${CRoaring_SOURCE_DIR}"
                          DEFINITION CPM_DOWNLOAD_VERSION)
-  if(_croaring_nested_cpm)
+  if(_croaring_nested_cpm AND NOT "${_croaring_nested_cpm}" STREQUAL "${CPM_DOWNLOAD_VERSION}")
     message(FATAL_ERROR "CRoaring included its own CPM.cmake (${_croaring_nested_cpm}), which "
                         "downloads CPM at configure time (#250)")
   endif()
