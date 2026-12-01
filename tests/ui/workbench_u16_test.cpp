@@ -1248,7 +1248,12 @@ namespace {
 // mouse is released there. Returns whether the pane accepted the drag.
 bool dropOnPane( LogPane* pane, const QPoint& position, QMimeData* mimeData, Qt::DropAction action )
 {
+    // Qt 6.12 takes the position as QPointF and deprecates the QPoint form.
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 12, 0 )
+    QDragEnterEvent enter( QPointF( position ), action, mimeData, Qt::LeftButton, Qt::NoModifier );
+#else
     QDragEnterEvent enter( position, action, mimeData, Qt::LeftButton, Qt::NoModifier );
+#endif
     QApplication::sendEvent( pane, &enter );
     if ( !enter.isAccepted() ) {
         return false;
