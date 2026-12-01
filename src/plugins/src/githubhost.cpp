@@ -49,6 +49,82 @@ QByteArray authorizationForGitHubToken( const QByteArray& token )
     return "Bearer " + token;
 }
 
+namespace {
+// A Git branch name as `git check-ref-format --branch` takes it, within what a URL query carries.
+bool validGitBranch( const QString& branch )
+{
+    static const QRegularExpression refused( QStringLiteral( "[\\x00-\\x20\\x7f~^:?*\\[\\\\]" ) );
+    return !branch.isEmpty() && branch.size() <= 255 && !refused.match( branch ).hasMatch()
+           && !branch.startsWith( '-' ) && !branch.startsWith( '/' ) && !branch.endsWith( '/' )
+           && !branch.endsWith( '.' ) && !branch.endsWith( QLatin1String( ".lock" ) )
+           && !branch.contains( QLatin1String( ".." ) ) && !branch.contains( QLatin1String( "//" ) )
+           && !branch.contains( QLatin1String( "@{" ) ) && branch != QLatin1String( "@" );
+}
+
+QString encodedPath( const QString& path )
+{
+    QStringList parts;
+    for ( const auto& part : path.split( '/' ) ) {
+        parts.append( QString::fromLatin1( QUrl::toPercentEncoding( part ) ) );
+    }
+    return parts.join( '/' );
+}
+} // namespace
+
+QString GitHubCatalogLocation::repositoryAddress() const
+{
+    return QStringLiteral( "https://%1/%2/%3" ).arg( GitHubHost, repository.owner, repository.repository );
+}
+
+QString GitHubCatalogLocation::contentsAddress() const
+{
+    auto address = repository.apiAddress() + QStringLiteral( "/contents/" ) + encodedPath( path );
+    if ( !branch.isEmpty() ) {
+        address += QStringLiteral( "?ref=" ) + QString::fromLatin1( QUrl::toPercentEncoding( branch ) );
+    }
+    return address;
+}
+
+GitHubCatalogParse parseGitHubCatalog( const QString& address, const QString& branch,
+                                       const QString& path )
+{
+    const auto repository = parseGitHubRepository( address.trimmed() );
+    if ( !repository ) {
+        return { std::nullopt, QStringLiteral( "A GitHub repository address is "
+                                               "https://github.com/<owner>/<repository>." ) };
+    }
+    const auto ref = branch.trimmed();
+    if ( !ref.isEmpty() && !validGitBranch( ref ) ) {
+        return { std::nullopt, QStringLiteral( "The branch is not a Git branch name." ) };
+    }
+    auto file = path.trimmed();
+    while ( file.startsWith( '/' ) ) {
+        file.remove( 0, 1 );
+    }
+    if ( file.isEmpty() ) {
+        file = QStringLiteral( "plugins.json" );
+    }
+    if ( !safeSourcePath( file ) ) {
+        return { std::nullopt, QStringLiteral( "The path must be a file in the repository, such as "
+                                               "catalog/plugins.json." ) };
+    }
+    return { GitHubCatalogLocation{ *repository, ref, file }, {} };
+}
+
+bool isGitHubContentsAddress( const QString& address )
+{
+    const QUrl url( address, QUrl::StrictMode );
+    if ( !url.isValid() || url.scheme() != QLatin1String( "https" )
+         || url.host().compare( GitHubApiHost, Qt::CaseInsensitive ) != 0 || url.port( 443 ) != 443
+         || !url.userInfo().isEmpty() || url.hasFragment() ) {
+        return false;
+    }
+    const auto parts = url.path( QUrl::FullyEncoded ).split( '/' );
+    // "", "repos", <owner>, <repository>, "contents", <file>...
+    return parts.size() >= 6 && parts.at( 0 ).isEmpty() && parts.at( 1 ) == QLatin1String( "repos" )
+           && parts.at( 4 ) == QLatin1String( "contents" ) && !parts.last().isEmpty();
+}
+
 bool safeSourcePath( const QString& path )
 {
     if ( path.isEmpty() || path.size() > 512 || path.startsWith( '/' ) || path.contains( '\\' )

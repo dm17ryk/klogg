@@ -112,13 +112,23 @@ struct RepositoryForm {
 
 QString signInText( const QVariantMap& repository )
 {
-    if ( repository.value( "signIn" ).toString() != cilogg::plugins::SignInAzureDevOps ) {
+    const auto kind = repository.value( "signIn" ).toString();
+    const bool token = repository.value( "credentialSource" ).toString()
+                       == cilogg::plugins::CredentialSourcePersonalAccessToken;
+    if ( kind == cilogg::plugins::SignInGitHub ) {
+        return token ? tr( "GitHub (personal access token)" ) : tr( "GitHub (Git Credential Manager)" );
+    }
+    if ( kind != cilogg::plugins::SignInAzureDevOps ) {
         return tr( "None" );
     }
-    return repository.value( "credentialSource" ).toString()
-                   == cilogg::plugins::CredentialSourcePersonalAccessToken
-               ? tr( "Azure DevOps (personal access token)" )
-               : tr( "Azure DevOps (Git Credential Manager)" );
+    return token ? tr( "Azure DevOps (personal access token)" )
+                 : tr( "Azure DevOps (Git Credential Manager)" );
+}
+
+// Whether a repository row (or a sign-in kind) signs in: Azure DevOps or GitHub.
+bool signsIn( const QString& kind )
+{
+    return kind == cilogg::plugins::SignInAzureDevOps || kind == cilogg::plugins::SignInGitHub;
 }
 
 void showWarning( QWidget* parent, const QString& title, const QString& text )
@@ -150,6 +160,7 @@ bool editRepository( QWidget* parent, const QString& title, RepositoryForm* valu
     signIn->setAccessibleName( tr( "Sign-in" ) );
     signIn->addItem( tr( "None (public HTTPS address)" ), SignInNone );
     signIn->addItem( tr( "Azure DevOps" ), SignInAzureDevOps );
+    signIn->addItem( tr( "GitHub (private repository)" ), SignInGitHub );
     signIn->setCurrentIndex( std::max( 0, signIn->findData( values->signIn ) ) );
     signIn->setEnabled( !editing );
     form->addRow( tr( "Sign-in" ), signIn );
@@ -180,18 +191,24 @@ bool editRepository( QWidget* parent, const QString& title, RepositoryForm* valu
     note->setWordWrap( true );
     layout->addWidget( note );
     const auto updateFields = [ = ] {
-        const bool azure = signIn->currentData().toString() == SignInAzureDevOps;
+        const auto kind = signIn->currentData().toString();
+        const bool azure = kind == SignInAzureDevOps;
+        const bool github = kind == SignInGitHub;
         for ( auto* field : std::initializer_list<QWidget*>{ branchEdit, pathEdit, source } ) {
-            field->setVisible( azure );
+            field->setVisible( azure || github );
             if ( auto* label = form->labelForField( field ) ) {
-                label->setVisible( azure );
+                label->setVisible( azure || github );
             }
         }
-        addressEdit->setAccessibleName( azure ? tr( "Azure DevOps repository address" )
-                                              : tr( "Address of plugins.json" ) );
+        branchEdit->setPlaceholderText( github ? tr( "default branch" ) : AzureDevOpsDefaultBranch );
+        pathEdit->setPlaceholderText( github ? QStringLiteral( "plugins.json" ) : AzureDevOpsDefaultPath );
+        addressEdit->setAccessibleName( azure    ? tr( "Azure DevOps repository address" )
+                                        : github ? tr( "GitHub repository address" )
+                                                 : tr( "Address of plugins.json" ) );
         addressEdit->setPlaceholderText(
-            azure ? "https://dev.azure.com/<organization>/<project>/_git/<repository>"
-                  : "https://example.com/plugins.json" );
+            azure    ? "https://dev.azure.com/<organization>/<project>/_git/<repository>"
+            : github ? "https://github.com/<owner>/<repository>"
+                     : "https://example.com/plugins.json" );
         note->setText(
             editing ? tr( "The address of a repository cannot be changed. To use another address, "
                           "add a new repository and remove this one." )
@@ -200,8 +217,13 @@ bool editRepository( QWidget* parent, const QString& title, RepositoryForm* valu
                           "/plugins.json. CILogg signs in through the Git Credential Manager you "
                           "use for Git, or with a personal access token with the Code (Read) "
                           "scope." )
-                    : tr( "The HTTPS address of the repository's plugins.json. New repositories "
-                          "are added at the end of the list." ) );
+            : github
+                ? tr( "The address of a private GitHub repository, the branch (empty: its default "
+                      "branch) and the path of plugins.json in it. CILogg signs in through the Git "
+                      "Credential Manager you use for Git, or with a fine-grained personal access "
+                      "token with Contents (Read) on that repository." )
+                : tr( "The HTTPS address of the repository's plugins.json. New repositories "
+                      "are added at the end of the list." ) );
     };
     QObject::connect( signIn, qOverload<int>( &QComboBox::currentIndexChanged ), &dialog,
                       updateFields );
@@ -233,16 +255,20 @@ bool editRepository( QWidget* parent, const QString& title, RepositoryForm* valu
 }
 
 // Asks for a personal access token in a password field; empty when cancelled.
-QString askToken( QWidget* parent, const QString& repositoryName )
+QString askToken( QWidget* parent, const QString& repositoryName, bool gitHub )
 {
     QDialog dialog( parent );
     dialog.setObjectName( "pluginRepositoryTokenDialog" );
     dialog.setWindowTitle( tr( "Sign In" ) );
     auto* layout = new QVBoxLayout( &dialog );
     auto* text = new QLabel(
-        tr( "Personal access token for \"%1\". Create one in Azure DevOps (User settings > "
-            "Personal access tokens) with the Code (Read) scope. CILogg keeps it in the "
-            "operating system credential store, never in its settings." )
+        ( gitHub ? tr( "Personal access token for \"%1\". Create a fine-grained token on GitHub "
+                       "(Settings > Developer settings > Personal access tokens) for this "
+                       "repository with Contents (Read). CILogg keeps it in the operating system "
+                       "credential store, never in its settings." )
+                 : tr( "Personal access token for \"%1\". Create one in Azure DevOps (User settings > "
+                       "Personal access tokens) with the Code (Read) scope. CILogg keeps it in the "
+                       "operating system credential store, never in its settings." ) )
             .arg( repositoryName ),
         &dialog );
     text->setTextFormat( Qt::PlainText );
@@ -882,8 +908,7 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
                                       ? repository.value( "lastError" ).toString()
                                       : cells.at( column ) );
                 if ( column == SignInColumn ) {
-                    cell->setData( RepositoryRole, repository.value( "signIn" )
-                                                       == cilogg::plugins::SignInAzureDevOps );
+                    cell->setData( RepositoryRole, signsIn( repository.value( "signIn" ).toString() ) );
                     cell->setData( EntryRole, repository.value( "credentialSource" ) );
                 }
                 if ( column == EnabledColumn ) {
@@ -960,10 +985,10 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
     // request comes from the GUI; a personal access token is typed into a password field.
     const auto startSignIn = [ tab, plugins, executor, status, refresh ](
                                  const QString& id, const QString& name, const QString& source,
-                                 std::function<void( bool )> finished ) {
+                                 bool gitHub, std::function<void( bool )> finished ) {
         QVariantMap options{ { "repository", id }, { "method", source } };
         if ( source == cilogg::plugins::CredentialSourcePersonalAccessToken ) {
-            const auto token = askToken( tab, name );
+            const auto token = askToken( tab, name, gitHub );
             if ( token.isEmpty() ) {
                 if ( finished ) {
                     finished( false );
@@ -1014,7 +1039,7 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
             tab, tr( "Add Repository" ), &form, false,
             [ executor, &added ]( const RepositoryForm& entered ) {
                 QVariantMap options{ { "name", entered.name }, { "url", entered.address } };
-                if ( entered.signIn == cilogg::plugins::SignInAzureDevOps ) {
+                if ( signsIn( entered.signIn ) ) {
                     options.insert( "sign_in", entered.signIn );
                     options.insert( "credential_source", entered.credentialSource );
                     if ( !entered.branch.isEmpty() ) {
@@ -1034,11 +1059,13 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
             return;
         }
         run( "repositories", {}, added );
-        if ( form.signIn != cilogg::plugins::SignInAzureDevOps ) {
+        if ( !signsIn( form.signIn ) ) {
             return;
         }
-        // Adding an Azure DevOps repository tests the address and the sign-in (design 3.3).
+        // Adding an Azure DevOps or GitHub repository tests the address and the sign-in (design
+        // 3.3).
         startSignIn( added, form.name, form.credentialSource,
+                     form.signIn == cilogg::plugins::SignInGitHub,
                      [ tab, run, added, name = form.name ]( bool signedIn ) {
                          if ( !signedIn
                               && !confirm( tab, tr( "Add Repository" ),
@@ -1069,7 +1096,7 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
                                    [ executor, id, previousSource ]( const RepositoryForm& entered ) {
                                        QVariantMap options{ { "repository", id },
                                                             { "name", entered.name } };
-                                       if ( entered.signIn == cilogg::plugins::SignInAzureDevOps
+                                       if ( signsIn( entered.signIn )
                                             && entered.credentialSource != previousSource ) {
                                            options.insert( "credential_source",
                                                            entered.credentialSource );
@@ -1084,16 +1111,18 @@ QWidget* createRepositoriesTab( QWidget* parent, cilogg::plugins::PluginManager*
     QObject::connect( signInButton, &QPushButton::clicked, tab,
                       [ selectedId, recordOf, startSignIn ] {
                           const auto record = recordOf( selectedId() );
-                          if ( record.value( "signIn" ) == cilogg::plugins::SignInAzureDevOps ) {
+                          if ( signsIn( record.value( "signIn" ).toString() ) ) {
                               startSignIn( record.value( "id" ).toString(),
                                            record.value( "name" ).toString(),
-                                           record.value( "credentialSource" ).toString(), {} );
+                                           record.value( "credentialSource" ).toString(),
+                                           record.value( "signIn" ) == cilogg::plugins::SignInGitHub,
+                                           {} );
                           }
                       } );
     QObject::connect( signOutButton, &QPushButton::clicked, tab,
                       [ tab, plugins, executor, status, refresh, selectedId, recordOf ] {
                           const auto record = recordOf( selectedId() );
-                          if ( record.value( "signIn" ) != cilogg::plugins::SignInAzureDevOps ) {
+                          if ( !signsIn( record.value( "signIn" ).toString() ) ) {
                               return;
                           }
                           const auto id = record.value( "id" ).toString();

@@ -338,6 +338,25 @@ repository and pipeline layout. Users need only Read access to that repository.
   `dev.azure.com`, never to other hosts, other organizations or after a redirect leaves them.
   It never appears in logs, settings, job results or problem reports.
 
+**Private (GitHub).** Keep the catalog in a private GitHub repository, for example
+`catalog/plugins.json` with the packages in `catalog/packages/`. Build it with
+`build_catalog.py --base-url https://api.github.com/repos/<owner>/<repository>/contents/catalog`,
+so the package addresses are GitHub contents API addresses that CILogg reads with your sign-in.
+
+- **Add** it with **Sign-in: GitHub (private repository)**.
+  - The address is `https://github.com/<owner>/<repository>`.
+  - The branch may stay empty, which means the repository's default branch.
+  - The path is the catalog file in the repository, for example `catalog/plugins.json`.
+- **Git Credential Manager** (the default) uses the github.com sign-in Git uses. It is the same one
+  as Propose Changes.
+- **Personal access token**: a fine-grained token with **Contents (Read)** on that repository.
+  CILogg keeps it like an Azure DevOps token, per repository, never in its settings.
+- The credential is sent only to `api.github.com`. GitHub answers "not found" when the sign-in
+  has no access to the repository, so CILogg shows "Sign-in needed" with "Not found, or this
+  sign-in has no access to it". Check the path and branch, or sign in with an account that can
+  read the repository.
+- GitHub caches the files for up to a minute, so a new catalog may take that long to show.
+
 **Troubleshooting.** "Sign-in needed" means Azure DevOps answered 401 or a sign-in page:
 use **Sign In…** on the Repositories tab. Only the CILogg window can show a sign-in window;
 the CLI, native MCP, Python and scenarios check silently and report "Sign-in needed" instead.
@@ -350,11 +369,12 @@ Packs** window at its Installed and Available tabs.
 
 - **Repositories** tab: one row per repository, in order: position, Enabled, Name, Address,
   Sign-in, State, Last check and Auto-update. **Add…** asks for a name, the sign-in and the address (the
-  HTTPS address of `plugins.json`, or an Azure DevOps repository); new repositories go to the
-  end of the list, and an Azure DevOps repository is signed in at once. **Edit…** renames a
+  HTTPS address of `plugins.json`, an Azure DevOps repository, or a private GitHub repository);
+  new repositories go to the end of the list, and an Azure DevOps or GitHub repository is signed in
+  at once. **Edit…** renames a
   repository or changes its credential (Git Credential Manager or personal access token); its
   address cannot change (add a new repository for another address, then remove the old one).
-  **Sign In…** and **Sign Out** apply to Azure DevOps repositories.
+  **Sign In…** and **Sign Out** apply to Azure DevOps and GitHub repositories.
   **Move Up** and **Move Down** change the order. Clearing **Enabled** keeps the repository
   but stops fetching it. **Remove** deletes it; plugins installed from it stay installed.
 - **The order is a priority.** The Available tab lists repositories in this order, and when
