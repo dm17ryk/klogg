@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "previewassembly.h"
 #include "log.h"
+#include "previewassemblycarriers.h"
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
@@ -33,6 +34,8 @@ bool acceptedHost( const QString& header, const QStringList& hosts )
     return host.hasMatch()
            && ( hosts.isEmpty() || hosts.contains( host.captured( 1 ), Qt::CaseInsensitive ) );
 }
+
+constexpr int MaxFrames = 64;
 } // namespace
 
 QStringList assembledPreviewProtocols()
@@ -59,7 +62,8 @@ QVariantMap PreviewAssembly::metadata() const
 }
 
 PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetIndex,
-                                        quint64 firstPhysicalLine, const QStringList& httpHosts )
+                                        quint64 firstPhysicalLine, const QStringList& httpHosts,
+                                        const QVariantList& carriers )
 {
     PreviewAssembly unavailable;
     if ( lines.size() > MaxRows ) {
@@ -96,6 +100,7 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
     QStringList pending;
     QVector<int> pendingRows;
     QString pendingDirection;
+    bool countLimited = false;
     const auto stop = [ & ]( const QString& flow, const QString& reason ) {
         const auto found = active.find( flow );
         if ( found == active.end() )
@@ -181,10 +186,10 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
                 }
                 if ( host && expected > 0 && body > 0 && body < payload.size()
                      && payload[ body ].startsWith( "EHCI" ) ) {
-                    if ( frames.size() >= 64 ) {
-                        unavailable.state = "limited";
-                        unavailable.reason = "message_count_limit";
-                        return unavailable;
+                    if ( frames.size() >= MaxFrames ) {
+                        // The frames kept so far are still searched for the target below.
+                        countLimited = true;
+                        break;
                     }
                     Frame frame;
                     frame.result.state = "incomplete";
@@ -293,5 +298,22 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
         if ( frame.result.physicalLines.contains( target ) )
             return frame.result;
     }
-    return unavailable;
+    // Each framing has its own message limit: the carriers are scanned whatever the built-in
+    // frame count, and a limit says why only a target that no kept message of either holds is
+    // not assembled.
+    const auto scan
+        = scanAssemblyCarriers( lines, firstPhysicalLine, httpHosts, carriers, MaxFrames );
+    for ( const auto& message : scan.messages ) {
+        if ( message.physicalLines.contains( target ) )
+            return message;
+    }
+    const auto limited = [ &unavailable ]( const QString& reason ) {
+        unavailable.state = "limited";
+        unavailable.reason = reason;
+        return unavailable;
+    };
+    if ( countLimited )
+        return limited( "message_count_limit" );
+    // A count or time limit ended the carrier scan before the target's message, if any.
+    return scan.limit.isEmpty() ? unavailable : limited( scan.limit );
 }

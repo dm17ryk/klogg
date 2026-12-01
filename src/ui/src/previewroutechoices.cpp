@@ -439,7 +439,8 @@ Choices collect( const QStringList& userLua )
     for ( const auto& preview : manager.packPreviews() )
         previews.add( preview.name );
     choices.previews = previews.names();
-    choices.assemblyProtocols = assembledPreviewProtocols();
+    choices.assemblyProtocols
+        = assembledPreviewProtocols( PreviewDecoderSettings::instance().assemblyCarriers() );
     for ( const auto& path : userLua )
         choices.lua.append( { path, cachedLuaNames( path ) } );
     const auto packs = PreviewDecoderSettings::instance().packs();

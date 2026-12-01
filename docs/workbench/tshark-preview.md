@@ -130,6 +130,112 @@ printable ASCII without spaces or commas (a port may follow a colon), and the
 comparison ignores case. The empty default accepts any host. Message assembly
 uses the list even while the decoder is disabled.
 
+**Assembly carriers** (`assemblyCarriers`) describe *stream carriers*: HTTP
+requests logged as a stream of writes, each started by a writer marker. One log
+row may hold several writes, a write may continue on the next row (text before
+a row's first marker continues the previous write), and rows of other writers
+are interleaved. The list has no editor in the dialog; set it with
+`set_preview_decoder` or through a configuration pack (its
+`decoder_routes.assemblyCarriers`). Apply in the dialog keeps the saved list.
+It holds up to 8 objects; every value is a string, and other keys are refused:
+
+| Key | Required | Meaning |
+|---|---|---|
+| `name` | yes | 1-64 printable characters, unique in the list. The message flow is `<name>:<writer>`. |
+| `start` | yes | A regular expression (at most 512 characters) matched against a whole row payload (the text after the timestamp/direction envelope; a row without it is used as is). Its named group `writer` is the stream's writer and `request` the HTTP request line, such as `PUT file.dat HTTP/1.1`. |
+| `writeMarker` | yes | A regular expression (at most 512 characters) for a write marker inside a row, with a named group `writer`. It must not match the empty string. |
+| `protocol` | yes | The assembled protocol name protocol routes use (`[A-Za-z][A-Za-z0-9_.-]{0,127}`). |
+| `bodyPrefix` | no | Text (at most 64 characters) the assembled body must start with. |
+| `trailer` | no | A regular expression (at most 512 characters) that must match at the end of the assembled body. |
+
+Only the writes of the stream's writer count, markers removed. Each row with
+its text adds one header line until an empty one; the header then needs exactly
+one well-formed `Content-Length` (every field of that name counts, in any case)
+and passes the Host rule above. The body is the writer's text joined without
+separators. The message is complete when its length equals `Content-Length`
+and the prefix and trailer match. A stream continues only in its own direction
+(RX or TX), and a new start of the same carrier in the same direction ends the
+previous stream (`new_message`); a start in the other direction is a stream of
+its own. The request line may use any HTTP method token. A request whose
+header is refused is no carrier message: its rows (and the writer's rows after
+them, until the next start) stay `unavailable` and decode as they are, with
+the reason `missing_content_length`, `invalid_content_length` or
+`host_not_accepted`. A message that does not fit says why: `message_overrun`,
+`invalid_message_prefix`, `invalid_message_trailer`, `message_incomplete` (the
+snapshot ends first), `header_incomplete` (the snapshot ends before the
+header's empty line; the start and header rows carry it), `new_message`,
+`zero_width_write_marker`, `row_limit` and
+`pattern_limit` (a row the patterns could not read, see below) or
+`message_limit` (a body
+larger than 64 KiB: its rows are still found, its text is not kept). Invalid
+settings are refused with `invalid_assembly_carrier` or
+`assembly_carrier_limit`. The user's carriers come first; a pack's carrier
+whose name the user does not use follows, up to 8 in all, and a pack carrier
+that is not valid is left out with a warning in the log (it does not take its
+name from another pack's valid carrier).
+
+Carriers are trusted configuration: their regular expressions run on every
+row of the assembly context (up to 1,024 rows) when a preview is prepared,
+also for a hover. To keep a badly written pattern from freezing the window:
+
+- The settings refuse patterns that backtrack without bound: a repeated group
+  that repeats something unbounded inside (such as `(a+)+`, `(\w*)*` or
+  `(?:x+)*`) and alternatives under a repeat without an upper bound (such as
+  `(?:a|ab)*` or `(\w|\d)*`). Possessive and atomic forms, bounded repeats and
+  alternatives that are not repeated are accepted. A write marker must take at
+  least one character. Carrier patterns may not use extended mode (an inline
+  `x` option in any form, such as `(?x)`, `(?xx)`, `(?ix)`, `(?x:...)` or
+  `(?^x)`), where blanks and `#` comments are not text, nor PCRE2's `(*...)`
+  verbs and groups (such as `(*UCP)`, `(*ACCEPT)` or `(*pla:...)`): the check
+  could not tell what such a pattern matches. Other inline options (`i`, `m`,
+  `s`, `n`, `J`, `U`, ...) are accepted.
+- The scan of all carriers stops after 250 ms (`assembly_time_limit`, with a
+  warning in the log). The time is checked before every row and between the
+  write-marker matches of a row.
+- One match is bounded by the regular expression engine (PCRE2 through Qt):
+  CILogg cannot stop a match that is running, and Qt offers no setting for
+  its limits. Backtracking ends at PCRE2's match limit or at Qt's JIT stack;
+  Qt then reports the match as invalid, and CILogg counts the row as unread:
+  the stream of its direction ends with `pattern_limit`. Measured on one
+  machine, a match that runs into the limit took 20-90 ms, whatever the row
+  length (256 bytes to 64 KiB), so the scan may pass its 250 ms by about one
+  such match. This part is bounded by the engine, not by CILogg.
+- Rows longer than 64 KiB are never matched against carrier patterns. Such a
+  row ends the stream of its direction (`row_limit`), since its writer and
+  text are unknown.
+- Each carrier keeps up to 64 messages of the context, apart from the built-in
+  fragment framing's own 64, so one framing's many messages never hide
+  another's. A row of a message past its framing's limit reports
+  `message_count_limit`.
+
+Without a line, a text preview starts where it did before (a body row of the
+built-in fragment framing), else at the first body row of an assembled carrier
+message.
+
+Example: writer `@3` sends a request while writer `@9` interleaves.
+
+```json
+{ "assemblyCarriers": [ {
+    "name": "stream", "protocol": "SAMPLE",
+    "start": "@(?<writer>[0-9]+) (?<request>.*)",
+    "writeMarker": "@(?<writer>[0-9]+) ?",
+    "bodyPrefix": "MSG", "trailer": "END[0-9]{4}" } ] }
+```
+
+```
+@3 PUT file.dat HTTP/1.1
+Host: example.host
+Content-Length: 34
+
+MSG001 first part
+@9 unrelated diagnostic
+@3 second@3 part@3 END1234@5
+```
+
+The assembled body is `MSG001 first partsecondpartEND1234`; the trailing `@5`
+is an empty write of another writer. A protocol route for `SAMPLE` then
+decodes it.
+
 The preview pane offers **Automatic (TShark first)**, **TShark/Lua**, and
 **JSON**. Auto first tries an assembly protocol route, then mapped matching
 carriers even when an earlier JSON-only definition matches. It next tries the

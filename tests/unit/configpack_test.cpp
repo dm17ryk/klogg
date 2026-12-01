@@ -868,6 +868,162 @@ TEST_CASE( "Pack Lua and routes join the decoder snapshot only", "[previewdecode
     REQUIRE( settings.setConfiguration( original ) );
 }
 
+namespace {
+QJsonObject packCarrier( const QString& name = QStringLiteral( "stream" ) )
+{
+    return { { "name", name },
+             { "start", R"(@(?<writer>[0-9]+) (?<request>.*))" },
+             { "writeMarker", R"(@(?<writer>[0-9]+) ?)" },
+             { "protocol", "SAMPLE" },
+             { "bodyPrefix", "MSG" },
+             { "trailer", "END[0-9]{4}" } };
+}
+QJsonObject withCarriers( const QJsonValue& carriers )
+{
+    return withContent(
+        packManifest(), "decoder_routes",
+        QJsonObject{
+            { "previewRoutes",
+              QJsonObject{ { "Pack frame", QJsonObject{ { "dissector", "packproto" } } } } },
+            { "assemblyCarriers", carriers } } );
+}
+} // namespace
+
+TEST_CASE( "Pack decoder routes may carry assembly carriers", "[plugins][E16][previewassembly]" )
+{
+    PackContent content;
+    REQUIRE(
+        validatePackManifest( withCarriers( QJsonArray{ packCarrier() } ), &content ).isEmpty() );
+    REQUIRE( content.assemblyCarriers.size() == 1 );
+    CHECK( content.assemblyCarriers.at( 0 ).toObject().value( "protocol" ) == "SAMPLE" );
+    CHECK( validatePackManifest( withCarriers( QJsonArray{} ) ).isEmpty() );
+
+    QJsonArray many;
+    for ( int index = 0; index < 9; ++index ) {
+        many.append( packCarrier( QStringLiteral( "stream%1" ).arg( index ) ) );
+    }
+    auto unknown = packCarrier();
+    unknown[ "extra" ] = "x";
+    auto number = packCarrier();
+    number[ "trailer" ] = 4;
+    auto missing = packCarrier();
+    missing.remove( "writeMarker" );
+    // The decoder's own limits: a bodyPrefix of at most 64 characters.
+    auto prefix = packCarrier();
+    prefix[ "bodyPrefix" ] = QString( 64, QLatin1Char( 'p' ) );
+    CHECK( validatePackManifest( withCarriers( QJsonArray{ prefix } ) ).isEmpty() );
+    auto longPrefix = packCarrier();
+    longPrefix[ "bodyPrefix" ] = QString( 65, QLatin1Char( 'p' ) );
+    for ( const auto& bad : QVector<QJsonValue>{
+              packCarrier(), many, QJsonArray{ "stream" }, QJsonArray{ unknown },
+              QJsonArray{ number }, QJsonArray{ missing }, QJsonArray{ longPrefix } } ) {
+        INFO( QJsonDocument( QJsonObject{ { "carriers", bad } } ).toJson().toStdString() );
+        CHECK( validatePackManifest( withCarriers( bad ) ).contains( "assemblyCarriers" ) );
+    }
+}
+
+TEST_CASE( "Pack assembly carriers join the decoder snapshot after the user's",
+           "[previewdecoder][E16][previewassembly]" )
+{
+    auto& settings = PreviewDecoderSettings::instance();
+    const auto original = settings.configuration();
+    auto user = original;
+    auto mine = packCarrier( "shared" ).toVariantMap();
+    mine[ "protocol" ] = "USERS";
+    user[ "assemblyCarriers" ] = QVariantList{ mine };
+    REQUIRE( settings.setConfiguration( user ) );
+
+    PreviewDecoderPacks packs;
+    auto invalid = packCarrier( "invalid" ).toVariantMap();
+    invalid[ "start" ] = "(unclosed";
+    packs.assemblyCarriers << packCarrier( "shared" ).toVariantMap() << invalid;
+    for ( int index = 0; index < 9; ++index ) {
+        packs.assemblyCarriers
+            << packCarrier( QStringLiteral( "pack%1" ).arg( index ) ).toVariantMap();
+    }
+    const auto before = settings.revision();
+    settings.setPacks( packs );
+    CHECK( settings.revision() != before );
+
+    const auto carriers = settings.snapshot().configuration.value( "assemblyCarriers" ).toList();
+    REQUIRE( carriers.size() == 8 );
+    CHECK( carriers.at( 0 ).toMap() == mine );
+    QStringList names;
+    for ( const auto& carrier : carriers ) {
+        names << carrier.toMap().value( "name" ).toString();
+    }
+    CHECK(
+        names
+        == QStringList{ "shared", "pack0", "pack1", "pack2", "pack3", "pack4", "pack5", "pack6" } );
+    CHECK( settings.assemblyCarriers() == carriers );
+    // The saved configuration never holds pack items.
+    CHECK( settings.configuration().value( "assemblyCarriers" ).toList() == QVariantList{ mine } );
+
+    settings.setPacks( {} );
+    REQUIRE( settings.setConfiguration( original ) );
+    CHECK( settings.snapshot().configuration.value( "assemblyCarriers" ).toList()
+           == original.value( "assemblyCarriers" ).toList() );
+}
+
+TEST_CASE( "An enabled pack passes its assembly carriers to the decoder",
+           "[previewdecoder][E16][previewassembly]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    auto manifest = withCarriers( QJsonArray{ packCarrier( "pack stream" ) } );
+    manifest[ "id" ] = "carrier.pack";
+    writePack( root.path(), manifest );
+    PluginManager manager( root.path(), QDir( root.path() ).filePath( "none" ) );
+    manager.discover();
+    auto& registry = PreviewPackRegistry::instance();
+    registry.attach( &manager );
+    REQUIRE( manager.manage( "enable", "carrier.pack", {} ).ok() );
+    const auto carriers = PreviewDecoderSettings::instance().packs().assemblyCarriers;
+    REQUIRE( carriers.size() == 1 );
+    CHECK( carriers.at( 0 ).toMap().value( "name" ) == "pack stream" );
+    CHECK( PreviewDecoderSettings::instance()
+               .snapshot()
+               .configuration.value( "assemblyCarriers" )
+               .toList()
+               .size()
+           == 1 );
+    REQUIRE( manager.manage( "disable", "carrier.pack", {} ).ok() );
+    CHECK( PreviewDecoderSettings::instance().packs().assemblyCarriers.isEmpty() );
+    registry.attach( nullptr );
+}
+
+TEST_CASE( "An invalid pack carrier does not hide another pack's carrier of that name",
+           "[previewdecoder][E16][previewassembly]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    // Packs with carriers only (no previews, so no preview name is shared between them).
+    const auto carrierPack = [ &root ]( const QString& id, const QJsonObject& carrier ) {
+        auto manifest = withContent( packManifest( id, 0 ), "decoder_routes",
+                                     QJsonObject{ { "assemblyCarriers", QJsonArray{ carrier } } } );
+        manifest = withContent( manifest, "previews", QJsonValue::Undefined );
+        manifest = withContent( manifest, "python_decoders", QJsonValue::Undefined );
+        writePack( root.path(), manifest );
+    };
+    auto broken = packCarrier( "shared" );
+    broken[ "start" ] = "(unclosed";
+    broken[ "protocol" ] = "BROKEN";
+    carrierPack( "a.carrier", broken );
+    carrierPack( "b.carrier", packCarrier( "shared" ) );
+    PluginManager manager( root.path(), QDir( root.path() ).filePath( "none" ) );
+    manager.discover();
+    auto& registry = PreviewPackRegistry::instance();
+    registry.attach( &manager );
+    REQUIRE( manager.manage( "enable", "a.carrier", {} ).ok() );
+    REQUIRE( manager.manage( "enable", "b.carrier", {} ).ok() );
+    const auto carriers = PreviewDecoderSettings::instance().assemblyCarriers();
+    REQUIRE( carriers.size() == 1 );
+    CHECK( carriers.at( 0 ).toMap().value( "protocol" ) == "SAMPLE" );
+    REQUIRE( manager.manage( "disable", "a.carrier", {} ).ok() );
+    REQUIRE( manager.manage( "disable", "b.carrier", {} ).ok() );
+    registry.attach( nullptr );
+}
+
 TEST_CASE( "The pack check refuses shared names and merged limits", "[previewdecoder][E16]" )
 {
     QTemporaryDir root;
