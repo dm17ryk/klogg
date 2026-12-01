@@ -252,8 +252,16 @@ class KloggApp : public QApplication {
 
     CommanderResult sendCommandToPrimaryInstance( const CommanderRequest& request )
     {
+        return sendCommandToPrimaryInstance( singleApplication_, request );
+    }
+
+    // Static for the Commander thin client (#245), which runs without a KloggApp: `instance` is
+    // a secondary single-application handle of the running CILogg.
+    static CommanderResult sendCommandToPrimaryInstance( KDSingleApplication& instance,
+                                                         const CommanderRequest& request )
+    {
 #ifdef Q_OS_WIN
-        ::AllowSetForegroundWindow( static_cast<DWORD>( primaryPid() ) );
+        ::AllowSetForegroundWindow( static_cast<DWORD>( instance.primaryPid() ) );
 #endif
 
         const auto resultPath = createUniqueTempPath( QStringLiteral( "klogg_command_result_" ),
@@ -295,7 +303,7 @@ class KloggApp : public QApplication {
                   << commanderActionToString( request.action ).toStdString()
                   << " waitingForUi=" << waitsForUi << " timeoutMs=" << commanderConnectTimeoutMs;
         const bool sent
-            = singleApplication_.sendMessageWithTimeout( cbor.toCbor(), commanderConnectTimeoutMs );
+            = instance.sendMessageWithTimeout( cbor.toCbor(), commanderConnectTimeoutMs );
         const bool delivered = sent
                                || ( !receiptPath.isEmpty()
                                     && waitForFile( receiptPath, commanderConnectTimeoutMs ) );
