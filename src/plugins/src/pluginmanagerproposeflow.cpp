@@ -1,7 +1,8 @@
 // Propose Changes, slice E16e1 (docs/plugin-repositories.md 4.8; decisions of 2026-11-30 in
 // issue #149): pack_propose reads the pack's folder at the tip of its source branch through the
-// GitHub or Azure DevOps REST API, merges the local edits onto it (refused with the conflicts when
-// they do not merge cleanly: update the pack first), and writes the changed pack files as one
+// GitHub or Azure DevOps REST API, merges the local edits onto it as an update merges them (E16e2:
+// strategy, resolutions and revision; open conflicts end the job with needsMerge and what the
+// merge window shows), and writes the changed pack files as one
 // commit on a new branch cilogg/<login>/<pack>-<date> with a pull request. Nothing is written
 // without confirm: true; preview: true returns the plan. The GitHub sign-in is github_sign_in.
 #include "pluginmanager.h"
@@ -75,6 +76,15 @@ QString documentFor( const QString& storePath, const PackContent& content )
     return kind == QLatin1String( "file" ) ? packcanonical::itemOf( storePath ) : QString{};
 }
 
+// A proposal's result, with the merge's `warning` when it has one (E16e2).
+QVariantMap withMergeWarning( const QString& warning, QVariantMap result )
+{
+    if ( !warning.isEmpty() ) {
+        result.insert( QStringLiteral( "warning" ), warning );
+    }
+    return result;
+}
+
 QMap<QString, QByteArray> folderFiles( const QString& folder )
 {
     QMap<QString, QByteArray> files;
@@ -143,6 +153,10 @@ struct PluginManager::ProposeState {
     QString expectedRevision;
     // GitHub: the blobs written, by pack-relative path.
     QMap<QString, QString> blobs;
+    // E16e2: how the edits merge onto a source that moved past the installed version (strategy,
+    // resolutions, revision, as for an update), and what that merge reported (warning).
+    QVariantMap merge;
+    QString mergeWarning;
 
     QString fullPath( const QString& relative ) const
     {
@@ -206,7 +220,8 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
         return githubSignOut( options );
     }
     for ( auto option = options.cbegin(); option != options.cend(); ++option ) {
-        static const QStringList known{ "confirm", "preview", "title", "description", "plan" };
+        static const QStringList known{ "confirm",  "preview",     "title",   "description",
+                                        "plan",     "strategy",    "resolutions", "revision" };
         if ( !known.contains( option.key() ) ) {
             return { QStringLiteral( "Unknown pack_propose option: %1." ).arg( option.key().left( 64 ) ),
                      {} };
@@ -251,6 +266,11 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
     }
     state->description = options.value( "description" ).toString();
     state->expectedRevision = options.value( "plan" ).toString();
+    for ( const auto* key : { "strategy", "resolutions", "revision" } ) {
+        if ( options.contains( QLatin1String( key ) ) ) {
+            state->merge.insert( QLatin1String( key ), options.value( QLatin1String( key ) ) );
+        }
+    }
     state->github = parseGitHubRepository( source->url );
     if ( !state->github ) {
         // Only the organization, project and repository are used; the path is the pack's own.
@@ -309,7 +329,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                             }
                             if ( state->preview ) {
                                 QStringList files = state->changed.keys();
-                                finishJob( state->jobId, {},
+                                finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                            { { "plugin", state->packId },
                                              { "repository", state->source.url },
                                              { "path", state->source.path },
@@ -319,7 +339,7 @@ Result PluginManager::manageProposal( const QString& operation, const QString& i
                                              { "description", state->description },
                                              { "plan", state->revision },
                                              { "items", state->items },
-                                             { "files", files } } );
+                                             { "files", files } } ) );
                                 return;
                             }
                             if ( state->github ) {
@@ -750,28 +770,28 @@ void PluginManager::proposePlan( const std::shared_ptr<ProposeState>& state, Pro
     auto merged = store.files();
     if ( theirs != base ) {
         // The source moved past the installed version: the edits merge onto it as an update
-        // would merge them, or the proposal stops (E16e1; the merge window in Propose is E16e2).
-        const auto plan = store.planUpdate( theirs, MergeStrategy::Fail );
-        if ( !plan.error.isEmpty() ) {
-            proposeFail( state, plan.error );
+        // merges them, with the same strategy, resolutions and revision; conflicts left open stop
+        // the proposal with what the merge window shows (E16e2).
+        QVariantMap mergeResult;
+        PackFiles mergedFiles;
+        if ( const auto failed = mergePackEdits( store, theirs, tip.json, state->merge, true,
+                                                 &mergedFiles, &mergeResult );
+             !failed.isEmpty() ) {
+            proposeFail( state, failed, {}, mergeResult );
             return;
         }
-        if ( !plan.conflicts.isEmpty() ) {
-            QVariantList conflicts;
-            for ( const auto& conflict : plan.conflicts ) {
-                conflicts.append( QVariantMap{ { "path", conflict.path },
-                                               { "kind", conflict.kind },
-                                               { "item", conflict.item },
-                                               { "field", conflict.field } } );
-            }
-            proposeFail( state,
-                         QStringLiteral( "The pack's source changed in the same places as your edits. "
-                                         "Update the pack first (Update shows the merge window), then "
-                                         "propose again." ),
-                         {}, { { "conflicts", conflicts }, { "updateFirst", true } } );
-            return;
-        }
-        merged = plan.merged;
+        merged = std::move( mergedFiles );
+        state->mergeWarning = mergeResult.value( "warning" ).toString();
+    }
+    else if ( state->merge.contains( "resolutions" ) || state->merge.contains( "revision" ) ) {
+        // Refused rather than ignored, as for a first install: nothing to merge. A strategy is
+        // accepted and has nothing to do, as for an update without conflicts.
+        proposeFail( state,
+                     QStringLiteral( "The pack's source has not changed since the installed "
+                                     "version, so there is nothing to merge: propose without "
+                                     "resolutions and revision." ),
+                     {}, { { "nothingToMerge", true } } );
+        return;
     }
     // The documents and files whose items differ from the source tip, written as CILogg writes
     // the content folder; every other file stays as it is.
@@ -811,6 +831,14 @@ void PluginManager::proposePlan( const std::shared_ptr<ProposeState>& state, Pro
         }
     }
     if ( state->changed.isEmpty() ) {
+        // Edits the merge dropped (the source no longer has their items) are not "already there":
+        // say why nothing is left (Codex review of #239).
+        if ( !state->mergeWarning.isEmpty() ) {
+            proposeFail( state,
+                         QStringLiteral( "Nothing is left to propose. %1" ).arg( state->mergeWarning ),
+                         {}, { { "warning", state->mergeWarning }, { "droppedEdits", true } } );
+            return;
+        }
         proposeFail( state, QStringLiteral( "Your changes are already in the pack's source branch." ) );
         return;
     }
@@ -928,14 +956,14 @@ void PluginManager::proposeWriteGitHub( const std::shared_ptr<ProposeState>& sta
                                     const auto url = pull.value( "html_url" ).toString();
                                     LOG_INFO << "Pack proposal opened id=" << state->packId.toStdString()
                                              << " number=" << pull.value( "number" ).toInt();
-                                    finishJob( state->jobId, {},
+                                    finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                                { { "plugin", state->packId },
                                                  { "pullRequest", url },
                                                  { "number", pull.value( "number" ).toInt() },
                                                  { "branch", state->branch },
                                                  { "baseBranch", state->source.branch },
                                                  { "files", QStringList( state->changed.keys() ) },
-                                                 { "items", state->items } } );
+                                                 { "items", state->items } } ) );
                                 },
                                 [ this, state, api ]( RestHandler removed ) {
                                     restCall( "DELETE",
@@ -1074,14 +1102,14 @@ void PluginManager::proposeWriteAzure( const std::shared_ptr<ProposeState>& stat
                     const auto url = QStringLiteral( "%1/pullrequest/%2" ).arg( web ).arg( id );
                     LOG_INFO << "Pack proposal opened id=" << state->packId.toStdString()
                              << " number=" << id;
-                    finishJob( state->jobId, {},
+                    finishJob( state->jobId, {}, withMergeWarning( state->mergeWarning,
                                { { "plugin", state->packId },
                                  { "pullRequest", url },
                                  { "number", id },
                                  { "branch", state->branch },
                                  { "baseBranch", state->source.branch },
                                  { "files", QStringList( state->changed.keys() ) },
-                                 { "items", state->items } } );
+                                 { "items", state->items } } ) );
                 },
                 [ this, state, newCommit ]( RestHandler removed ) {
                     // Deletes the branch: its ref from the pushed commit to none.

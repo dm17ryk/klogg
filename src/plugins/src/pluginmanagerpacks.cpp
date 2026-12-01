@@ -948,6 +948,22 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
         }
         return {};
     }
+    PackFiles mergedFiles;
+    if ( const auto failed = mergePackEdits( store, *shipped, staged.manifest.json, context, false,
+                                             &mergedFiles, result );
+         !failed.isEmpty() ) {
+        return failed;
+    }
+    *merged = std::move( mergedFiles );
+    return {};
+}
+
+QString PluginManager::mergePackEdits( const PackStore& store, const PackFiles& incoming,
+                                       const QJsonObject& incomingManifest,
+                                       const QVariantMap& context, bool proposal,
+                                       PackFiles* merged, QVariantMap* result ) const
+{
+    const auto* shipped = &incoming;
     const auto strategy = strategyOf( context.value( "strategy" ) ).value_or( MergeStrategy::Fail );
     auto plan = store.planUpdate( *shipped, strategy );
     if ( !plan.error.isEmpty() ) {
@@ -966,7 +982,7 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
     // anything of a previews document or filters file it no longer has: no conflict. The previews
     // settings (meta.json: version, $schema, ...) are the pack's, never edited: the new version's
     // are taken.
-    const auto documents = documentsOf( staged.manifest.json );
+    const auto documents = documentsOf( incomingManifest );
     plan.conflicts.erase( std::remove_if( plan.conflicts.begin(), plan.conflicts.end(),
                                           [ &documents ]( const PackConflict& conflict ) {
                                               return goneWith( conflict.path, documents )
@@ -989,14 +1005,14 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
     // Both sides of the merge: the edits (the `local` commit) and the version being installed (its
     // files and manifest), so choices made for another package, a local folder changed meanwhile
     // for one, are not applied either.
-    QCryptographicHash incoming( QCryptographicHash::Sha256 );
+    QCryptographicHash incomingHash( QCryptographicHash::Sha256 );
     for ( auto it = shipped->cbegin(); it != shipped->cend(); ++it ) {
-        incoming.addData( it.key().toUtf8() + '\n' + QByteArray::number( it.value().size() ) + '\n' );
-        incoming.addData( it.value() );
+        incomingHash.addData( it.key().toUtf8() + '\n' + QByteArray::number( it.value().size() ) + '\n' );
+        incomingHash.addData( it.value() );
     }
-    incoming.addData( QJsonDocument( staged.manifest.json ).toJson( QJsonDocument::Compact ) );
+    incomingHash.addData( QJsonDocument( incomingManifest ).toJson( QJsonDocument::Compact ) );
     const auto revision = QStringLiteral( "%1:%2" ).arg(
-        store.localTip(), QString::fromLatin1( incoming.result().toHex().left( 24 ) ) );
+        store.localTip(), QString::fromLatin1( incomingHash.result().toHex().left( 24 ) ) );
     ( *result )[ "revision" ] = revision;
     // The new version's preview names (at most 128): Keep Both never names its copy after one,
     // which the copy would replace once the pack is enabled.
@@ -1008,8 +1024,9 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
     }
     ( *result )[ "incomingPreviews" ] = incomingPreviews;
     if ( !context.value( "resolutions" ).toList().isEmpty() && !context.contains( "revision" ) ) {
-        return QStringLiteral( "resolutions need the revision of the failed update's result: they "
-                               "are applied only to the edits they were chosen for." );
+        return QStringLiteral( "resolutions need the revision of the failed %1's result: they "
+                               "are applied only to the edits they were chosen for." )
+            .arg( proposal ? QStringLiteral( "proposal" ) : QStringLiteral( "update" ) );
     }
     const bool stale = context.contains( "revision" ) && context.value( "revision" ).toString() != revision;
     const auto resolutions = stale ? QVariantList{} : context.value( "resolutions" ).toList();
@@ -1054,11 +1071,14 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
     }
     if ( !dropped.isEmpty() ) {
         ( *result )[ "droppedEdits" ] = dropped;
-        ( *result )[ "warning" ] = QStringLiteral( "The new version no longer has %1; your edits of "
-                                                   "it stay in the pack's history." )
-                                       .arg( dropped.join( ", " ).left( 256 ) );
+        ( *result )[ "warning" ]
+            = ( proposal ? QStringLiteral( "The pack's source no longer has %1; your edits of it are "
+                                           "not proposed and stay in your pack." )
+                         : QStringLiteral( "The new version no longer has %1; your edits of it stay in "
+                                           "the pack's history." ) )
+                  .arg( dropped.join( ", " ).left( 256 ) );
     }
-    followManifest( &plan.merged, *shipped, staged.manifest.json );
+    followManifest( &plan.merged, *shipped, incomingManifest );
     // Each conflicting item whole too, for the merge window (Keep Both, the text merge). No window
     // opens for an automatic update (its notice runs the update again), so it keeps no texts.
     QVariantList conflicts;
@@ -1073,9 +1093,13 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
     // Keep Both): it is asked for again, with the merge when there are conflicts.
     if ( stale ) {
         ( *result )[ "needsMerge" ] = !plan.conflicts.isEmpty();
-        return QStringLiteral( "The pack's edits or the new version changed after the merge was "
-                               "shown, so its choices were not applied and nothing was installed. "
-                               "Run the update again." );
+        ( *result )[ "mergeOutdated" ] = true;
+        return proposal ? QStringLiteral( "The pack's edits or its source changed after the merge "
+                                          "was shown, so its choices were not applied and nothing "
+                                          "was proposed. Propose again." )
+                        : QStringLiteral( "The pack's edits or the new version changed after the "
+                                          "merge was shown, so its choices were not applied and "
+                                          "nothing was installed. Run the update again." );
     }
     if ( strategy == MergeStrategy::Fail && !open.isEmpty() ) {
         QStringList names;
@@ -1085,9 +1109,12 @@ QString PluginManager::preparePackInstall( const StagedPlugin& staged, const QVa
             }
         }
         ( *result )[ "needsMerge" ] = true;
-        return QStringLiteral( "The new version changes %1 that you edited (%2). Merge it in the "
-                               "Plugins window, or update with the strategy keep_mine or "
-                               "take_theirs." )
+        return ( proposal ? QStringLiteral( "The pack's source changes %1 that you edited (%2). "
+                                            "Merge it in Propose Changes, or propose with the "
+                                            "strategy keep_mine or take_theirs." )
+                          : QStringLiteral( "The new version changes %1 that you edited (%2). Merge "
+                                            "it in the Plugins window, or update with the strategy "
+                                            "keep_mine or take_theirs." ) )
             .arg( open.size() == 1 ? QStringLiteral( "an item" )
                                    : QStringLiteral( "%1 places" ).arg( open.size() ),
                   names.join( ", " ) );

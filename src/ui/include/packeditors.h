@@ -27,8 +27,13 @@ using AfterPackMerge = std::function<QString()>;
 // option `resolutions` and what to run once that update is installed: Keep Both copies the
 // user's version of a preview, taken now, into their own previews as "<name> (mine)" then, so a
 // failed update leaves no copy behind. Returns true when applied.
+// For Propose Changes (E16e2) the window speaks of the pack's source instead of a new version and
+// offers no Keep Both: a proposal never changes the local pack, so there is nothing to keep both
+// of (Take Theirs proposes the source's version).
+enum class PackMergeMode { Update, Proposal };
 bool openPackMerge( QWidget* parent, const QString& packName, const QVariantMap& job,
-                    const std::function<void( const QVariantList&, const AfterPackMerge& )>& apply );
+                    const std::function<void( const QVariantList&, const AfterPackMerge& )>& apply,
+                    PackMergeMode mode = PackMergeMode::Update );
 
 // The external merge tool, configured like git mergetool: a command with $BASE, $LOCAL, $REMOTE
 // and $MERGED.
