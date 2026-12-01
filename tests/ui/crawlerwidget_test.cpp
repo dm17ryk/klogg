@@ -890,11 +890,22 @@ TEST_CASE( "filtered_scroll_bar_follows_growing_wrapped_results", "[ui][issue243
             CHECK( filtered->verticalScrollBar()->isVisible() );
         }
     }
-    // Without a resize the scroll range reaches the first match.
-    REQUIRE( filtered->verticalScrollBar()->maximum() > 0 );
-    filtered->verticalScrollBar()->setValue( 0 );
+    // Without a resize the scroll range covers every result row: its start shows the first
+    // match at the top, and its end the last match.
+    auto* bar = filtered->verticalScrollBar();
+    REQUIRE( bar->maximum() > 0 );
+    const auto lastMatch = static_cast<uint64_t>( written - 1 );
+    bar->setValue( 0 );
     visitor.render();
-    CHECK( filtered->verticalScrollBar()->value() == 0 );
+    CHECK( bar->value() == 0 );
+    CHECK( filtered->getTopLine().get() == 0u );
+    CHECK( filtered->visibleLineEnd().get() < lastMatch );
+    bar->setValue( bar->maximum() );
+    visitor.render();
+    INFO( "top=" << filtered->getTopLine().get() << " end=" << filtered->visibleLineEnd().get()
+                 << " max=" << bar->maximum() );
+    CHECK( filtered->getTopLine().get() > 0u );
+    CHECK( filtered->visibleLineEnd().get() == lastMatch );
 }
 
 TEST_CASE( "view_tooltip_belongs_to_the_view_that_showed_it", "[ui][previewhover]" )
