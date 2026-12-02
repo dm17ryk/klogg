@@ -442,11 +442,13 @@ Choices collect( const QStringList& userLua )
     choices.assemblyProtocols
         = assembledPreviewProtocols( PreviewDecoderSettings::instance().assemblyCarriers() );
     for ( const auto& path : userLua )
-        choices.lua.append( { path, cachedLuaNames( path ) } );
+        choices.lua.append( { path, cachedLuaNames( path ), {} } );
     const auto packs = PreviewDecoderSettings::instance().packs();
-    for ( const auto& pack : packs.lua ) {
-        for ( const auto& path : pack.toMap().value( "files" ).toStringList() )
-            choices.lua.append( { path, cachedLuaNames( path ) } );
+    for ( const auto& value : packs.lua ) {
+        const auto pack = value.toMap();
+        const auto packId = pack.value( "id" ).toString();
+        for ( const auto& path : pack.value( "files" ).toStringList() )
+            choices.lua.append( { path, cachedLuaNames( path ), packId } );
     }
     // Only the modules Python's check found a decode() in are decoders; the others are helpers
     // the pack lists so the worker copies them (E16b).

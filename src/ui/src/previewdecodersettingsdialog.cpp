@@ -50,6 +50,24 @@ constexpr qint64 TsharkListOutputLimit = 8 * 1024 * 1024;
 constexpr int ShownWarningLimit = 10;
 // The dissector a route cell held before an edit, so that its PDML protocol can follow it.
 constexpr int PreviousDissectorRole = Qt::UserRole + 1;
+// #258: on a Lua list row, the ID of the enabled pack the file comes from; none on the user's rows.
+constexpr int PackLuaRole = Qt::UserRole + 2;
+
+// A pack as its Lua rows name it: its name, then its version when it has one.
+QString packLuaLabel( const PreviewDecoderPacks& packs, const QString& packId )
+{
+    const auto pack = packs.luaPacks.value( packId ).toMap();
+    const auto name = pack.value( "name" ).toString();
+    const auto version = pack.value( "version" ).toString();
+    const auto shown = name.isEmpty() ? packId : name;
+    return version.isEmpty() ? shown : QObject::tr( "%1 %2" ).arg( shown, version );
+}
+// The dissectors a Lua file registers, as a sentence.
+QString registers( const QStringList& names )
+{
+    return names.isEmpty() ? QObject::tr( "It registers no dissector CILogg can read from it." )
+                           : QObject::tr( "It registers: %1." ).arg( names.join( ", " ) );
+}
 
 // A tooltip from text (a pack's name, a typed decoder): escaped inside rich text, so markup in it
 // is shown as written; empty for no tooltip.
@@ -123,9 +141,12 @@ void completeAnywhere( QComboBox* combo )
 class RouteChoiceDelegate : public QStyledItemDelegate {
 public:
     using Values = std::function<QStringList( const QModelIndex& )>;
-    RouteChoiceDelegate( Values values, QObject* parent )
+    // Where a value comes from (#258: a dissector's Lua file and pack), shown as its tooltip.
+    using Source = std::function<QString( const QModelIndex&, const QString& )>;
+    RouteChoiceDelegate( Values values, Source source, QObject* parent )
         : QStyledItemDelegate( parent )
         , values_( std::move( values ) )
+        , source_( std::move( source ) )
     {
     }
     QWidget* createEditor( QWidget* parent, const QStyleOptionViewItem&,
@@ -135,6 +156,11 @@ public:
         combo->setObjectName( "decoderRouteEditor" );
         combo->setEditable( index.column() != EncodingColumn );
         combo->addItems( values_( index ) );
+        for ( int i = 0; i < combo->count(); ++i ) {
+            const auto tip = plainTip( source_( index, combo->itemText( i ) ) );
+            if ( !tip.isEmpty() )
+                combo->setItemData( i, tip, Qt::ToolTipRole );
+        }
         if ( combo->isEditable() )
             completeAnywhere( combo );
         // A value picked from the list is written at once, so the row's PDML protocol follows it.
@@ -165,6 +191,7 @@ public:
 
 private:
     Values values_;
+    Source source_;
 };
 
 QVariantMap routes( QTableWidget* table, bool protocol, QString* error )
@@ -262,9 +289,14 @@ PreviewDecoderSettingsDialog::PreviewDecoderSettingsDialog( QWidget* parent )
     auto* layout = new QVBoxLayout( this );
     enabled_ = new QCheckBox( tr( "Enable TShark first for automatic previews" ), this );
     identity( enabled_, "decoderEnabled", enabled_->text() );
+    // #258: the approval covers the user's own files; a pack's Lua was approved when the pack was
+    // enabled (its Lua trust prompt).
     approval_ = new QCheckBox(
-        tr( "I trust and approve execution of the selected external Lua scripts" ), this );
+        tr( "I trust and approve execution of my selected external Lua scripts" ), this );
     identity( approval_, "decoderAllowExternalLua", approval_->text() );
+    approval_->setToolTip( tr( "Covers the Lua files you add below. A configuration pack's Lua "
+                               "files were approved by the pack's Lua trust prompt when you "
+                               "enabled the pack; manage them in Plugins and Packs." ) );
     layout->addWidget( enabled_ );
     layout->addWidget( approval_ );
     auto* form = new QFormLayout;
@@ -315,31 +347,50 @@ PreviewDecoderSettingsDialog::PreviewDecoderSettingsDialog( QWidget* parent )
     scripts_ = new QListWidget( this );
     identity( scripts_, "decoderLuaScripts", tr( "Approved Lua files" ) );
     scripts_->setMaximumHeight( 100 );
-    layout->addWidget( new QLabel(
-        tr( "Selected external Lua files (executed only on a routed preview):" ), this ) );
+    // #258: the list shows every Lua file TShark loads: the user's, then the enabled packs'.
+    auto* scriptsLabel = new QLabel(
+        tr( "Lua files TShark loads (executed only on a routed preview): your selected external "
+            "files, then the enabled configuration packs' files. A pack's files are read-only "
+            "here: they follow the pack's Lua trust prompt and are managed in Plugins and "
+            "Packs." ),
+        this );
+    scriptsLabel->setWordWrap( true );
+    layout->addWidget( scriptsLabel );
     layout->addWidget( scripts_ );
     auto* files = new QHBoxLayout;
     auto* add = new QPushButton( tr( "Add Lua…" ), this );
     identity( add, "decoderAddLua", add->text() );
-    auto* remove = new QPushButton( tr( "Remove selected" ), this );
-    identity( remove, "decoderRemoveLua", remove->text() );
+    removeLua_ = new QPushButton( tr( "Remove selected" ), this );
+    identity( removeLua_, "decoderRemoveLua", removeLua_->text() );
+    removeLua_->setEnabled( false );
     files->addWidget( add );
-    files->addWidget( remove );
+    files->addWidget( removeLua_ );
     files->addStretch();
     layout->addLayout( files );
     connect( add, &QPushButton::clicked, this, [ this ] {
         const auto paths = QFileDialog::getOpenFileNames(
             this, tr( "Select trusted Lua files" ), {}, tr( "Lua files (*.lua);;All files (*)" ) );
+        // The user's files come before the packs' rows.
+        auto row = static_cast<int>( userScripts().size() );
         for ( const auto& path : paths ) {
-            if ( scripts_->findItems( path, Qt::MatchExactly ).isEmpty() )
-                scripts_->addItem( path );
+            if ( !userScripts().contains( path ) )
+                scripts_->insertItem( row++, path );
         }
         refreshChoices();
     } );
-    connect( remove, &QPushButton::clicked, this, [ this ] {
+    connect( removeLua_, &QPushButton::clicked, this, [ this ] {
+        // A pack's file is not the user's to remove here.
+        const auto* current = scripts_->currentItem();
+        if ( !current || !current->data( PackLuaRole ).toString().isEmpty() )
+            return;
         delete scripts_->takeItem( scripts_->currentRow() );
         refreshChoices();
     } );
+    connect( scripts_, &QListWidget::currentItemChanged, this,
+             [ this ]( const QListWidgetItem* current ) {
+                 removeLua_->setEnabled( current
+                                         && current->data( PackLuaRole ).toString().isEmpty() );
+             } );
     auto* tabs = new QTabWidget( this );
     previewRoutes_ = routeTable( tabs, "decoderPreviewRoutes", tr( "Preview routes" ), false,
                                  &previewAddPython_ );
@@ -468,6 +519,9 @@ QTableWidget* PreviewDecoderSettingsDialog::routeTable( QTabWidget* tabs, const 
         [ this, table ]( const QModelIndex& index ) {
             return cellChoices( table, index.row(), index.column() );
         },
+        [ this ]( const QModelIndex& index, const QString& value ) {
+            return index.column() == 1 ? targetSource( value ) : QString{};
+        },
         table ) );
     // No editor on a mere move of the current cell: a drop-down takes the arrow keys and would
     // change the cell instead of moving.
@@ -594,16 +648,103 @@ void PreviewDecoderSettingsDialog::followDissector( QTableWidget* table, QTableW
     pdml->setText( choices_.luaNames().contains( current ) ? current : QString() );
 }
 
-void PreviewDecoderSettingsDialog::refreshChoices()
+QStringList PreviewDecoderSettingsDialog::userScripts() const
 {
     QStringList lua;
-    for ( int i = 0; i < scripts_->count(); ++i )
-        lua << scripts_->item( i )->text();
-    auto choices = previewroutes::collect( lua );
+    for ( int i = 0; i < scripts_->count(); ++i ) {
+        const auto* item = scripts_->item( i );
+        if ( item->data( PackLuaRole ).toString().isEmpty() )
+            lua << item->text();
+    }
+    return lua;
+}
+
+void PreviewDecoderSettingsDialog::showPackLua()
+{
+    const auto packs = PreviewDecoderSettings::instance().packs();
+    struct Row {
+        QString text;
+        QString tip;
+        QString pack;
+    };
+    QVector<Row> rows;
+    for ( const auto& file : std::as_const( choices_.lua ) ) {
+        if ( file.pack.isEmpty() )
+            continue;
+        const auto label = packLuaLabel( packs, file.pack );
+        // The path and the pack's name are text, never markup.
+        const auto tip = tr( "%1\nFrom the configuration pack \"%2\" (%3). %4\nManaged in Plugins "
+                             "and Packs." )
+                             .arg( QDir::toNativeSeparators( file.path ), label, file.pack,
+                                   registers( file.names ) );
+        rows.append( { tr( "%1 (pack %2, read-only)" ).arg( QFileInfo( file.path ).fileName(),
+                                                           label ),
+                       plainTip( tip ).replace( QLatin1String( "\n" ), QLatin1String( "<br>" ) ),
+                       file.pack } );
+    }
+    // The pack rows follow the user's; they are rebuilt only when they change, so a selected row
+    // stays selected.
+    const auto first = static_cast<int>( userScripts().size() );
+    bool same = scripts_->count() - first == rows.size();
+    for ( int i = 0; same && i < rows.size(); ++i ) {
+        const auto* item = scripts_->item( first + i );
+        same = item->text() == rows[ i ].text && item->toolTip() == rows[ i ].tip
+               && item->data( PackLuaRole ).toString() == rows[ i ].pack;
+    }
+    if ( same )
+        return;
+    while ( scripts_->count() > first )
+        delete scripts_->takeItem( scripts_->count() - 1 );
+    for ( const auto& row : std::as_const( rows ) ) {
+        auto* item = new QListWidgetItem( row.text );
+        item->setData( PackLuaRole, row.pack );
+        item->setToolTip( row.tip );
+        // Shown apart from the user's own files: they are the pack's.
+        auto font = item->font();
+        font.setItalic( true );
+        item->setFont( font );
+        scripts_->addItem( item );
+    }
+}
+
+QString PreviewDecoderSettingsDialog::targetSource( const QString& value ) const
+{
+    const auto target = value.trimmed();
+    if ( target.isEmpty() || target.startsWith( PythonPrefix ) )
+        return {};
+    // Every Lua file that registers it: a later one registering the same name is also loaded.
+    QStringList sources;
+    const auto packs = PreviewDecoderSettings::instance().packs();
+    for ( const auto& file : std::as_const( choices_.lua ) ) {
+        if ( !file.names.contains( target ) )
+            continue;
+        const auto name = QDir::toNativeSeparators( file.path );
+        sources << ( file.pack.isEmpty()
+                         ? tr( "your Lua file %1" ).arg( name )
+                         : tr( "%1 of the pack \"%2\"" )
+                               .arg( name, packLuaLabel( packs, file.pack ) ) );
+    }
+    if ( !sources.isEmpty() )
+        return tr( "Lua dissector \"%1\" registered by %2." )
+            .arg( target, sources.join( tr( ", and by " ) ) );
+    if ( choices_.tshark.contains( target ) )
+        return tr( "TShark protocol \"%1\"." ).arg( target );
+    return {};
+}
+
+void PreviewDecoderSettingsDialog::refreshChoices()
+{
+    auto choices = previewroutes::collect( userScripts() );
     choices.tshark = choices_.tshark;
     choices.tsharkLoaded = choices_.tsharkLoaded;
     choices_ = std::move( choices );
+    showPackLua();
     showChoicesStatus();
+    // A Lua dissector's source may have changed with the files.
+    for ( auto* table : { previewRoutes_, protocolRoutes_ } ) {
+        for ( int row = 0; table && row < table->rowCount(); ++row )
+            describeTarget( table->item( row, 1 ) );
+    }
     // The default dissector is TShark's: no Python decoder. Refilling it keeps what is being
     // typed there, with its cursor and selection.
     const auto names = choices_.tsharkDissectors();
@@ -657,9 +798,12 @@ void PreviewDecoderSettingsDialog::showChoicesStatus()
     else
         tshark = tr( "no TShark protocols (enable TShark and apply its executable to list "
                      "them)" );
-    choicesStatus_->setText( tr( "Offered dissectors: %1 from Lua files, %2, %3." )
-                                 .arg( QString::number( choices_.luaNames().size() ), python,
-                                       tshark ) );
+    // #258: the Lua files counted are the rows of the list (the user's and the packs').
+    const auto luaFiles = choices_.lua.size();
+    const auto files = luaFiles == 1 ? tr( "1 Lua file" ) : tr( "%1 Lua files" ).arg( luaFiles );
+    choicesStatus_->setText( tr( "Offered dissectors: %1 from %2, %3, %4." )
+                                 .arg( QString::number( choices_.luaNames().size() ), files,
+                                       python, tshark ) );
 }
 
 void PreviewDecoderSettingsDialog::showEvent( QShowEvent* event )
@@ -949,6 +1093,9 @@ void PreviewDecoderSettingsDialog::describeTarget( QTableWidgetItem* item ) cons
             tip = tr( "Python module \"%1\" of the pack \"%2\": %3" )
                       .arg( decoderId, pack, checkState( packs.pythonCheck ) );
     }
+    else
+        // #258: which Lua file, of the user's or of which pack, registers the dissector.
+        tip = targetSource( target );
     // The pack's name and the typed decoder are text, never markup.
     tip = plainTip( tip );
     // Setting a tooltip changes the item, which calls this again: only a new text is set.
@@ -969,9 +1116,10 @@ bool PreviewDecoderSettingsDialog::apply()
     QString error;
     const auto preview = routes( previewRoutes_, false, &error );
     const auto protocol = routes( protocolRoutes_, true, &error );
+    // Only the user's files are saved: the packs' come from the packs.
     QVariantList scripts;
-    for ( int i = 0; i < scripts_->count(); ++i )
-        scripts << scripts_->item( i )->text();
+    for ( const auto& path : userScripts() )
+        scripts << path;
     QVariantList hosts;
     for ( const auto& host : assemblyHosts_->text().split( ',', Qt::SkipEmptyParts ) ) {
         if ( !host.trimmed().isEmpty() )

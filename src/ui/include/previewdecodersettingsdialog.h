@@ -39,6 +39,13 @@ private:
     // Rereads the selected Lua files and the enabled packs, and refills the drop-downs.
     void refreshChoices();
     void showChoicesStatus();
+    // #258: the user's own Lua files in the list (the rows that are no pack's), in order.
+    QStringList userScripts() const;
+    // #258: lists the enabled packs' Lua files after the user's, read-only, with their pack.
+    void showPackLua();
+    // #258: where a route's dissector comes from (the Lua files that register it, with their
+    // pack, or TShark), or empty when nothing known declares it.
+    QString targetSource( const QString& value ) const;
     // Lists the protocols of the saved TShark once per file, in the background, while the saved
     // decoder is enabled: `-G folders` first proves the plugin isolation, then `-G protocols`.
     // `retry` lists again after a failure.
@@ -74,6 +81,7 @@ private:
     QComboBox* encoding_ = nullptr;
     QLineEdit* assemblyHosts_ = nullptr;
     QListWidget* scripts_ = nullptr;
+    QPushButton* removeLua_ = nullptr;
     QTableWidget* previewRoutes_ = nullptr;
     QTableWidget* protocolRoutes_ = nullptr;
     QLabel* choicesStatus_ = nullptr;
