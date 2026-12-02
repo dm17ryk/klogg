@@ -1,5 +1,6 @@
 find_package(Threads REQUIRED)
-add_executable(cilogg_terminal_tests tests_main.cpp vterm_bounds_test.cpp terminalemulator_test.cpp)
+add_executable(cilogg_terminal_tests tests_main.cpp vterm_bounds_test.cpp terminalemulator_test.cpp
+  terminalcontroller_test.cpp)
 target_link_libraries(cilogg_terminal_tests PRIVATE cilogg_terminal_model cilogg_vterm
   Catch2 Threads::Threads project_options project_warnings)
 # Keep the helper and its Qt runtime outside the packaged application directory.

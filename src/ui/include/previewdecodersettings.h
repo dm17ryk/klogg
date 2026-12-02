@@ -28,6 +28,10 @@ struct PreviewDecoderPacks {
     // version and modification time are part of `key`, so comparing it here restarts no session
     // that would not restart anyway.
     QVariantMap pythonNames;
+    // #258: the name and version of each pack in `lua` (pack ID -> {name, version}), for the
+    // decoder settings' list of the Lua files TShark loads. Never sent to the worker; both come
+    // from the pack's plugin.json, whose state is part of `key`.
+    QVariantMap luaPacks;
     // E16b: what Python's parser found in the packs' modules (PreviewPackRegistry checks them
     // when the packs change, PythonEntriesClient). For each checked pack in `python`, the IDs of
     // its decoders (pack ID -> string list): the modules where `decode` may be callable after the
@@ -47,7 +51,7 @@ struct PreviewDecoderPacks {
         return lua == other.lua && python == other.python && previewRoutes == other.previewRoutes
                && protocolRoutes == other.protocolRoutes
                && assemblyCarriers == other.assemblyCarriers && key == other.key
-               && pythonNames == other.pythonNames;
+               && pythonNames == other.pythonNames && luaPacks == other.luaPacks;
     }
     bool operator==( const PreviewDecoderPacks& other ) const
     {

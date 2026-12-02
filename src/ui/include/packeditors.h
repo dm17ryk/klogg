@@ -17,6 +17,16 @@ void openPackItemEditor( QWidget* parent, Executor executor, const QString& pack
 // The items of a pack with their state (pack, edited, added, deleted): Edit, History, Reset.
 void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
                     const QString& packName );
+// A plugin_manage pack_* request from the GUI (pack_read, pack_edit, pack_history, ...).
+CommanderRequest packRequest( const QString& operation, const QString& packId,
+                              const QVariantMap& options = {} );
+// The versions of one pack item with Revert to This Version; `changed` runs after a revert.
+void showPackItemHistory( QWidget* parent, Executor executor, const QString& packId,
+                          const QString& path, const QString& title,
+                          const std::function<void()>& changed );
+// Reset to Pack Version of one item, after asking; true when it was reset.
+bool resetPackItem( QWidget* parent, Executor executor, const QString& packId, const QString& path,
+                    const QString& title );
 
 // Run once the update with a merge's resolutions is installed: Keep Both's copies of the user's
 // previews. Returns the error, or "".

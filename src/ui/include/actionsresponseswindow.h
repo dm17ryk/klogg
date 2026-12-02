@@ -6,6 +6,7 @@
 #include <functional>
 
 #include "actionsconfig.h"
+#include "commander.h"
 
 class ActionsTableModel;
 class ActionParametersDialog;
@@ -33,11 +34,11 @@ class ActionsResponsesWindow : public QWidget {
     void setActionTabs( const QVariantList& tabs, const QString& selectedTabId );
     QString selectedActionTabId() const;
 
-    // Configuration packs (E16c3): Edit on a pack's action or response opens this editor on its
-    // store item (actions/<id>.json, responses/<id>.json); Packs... opens the packs.
-    using PackItemEditor
-        = std::function<void( QWidget* parent, const QString& packId, const QString& path )>;
-    void setPackItemEditor( PackItemEditor editor );
+    // Configuration packs (E16c3, #257): Edit on a pack's action or response opens the same form
+    // as for the user's own, on its store item (actions/<id>.json, responses/<id>.json), read and
+    // saved through `executor` (plugin_manage pack_read and pack_edit); Packs... opens the packs.
+    using PackExecutor = std::function<CommanderResult( const CommanderRequest& )>;
+    void setPackExecutor( PackExecutor executor );
     void setPacksOpener( std::function<void()> opener );
     // Export as Pack... (E16d) at the actions or the responses ("actions", "responses").
     void setPackExporter( std::function<void( const QString& kind )> exporter );
@@ -104,15 +105,17 @@ class ActionsResponsesWindow : public QWidget {
     QPushButton* responsePacksButton_ = nullptr;
     QPushButton* actionExportPackButton_ = nullptr;
     QPushButton* responseExportPackButton_ = nullptr;
-    PackItemEditor packItemEditor_;
+    PackExecutor packExecutor_;
     std::function<void()> packsOpener_;
     std::function<void( const QString& kind )> packExporter_;
 
-    // Edit on a pack's item: its store item in the pack item editor.
-    void editPackItem( const QString& title, const QString& packId, const QString& path );
+    // False (after saying so) when pack items cannot be edited here: no plugin manager.
+    bool canEditPackItems( const QString& title );
     // The actions a response of the user's may run: the user's, then the packs' (named with
     // their pack).
     QVector<ActionDefinition> linkableActions() const;
+    // The actions a pack's response may run: its pack's own, with their ids in the pack.
+    QVector<ActionDefinition> packOwnActions( const QString& packId ) const;
 
     void updateWindowSize();
     void updateActionButtons();

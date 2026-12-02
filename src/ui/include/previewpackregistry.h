@@ -34,6 +34,8 @@ public:
     struct Contribution {
         QString id;
         QString name;
+        // The version its plugin.json declares, as shown with its Lua files (#258).
+        QString version;
         QString key; // version and folder state: a change reloads the pack
         PreviewPackSource previews;
         QStringList luaFiles;

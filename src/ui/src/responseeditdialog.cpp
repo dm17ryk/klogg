@@ -1,5 +1,8 @@
 #include "responseeditdialog.h"
 
+#include "jsontexteditor.h"
+#include <optional>
+
 #include <QCheckBox>
 #include <QButtonGroup>
 #include <QAbstractButton>
@@ -861,9 +864,11 @@ protected:
 ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     : QDialog( parent )
 {
+    setObjectName( QStringLiteral( "responseEditDialog" ) );
     setWindowTitle( tr( "Edit Response" ) );
 
     nameEdit_ = new QLineEdit( this );
+    nameEdit_->setObjectName( QStringLiteral( "responseNameEdit" ) );
     descriptionEdit_ = new QPlainTextEdit( this );
     descriptionEdit_->setTabChangesFocus( true );
     descriptionEdit_->setMinimumHeight( 80 );
@@ -969,13 +974,21 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     formLayout->addRow( QString(), snapshotCheck_ );
     formLayout->addRow( QString(), stopCommunicationCheck_ );
 
-    auto* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
-    connect( buttons, &QDialogButtonBox::accepted, this, &ResponseEditDialog::accept );
-    connect( buttons, &QDialogButtonBox::rejected, this, &ResponseEditDialog::reject );
+    buttons_ = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
+    connect( buttons_, &QDialogButtonBox::accepted, this, &ResponseEditDialog::accept );
+    connect( buttons_, &QDialogButtonBox::rejected, this, &ResponseEditDialog::reject );
+    connect( addButton( tr( "Edit as JSON…" ), QStringLiteral( "responseEditJsonButton" ) ),
+             &QPushButton::clicked, this, &ResponseEditDialog::editAsJson );
+
+    noteLabel_ = new QLabel( this );
+    noteLabel_->setObjectName( QStringLiteral( "responseEditNote" ) );
+    noteLabel_->setWordWrap( true );
+    noteLabel_->setVisible( false );
 
     auto* layout = new QVBoxLayout( this );
+    layout->addWidget( noteLabel_ );
     layout->addLayout( formLayout );
-    layout->addWidget( buttons );
+    layout->addWidget( buttons_ );
     setLayout( layout );
 
     connect( stringValueEdit_, &QPlainTextEdit::textChanged, this, &ResponseEditDialog::syncHexFromString );
@@ -1013,6 +1026,57 @@ ResponseDefinition ResponseEditDialog::response() const
     return response_;
 }
 
+void ResponseEditDialog::setNote( const QString& text )
+{
+    noteLabel_->setText( text );
+    noteLabel_->setVisible( !text.isEmpty() );
+}
+
+QPushButton* ResponseEditDialog::addButton( const QString& text, const QString& objectName )
+{
+    auto* button = buttons_->addButton( text, QDialogButtonBox::ActionRole );
+    button->setObjectName( objectName );
+    button->setAccessibleName( QString( text ).remove( QChar( 0x2026 ) ).trimmed() );
+    return button;
+}
+
+void ResponseEditDialog::editAsJson()
+{
+    if ( !collect() ) {
+        return;
+    }
+    // The id and the place in the list are not the text's to change.
+    const auto id = response_.id;
+    const auto order = response_.order;
+    auto map = responseDefinitionToVariantMap( response_ );
+    map.remove( QStringLiteral( "order" ) );
+    std::optional<ResponseDefinition> parsed;
+    const auto edited = editJsonText(
+        this, tr( "Edit Response as JSON" ), jsonObjectText( map ),
+        [ & ]( const QString& text ) -> QString {
+            QString error;
+            const auto object = parseJsonObjectText( text, &error );
+            if ( !error.isEmpty() ) {
+                return error;
+            }
+            if ( object.value( QStringLiteral( "id" ), id ).toInt() != id ) {
+                return tr( "The id cannot change: it stays %1." ).arg( id );
+            }
+            auto definition = responseDefinitionFromVariantMap( object, &error );
+            if ( !error.isEmpty() ) {
+                return error;
+            }
+            definition.id = id;
+            definition.order = order;
+            parsed = definition;
+            return {};
+        } );
+    if ( edited && parsed ) {
+        response_ = *parsed;
+        populateFromResponse( response_ );
+    }
+}
+
 bool ResponseEditDialog::eventFilter( QObject* watched, QEvent* event )
 {
     if ( watched == stringValueEdit_ && event->type() == QEvent::KeyPress ) {
@@ -1031,6 +1095,13 @@ bool ResponseEditDialog::eventFilter( QObject* watched, QEvent* event )
 }
 
 void ResponseEditDialog::accept()
+{
+    if ( collect() ) {
+        QDialog::accept();
+    }
+}
+
+bool ResponseEditDialog::collect()
 {
     response_.name = nameEdit_->text().trimmed();
     response_.description = descriptionEdit_->toPlainText().trimmed();
@@ -1076,10 +1147,9 @@ void ResponseEditDialog::accept()
     QString errorMessage;
     if ( !validateResponseDefinition( response_, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
-        return;
+        return false;
     }
-
-    QDialog::accept();
+    return true;
 }
 
 void ResponseEditDialog::populateFromResponse( const ResponseDefinition& response )
