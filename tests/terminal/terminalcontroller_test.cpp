@@ -226,6 +226,40 @@ TEST_CASE( "A small chunk in a large buffer does not keep the buffer alive",
     CHECK( fixture.row( 0 ).startsWith( "tiny" ) );
 }
 
+TEST_CASE( "Borrowed delivery bytes are copied before they are retained",
+           "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    QByteArray storage( 1000, 'a' );
+    auto delivery = fixture.make( QByteArray::fromRawData( storage.constData(), storage.size() ) );
+    REQUIRE( fixture.controller.accept( delivery ).status == Status::Ok );
+    delivery.reset();
+    // The producer reuses its buffer while the delivery is still being consumed.
+    storage.fill( 'b' );
+    Advance step;
+    do
+        step = fixture.controller.advance();
+    while ( !step.acknowledgedSequence );
+    CHECK( fixture.row( 0 ).startsWith( "aaaa" ) );
+    CHECK_FALSE( fixture.row( 0 ).contains( 'b' ) );
+}
+
+TEST_CASE( "The controller holds its own copy of every delivery", "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    QWeakPointer<const RxDelivery> watch;
+    {
+        auto delivery = fixture.make( "shared" );
+        watch = delivery;
+        REQUIRE( fixture.controller.accept( delivery ).status == Status::Ok );
+    }
+    CHECK( watch.isNull() );
+    CHECK( fixture.controller.state().retainedBytes == 6 );
+    while ( !fixture.controller.advance().acknowledgedSequence ) {
+    }
+    CHECK( fixture.row( 0 ).startsWith( "shared" ) );
+}
+
 TEST_CASE( "Device queries never produce a write and are counted", "[terminal][UT02a][controller]" )
 {
     Fixture fixture;
@@ -331,6 +365,10 @@ TEST_CASE( "Close freezes the screen as history and refuses later bytes",
     CHECK_FALSE( state.complete );
     CHECK( state.reason == QStringLiteral( "closed_with_pending_bytes" ) );
     CHECK( state.admittedBytes > state.consumedBytes );
+    // Pages of the incomplete history say so too.
+    CHECK( fixture.controller.snapshot( 0, 20, 0 ).result.status == Status::ResourceLimit );
+    CHECK( fixture.controller.snapshot( 0, 20, 0 ).result.reason
+           == QStringLiteral( "closed_with_pending_bytes" ) );
     CHECK( state.retainedBytes == 0 );
     CHECK( state.retainedChunks == 0 );
     // The dropped delivery's credit comes back once, then nothing more.

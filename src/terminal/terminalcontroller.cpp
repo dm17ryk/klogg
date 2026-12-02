@@ -125,9 +125,9 @@ Result TerminalController::accept( RxDeliveryPtr delivery )
         freeze( Lifecycle::Failed, QStringLiteral( "resource_limit" ) );
         return reject( Status::ResourceLimit, "counter_limit" );
     }
-    // Retain at most a chunk-sized allocation: a small chunk backed by a larger buffer is copied
-    // into exact-size storage instead of keeping the producer's whole allocation alive.
-    if ( delivery->bytes.capacity() > MaxChunkBytes ) {
+    // Retain only owned, exact-size storage (at most 64 KiB): never a producer's larger buffer,
+    // and never memory borrowed through QByteArray::fromRawData that the producer may release.
+    {
         auto owned = QSharedPointer<RxDelivery>::create( *delivery );
         owned->bytes = QByteArray( delivery->bytes.constData(), delivery->bytes.size() );
         delivery = owned;
@@ -248,9 +248,9 @@ Snapshot TerminalController::snapshot( int firstCell, int count, quint64 expecte
     // After a model limit the page keeps its cells readable and still reports ResourceLimit
     // with the model's reason, so a page alone never passes for a complete screen.
     auto page = model_.snapshot( firstCell, count, expectedRevision );
-    // A projection failed from outside the model (for example a reader overflow) is reported on
-    // every page too; its cells stay readable.
-    if ( page.result.status == Status::Ok && state_.lifecycle == Lifecycle::Failed )
+    // An incomplete projection (failed, or a history that lost bytes) is reported on every page
+    // too, with its reason; the cells stay readable.
+    if ( page.result.status == Status::Ok && !state_.complete )
         page.result = { Status::ResourceLimit, 0, state_.reason };
     return page;
 }
