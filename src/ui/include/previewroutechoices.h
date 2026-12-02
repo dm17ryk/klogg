@@ -40,6 +40,8 @@ void forgetTsharkProtocols();
 struct LuaFile {
     QString path;
     QStringList names;
+    // The ID of the enabled pack the file comes from, or empty for one of the user's (#258).
+    QString pack;
 };
 
 struct Choices {

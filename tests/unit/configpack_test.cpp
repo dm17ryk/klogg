@@ -1044,6 +1044,9 @@ TEST_CASE( "The pack check refuses shared names and merged limits", "[previewdec
     REQUIRE( registry.contributions().size() == 1 );
     CHECK( findIn( PreviewManager::instance().effective(), "Pack frame" ) );
     CHECK( PreviewDecoderSettings::instance().packs().lua.size() == 1 );
+    // #258: the decoder settings list the pack's Lua files with its name and version.
+    CHECK( PreviewDecoderSettings::instance().packs().luaPacks.value( "a.pack" )
+           == QVariantMap{ { "name", "Pack a.pack" }, { "version", "1.0.0" } } );
 
     const auto candidate = [ &root ]( const QString& id, const QJsonObject& manifest,
                                       const QString& previewName ) {
