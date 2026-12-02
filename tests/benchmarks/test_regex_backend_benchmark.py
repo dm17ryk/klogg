@@ -23,6 +23,8 @@ FAKE_GREP = textwrap.dedent(
         hits = [line for line in log if pattern in line]
     if os.environ.get("LIE") == os.path.basename(__file__):
         hits.append("extra\\n")
+    if os.environ.get("SWAP") == os.path.basename(__file__):
+        hits = ["different\\n"] + hits[1:] if hits else ["different\\n"]
     sys.stdout.write("".join(hits))
     """
 )
@@ -61,19 +63,28 @@ class RegexBackendBenchmarkTest(unittest.TestCase):
         for case in result["cases"]:
             self.assertEqual(len(case["old"]), 3)
             self.assertEqual(len(case["new"]), 3)
+        literal = next(case for case in result["cases"] if case["name"] == "no-match literal")
+        self.assertEqual(literal["outputLines"], 0)
+        literal_pattern = dict(bench.CASES)["literal"][-1]
+        expected = sum(literal_pattern in line for line in self.log.read_text().splitlines())
         literal = next(case for case in result["cases"] if case["name"] == "literal")
-        expected = sum(" ERROR " in line for line in self.log.read_text().splitlines())
-        self.assertGreater(expected, 0)
         self.assertEqual(literal["outputLines"], expected)
+        self.assertEqual(len(literal["outputSha256"]), 64)
 
-    def test_builds_disagreeing_on_matches_fail_the_run(self):
+    def assert_run_rejected(self, variable):
         import os
-        os.environ["LIE"] = "new.py"
+        os.environ[variable] = "new.py"
         try:
-            with self.assertRaisesRegex(RuntimeError, "old printed"):
+            with self.assertRaisesRegex(RuntimeError, "or different lines"):
                 bench.run(self.options())
         finally:
-            del os.environ["LIE"]
+            del os.environ[variable]
+
+    def test_builds_printing_more_lines_fail_the_run(self):
+        self.assert_run_rejected("LIE")
+
+    def test_builds_printing_other_lines_of_the_same_count_fail_the_run(self):
+        self.assert_run_rejected("SWAP")
 
     def test_report_shows_median_spread_and_change(self):
         result = {

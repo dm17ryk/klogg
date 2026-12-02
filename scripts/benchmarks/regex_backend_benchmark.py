@@ -12,6 +12,7 @@ case and the median change.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -23,13 +24,15 @@ import time
 from pathlib import Path
 
 # (name, cilogg_grep arguments before the file). Each kind stresses a different engine path.
+# The patterns are selective (at most a few percent of the lines) so that the scan, not printing
+# the matches, dominates the time.
 CASES = [
-    ("literal", ["-e", " ERROR "]),
+    ("literal", ["-e", " ERROR auth: read failed: eof"]),
     ("no-match literal", ["-e", "WORKBENCH_NO_SUCH_TOKEN"]),
-    ("alternation", ["-e", "timeout|refused|reset by peer|unreachable"]),
-    ("character classes", ["-e", r"user=[a-z]+[0-9]{2} id=[0-9]{5,}"]),
-    ("anchored", ["-e", r"^2026-11-\d\d [0-9:.]+ WARN "]),
-    ("whole word", ["-w", "-e", "session"]),
+    ("alternation", ["-e", "cache (failed|pending) for key k99"]),
+    ("character classes", ["-e", r"user=[a-j]{6}0[0-9] id=[0-9]{7} "]),
+    ("anchored", ["-e", r"^2026-11-0[1-3] 0[0-2]:[0-9:.]+ WARN "]),
+    ("whole word", ["-w", "-e", "unreachable"]),
     ("dot-star", ["-e", "connect.*port 80[0-9][0-9].*closed"]),
 ]
 
@@ -73,41 +76,54 @@ def command_for(grep):
     return [sys.executable, str(grep)] if grep.suffix.lower() == ".py" else [str(grep)]
 
 
-def time_case(grep, args, log):
-    started = time.perf_counter()
+def check_output(grep, args, log):
+    """Untimed run: (line count, SHA-256) of what the build prints for the case."""
     result = subprocess.run(
         [*command_for(grep), *args, str(log)],
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         check=False,
     )
+    if result.returncode != 0:
+        raise RuntimeError(f"{grep} {' '.join(args)} exited with {result.returncode}")
+    return result.stdout.count(b"\n"), hashlib.sha256(result.stdout).hexdigest()
+
+
+def time_case(grep, args, log):
+    """Timed run with the output discarded, so printing matches is not measured."""
+    started = time.perf_counter()
+    result = subprocess.run(
+        [*command_for(grep), *args, str(log)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
     elapsed = time.perf_counter() - started
     if result.returncode != 0:
         raise RuntimeError(f"{grep} {' '.join(args)} exited with {result.returncode}")
-    return elapsed, result.stdout.count(b"\n")
+    return elapsed
 
 
 def run(options):
     builds = {"old": Path(options.old), "new": Path(options.new)}
     samples = {name: {"old": [], "new": []} for name, _ in CASES}
-    matches = {name: {} for name, _ in CASES}
-    # One warm-up per build and case (file cache, dynamic loader); not recorded.
+    outputs = {name: {} for name, _ in CASES}
+    # One untimed run per build and case: it warms the file cache and the dynamic loader, and
+    # both builds must print exactly the same lines (content, not only the count).
     for name, args in CASES:
         for side, grep in builds.items():
-            _, matches[name][side] = time_case(grep, args, options.log)
+            outputs[name][side] = check_output(grep, args, options.log)
+        if outputs[name]["old"] != outputs[name]["new"]:
+            raise RuntimeError(
+                f"{name}: old printed {outputs[name]['old'][0]} lines, "
+                f"new {outputs[name]['new'][0]}, or different lines"
+            )
     for round_index in range(options.rounds):
         order = ["old", "new"] if round_index % 2 == 0 else ["new", "old"]
         for name, args in CASES:
             for side in order:
-                elapsed, count = time_case(builds[side], args, options.log)
-                if count != matches[name][side]:
-                    raise RuntimeError(f"{name}/{side}: {count} lines, warm-up had {matches[name][side]}")
-                samples[name][side].append(elapsed)
-    for name in samples:
-        if matches[name]["old"] != matches[name]["new"]:
-            raise RuntimeError(
-                f"{name}: old printed {matches[name]['old']} lines, new {matches[name]['new']}"
-            )
+                samples[name][side].append(time_case(builds[side], args, options.log))
+    matches = {name: {"old": outputs[name]["old"][0]} for name in outputs}
     result = {
         "label": options.label,
         "machine": {"system": platform.system(), "machine": platform.machine(),
@@ -116,6 +132,7 @@ def run(options):
         "rounds": options.rounds,
         "cases": [
             {"name": name, "args": args, "outputLines": matches[name]["old"],
+             "outputSha256": outputs[name]["old"][1],
              "old": samples[name]["old"], "new": samples[name]["new"]}
             for name, args in CASES
         ],
@@ -144,8 +161,9 @@ def report(paths):
     if first:
         lines.append(
             f"{first['rounds']} rounds per case and build (old and new alternate), after one "
-            f"unrecorded warm-up; log of {first['log']['bytes'] / 1e6:.0f} MB. Wall time of "
-            "cilogg_grep (indexing plus search); the no-match case shows the indexing floor."
+            f"untimed run that checks both builds print the same lines; log of "
+            f"{first['log']['bytes'] / 1e6:.0f} MB. Wall time of cilogg_grep (indexing plus "
+            "search) with its output discarded; the no-match case shows the indexing floor."
         )
     print("\n".join(lines))
 
