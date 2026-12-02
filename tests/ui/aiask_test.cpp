@@ -207,6 +207,35 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
                       tabId )
                .ok() );
 
+    // When another tab becomes current, the panel previews it, and "never send" flags that tab.
+    const auto otherPath = directory.filePath( "other.log" );
+    {
+        QFile file( otherPath );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "other line\n" );
+    }
+    open.filePath = otherPath;
+    REQUIRE( window.executeCommanderRequest( open ).ok() );
+    auto* tabs = window.findChild<TabbedCrawlerWidget*>();
+    REQUIRE( QTest::qWaitFor( [ & ] { return tabs->count() == 2; }, 10000 ) );
+    const auto otherTabId = tabs->tabIdAt( 1 );
+    auto* otherCrawler = qobject_cast<CrawlerWidget*>( tabs->widget( 1 ) );
+    REQUIRE( otherCrawler );
+    REQUIRE( QTest::qWaitFor( [ & ] { return !otherCrawler->isLoadingInProgress(); }, 10000 ) );
+    tabs->setCurrentIndex( 1 );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] { return dock->state().value( "summary" ).toString().contains( "other.log" ); },
+        5000 ) );
+    never->click();
+    CHECK( aiCommand( window, CommanderAction::AiAsk, { { "question", "x" }, { "scope", "tab" } },
+                      otherTabId )
+               .payload.value( "reason" )
+           == "never_send" );
+    CHECK( aiCommand( window, CommanderAction::AiAsk, { { "question", "x" }, { "scope", "tab" } },
+                      tabId )
+               .ok() );
+    never->click();
+
     // Without the provider the feature is hidden again.
     service.setProviderOverride( nullptr );
     CHECK_FALSE( toggle->isVisible() );

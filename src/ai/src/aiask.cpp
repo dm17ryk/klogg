@@ -63,13 +63,18 @@ std::vector<RedactionRule> defaultRedactionRules()
         { QStringLiteral( "mac" ), QStringLiteral( "\\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\\b" ),
           QStringLiteral( "<MAC>" ), true },
         { QStringLiteral( "ipv6" ),
-          // Full form, a compression after the first group, and a leading compression (::1,
-          // ::ffff:10.0.0.1); "Class::member" is not an address (no word character before).
-          QStringLiteral( "\\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\\b|"
-                          "\\b(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?"
-                          "(?![0-9A-Fa-f:])|"
-                          "(?<![\\w:])::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*"
-                          "(?::\\d{1,3}(?:\\.\\d{1,3}){3})?(?![\\w:.])" ),
+          // Full form (8 groups, or 6 and an IPv4 tail), a compression after a group, and a
+          // leading compression (::1, ::ffff:10.0.0.1); every form may end in an IPv4 tail.
+          // "Class::member" is not an address (a word character comes before the "::").
+          QStringLiteral( "\\b(?:[0-9A-Fa-f]{1,4}:){6}"
+                          "(?:[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4}|\\d{1,3}(?:\\.\\d{1,3}){3})"
+                          "(?![\\w:]|\\.\\d)|"
+                          "\\b(?:[0-9A-Fa-f]{1,4}:){1,6}:"
+                          "(?:(?:[0-9A-Fa-f]{1,4}:)*(?:\\d{1,3}(?:\\.\\d{1,3}){3}|[0-9A-Fa-f]{1,4}))?"
+                          "(?![\\w:]|\\.\\d)|"
+                          "(?<![\\w:])::"
+                          "(?:[0-9A-Fa-f]{1,4}:)*(?:\\d{1,3}(?:\\.\\d{1,3}){3}|[0-9A-Fa-f]{1,4})"
+                          "(?![\\w:]|\\.\\d)" ),
           QStringLiteral( "<IPV6>" ), true },
         { QStringLiteral( "ipv4" ),
           QStringLiteral( "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)"

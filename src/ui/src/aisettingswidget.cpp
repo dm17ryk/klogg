@@ -332,8 +332,9 @@ void AiSettingsWidget::apply()
         // No ask builds a provider until the new key is stored (it would pair the new endpoint
         // with the previous key).
         AiService::instance().beginKeyUpdate();
-        keyStore_->write( AiKeyStore::slotFor( kind ), key, [ this, alive ]( auto status ) {
-            AiService::instance().endKeyUpdate();
+        const auto slot = AiKeyStore::slotFor( kind );
+        keyStore_->write( slot, key, [ this, alive, slot ]( auto status ) {
+            AiService::instance().endKeyUpdate( slot, status.error );
             if ( !*alive ) {
                 // OK closed the preferences before the store answered: a failure must still
                 // reach the user, so it is shown on whatever window is active now.
@@ -503,8 +504,9 @@ void AiSettingsWidget::forgetKey()
     keyEditFor( kind )->clear();
     const auto alive = alive_;
     AiService::instance().beginKeyUpdate();
-    keyStore_->remove( AiKeyStore::slotFor( kind ), [ this, alive ]( auto status ) {
-        AiService::instance().endKeyUpdate();
+    const auto slot = AiKeyStore::slotFor( kind );
+    keyStore_->remove( slot, [ this, alive, slot ]( auto status ) {
+        AiService::instance().endKeyUpdate( slot, status.error );
         if ( !*alive ) {
             return;
         }

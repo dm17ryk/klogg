@@ -119,7 +119,8 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
         sendButton_->setEnabled( previewSendable_ && !question_->toPlainText().trimmed().isEmpty() );
     } );
     connect( neverSend_, &QCheckBox::clicked, this, [ this ]( bool checked ) {
-        setNeverSend_( currentTab_(), checked );
+        // The flag is for the tab the preview shows, not whichever tab became current since.
+        setNeverSend_( previewTabId_.isEmpty() ? currentTab_() : previewTabId_, checked );
         refreshPreview();
     } );
     connect( sendButton_, &QPushButton::clicked, this, &AiAskDock::send );

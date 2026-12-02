@@ -33,10 +33,11 @@ public:
     // Where Send would go now ("local|<url>|<protocol>|<model>", "cloud|...", or empty when
     // off); part of the preview digest.
     QString destination() const;
-    // Preferences started / finished writing a key. While a write is pending no provider is
-    // built: an ask waits, so it never pairs a new endpoint with the previous key.
+    // Preferences started / finished writing a key of a slot (AiKeyStore::slotFor). While a write
+    // is pending no provider is built: an ask waits, so it never pairs a new endpoint with the
+    // previous key. A failed write blocks asks with that slot until a later write succeeds.
     void beginKeyUpdate();
-    void endKeyUpdate();
+    void endKeyUpdate( const QString& slot, const QString& error = {} );
 
     // Records a running entry for the preview and sends it. Fails (empty id) when AI is off or
     // nothing is to be sent.
@@ -66,6 +67,7 @@ private:
     quint64 generation_ = 0;
     int pendingKeyWrites_ = 0;
     std::vector<ProviderDone> heldForKeys_;
+    QMap<QString, QString> failedKeySlots_; // slot -> store error
 };
 
 } // namespace cilogg::ai

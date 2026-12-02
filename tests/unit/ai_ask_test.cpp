@@ -84,6 +84,10 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( "peer=::abcd:1," ) == "peer=<IPV6>," );
     CHECK( redact( "mapped ::ffff:10.0.0.1 ok" ) == "mapped <IPV6> ok" );
     CHECK( redact( "in Foo::bar() and std::map" ) == "in Foo::bar() and std::map" );
+    CHECK( redact( "full 2001:0db8:85a3:0000:0000:8a2e:0370:7334 x" ) == "full <IPV6> x" );
+    CHECK( redact( "tail 2001:db8:0:0:0:ffff:192.0.2.1 x" ) == "tail <IPV6> x" );
+    CHECK( redact( "tail 2001:db8::192.0.2.1 x" ) == "tail <IPV6> x" );
+    CHECK( redact( "at fe80::1." ) == "at <IPV6>." );
     CHECK( redact( "IMEI 356938035643809" ) == "IMEI <IMEI>" );
     CHECK( redact( "ICCID 8944501234567890123" ) == "ICCID <ICCID>" );
     CHECK( redact( "call +972 54-123-4567 now" ) == "call <PHONE> now" );
@@ -300,10 +304,29 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
         waitFor( [] { return false; }, 50 );
         CHECK( counting->reads == 0 );
         CHECK( service.isRunning( waiting ) );
-        service.endKeyUpdate();
+        service.endKeyUpdate( AiKeyStore::slotFor( ProviderKind::LocalEndpoint ) );
         CHECK( counting->reads == 1 );
         REQUIRE( waitFor( [ & ] { return !service.isRunning( waiting ); }, 15000 ) );
         CHECK( service.history().find( waiting )->state == "failed" ); // nothing listens there
+
+        // A failed write releases the waiting ask with an error and blocks later asks until a
+        // key is stored: the old key is never sent with the new settings.
+        const auto slot = AiKeyStore::slotFor( ProviderKind::LocalEndpoint );
+        service.beginKeyUpdate();
+        const auto blocked = service.startAsk( preview, &error );
+        service.endKeyUpdate( slot, QStringLiteral( "denied" ) );
+        REQUIRE( waitFor( [ & ] { return !service.isRunning( blocked ); } ) );
+        CHECK( service.history().find( blocked )->error.contains( "not stored" ) );
+        const auto later = service.startAsk( preview, &error );
+        REQUIRE( waitFor( [ & ] { return !service.isRunning( later ); } ) );
+        CHECK( service.history().find( later )->error.contains( "not stored" ) );
+        CHECK( counting->reads == 1 );
+        service.beginKeyUpdate();
+        service.endKeyUpdate( slot );
+        const auto unblocked = service.startAsk( preview, &error );
+        waitFor( [] { return false; }, 50 );
+        CHECK( counting->reads == 2 );
+        service.cancel( unblocked );
 
         configuration.setSettings( savedSettings );
         service.setKeyStore( std::make_unique<MemoryAiKeyStore>() );

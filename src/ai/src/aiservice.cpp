@@ -96,12 +96,19 @@ void AiService::beginKeyUpdate()
     ++generation_;
 }
 
-void AiService::endKeyUpdate()
+void AiService::endKeyUpdate( const QString& slot, const QString& error )
 {
+    // A failed write leaves the old key of that slot readable, but it belongs to the old
+    // settings: nothing is sent with that slot until a key is stored successfully.
+    if ( error.isEmpty() ) {
+        failedKeySlots_.remove( slot );
+    }
+    else {
+        failedKeySlots_.insert( slot, error );
+    }
     if ( pendingKeyWrites_ == 0 || --pendingKeyWrites_ > 0 ) {
         return;
     }
-    // The stored key changed: build the provider again, then let the asks that waited go on.
     cached_.reset();
     ++generation_;
     auto held = std::move( heldForKeys_ );
@@ -128,6 +135,13 @@ void AiService::withProvider( ProviderDone done )
     const auto settings = configured();
     if ( settings.kind == ProviderKind::Off ) {
         done( nullptr, QStringLiteral( "No AI provider is configured." ) );
+        return;
+    }
+    const auto slot = AiKeyStore::slotFor( settings.kind );
+    if ( failedKeySlots_.contains( slot ) ) {
+        done( nullptr, QStringLiteral( "The new API key was not stored (%1). Enter it again in "
+                                       "Preferences > AI." )
+                           .arg( failedKeySlots_.value( slot ) ) );
         return;
     }
     const auto generation = generation_;

@@ -48,6 +48,13 @@ void MainWindow::createAiAsk()
     aiAskDock_->hide();
     connect( &AiService::instance(), &AiService::enabledChanged, this,
              [ this ]( bool ) { updateAiAvailability(); } );
+    // The panel always previews the current tab, so "Never send this tab" and Send describe the
+    // tab the user is looking at.
+    connect( paneArea_, &LogPaneArea::currentChanged, this, [ this ]( int ) {
+        if ( aiAskDock_->isVisible() ) {
+            aiAskDock_->refreshPreview();
+        }
+    } );
 }
 
 void MainWindow::updateAiAvailability()
