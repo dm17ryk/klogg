@@ -56,6 +56,8 @@ private:
     void refreshStoredKeys();
     void testConnection();
     void finishTest( quint64 generation, bool ok, const QString& text );
+    // Settings that a running test uses changed: its result is dropped.
+    void invalidateTest();
     void forgetKey();
     QLineEdit* keyEditFor( cilogg::ai::ProviderKind kind ) const;
 

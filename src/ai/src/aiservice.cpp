@@ -137,7 +137,7 @@ void AiService::withProvider( ProviderDone done )
         done( nullptr, QStringLiteral( "No AI provider is configured." ) );
         return;
     }
-    const auto slot = AiKeyStore::slotFor( settings.kind );
+    const auto slot = AiKeyStore::slotFor( settings, settings.kind );
     if ( failedKeySlots_.contains( slot ) ) {
         done( nullptr, QStringLiteral( "The new API key was not stored (%1). Enter it again in "
                                        "Preferences > AI." )
@@ -146,7 +146,7 @@ void AiService::withProvider( ProviderDone done )
     }
     const auto generation = generation_;
     QPointer<AiService> self( this );
-    keys_->read( AiKeyStore::slotFor( settings.kind ),
+    keys_->read( slot,
                  [ self, settings, generation, done ]( std::optional<QByteArray> key,
                                                        AiKeyStore::Status status ) {
                      if ( !self ) {

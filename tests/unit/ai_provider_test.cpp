@@ -638,30 +638,51 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
         ++finished;
     } );
     test->click();
-    // While the test runs, an edit does not re-enable the button and a second test is not started.
-    CHECK_FALSE( test->isEnabled() );
-    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3-b" );
+    // While the test runs a second click starts nothing; an edit of what it tests drops it.
     CHECK_FALSE( test->isEnabled() );
     test->click();
-    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK( fake->chatRequests().size() == 1 );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3-b" );
+    CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
+    CHECK( test->isEnabled() );
     waitUntil( [] { return false; }, 50 );
+    CHECK( finished == 0 ); // the dropped test never reports "Connected"
+    CHECK_FALSE( page.testResultText().contains( QStringLiteral( "Connected" ) ) );
+
+    // The test of the current settings reports.
+    test->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
     CHECK( finished == 1 );
     CHECK( *ok );
     CHECK( test->isEnabled() );
     CHECK( usedKey == "typed" );
     REQUIRE( fake );
     CHECK( fake->chatRequests().size() == 1 );
-    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3" );
     CHECK( page.testResultText().contains( QStringLiteral( "OK" ) ) );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3" );
 
     // Without a typed key the stored one is used.
-    keys->write( AiKeyStore::slotFor( ProviderKind::LocalEndpoint ), "stored",
+    keys->write( AiKeyStore::slotFor( settings, ProviderKind::LocalEndpoint ), "stored",
                  []( AiKeyStore::Status ) {} );
     page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->clear();
     ok.reset();
     test->click();
     REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
     CHECK( usedKey == "stored" );
+
+    // A key belongs to its address: after the address changes the old key is not sent.
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalUrlEdit" ) )
+        ->setText( QStringLiteral( "http://127.0.0.1:9000" ) );
+    CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->placeholderText()
+           == QStringLiteral( "not set" ) );
+    ok.reset();
+    test->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK( usedKey.isEmpty() );
+    CHECK( AiKeyStore::slotFor( settings, ProviderKind::LocalEndpoint )
+           == QStringLiteral( "local http://127.0.0.1:8000" ) );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalUrlEdit" ) )
+        ->setText( QStringLiteral( "http://127.0.0.1:8000" ) );
 
     // A key kept only in memory is shown as such, not as stored in the credential store.
     page.load( settings );
@@ -685,7 +706,7 @@ TEST_CASE( "ai key write failing after the preferences closed is still reported"
         }
         void remove( const QString&, Done done ) override
         {
-            done( {} );
+            pending = std::move( done );
         }
     };
     auto store = std::make_shared<SlowFailingStore>();
@@ -736,6 +757,15 @@ TEST_CASE( "ai key write failing after the preferences closed is still reported"
         page.apply();
     }
     CHECK( reported( { {}, true } ).contains( QStringLiteral( "until CILogg exits" ) ) );
+
+    // A "Forget stored key" that fails after the preferences closed is reported too.
+    {
+        AiSettingsWidget page( nullptr, store );
+        page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+        page.findChild<QPushButton*>( QStringLiteral( "aiForgetKeyButton" ) )->click();
+    }
+    CHECK( reported( { QStringLiteral( "access denied" ), false } )
+               .contains( QStringLiteral( "was not removed" ) ) );
 }
 
 TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )

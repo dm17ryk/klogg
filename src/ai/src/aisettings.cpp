@@ -94,9 +94,19 @@ QString AiKeyStore::serviceName( const QString& slot )
     return QStringLiteral( "CILogg AI provider " ) + slot;
 }
 
-QString AiKeyStore::slotFor( ProviderKind kind )
+QString AiKeyStore::slotFor( const ProviderSettings& settings, ProviderKind kind )
 {
-    return kind == ProviderKind::Cloud ? QStringLiteral( "cloud" ) : QStringLiteral( "local" );
+    // A key belongs to one origin (scheme, host, port): after the address changes, the key of the
+    // old endpoint is never offered to the new one.
+    const bool cloud = kind == ProviderKind::Cloud;
+    const auto url = normalizedBaseUrl(
+        QUrl( ( cloud ? settings.cloudBaseUrl : settings.localBaseUrl ).trimmed() ) );
+    const auto prefix = cloud ? QStringLiteral( "cloud" ) : QStringLiteral( "local" );
+    if ( !url.isValid() || url.host().isEmpty() ) {
+        return prefix;
+    }
+    const auto origin = url.adjusted( QUrl::RemovePath | QUrl::RemoveUserInfo ).toString().toLower();
+    return prefix + QLatin1Char( ' ' ) + origin;
 }
 
 MemoryAiKeyStore::~MemoryAiKeyStore()

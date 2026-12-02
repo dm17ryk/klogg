@@ -304,14 +304,14 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
         waitFor( [] { return false; }, 50 );
         CHECK( counting->reads == 0 );
         CHECK( service.isRunning( waiting ) );
-        service.endKeyUpdate( AiKeyStore::slotFor( ProviderKind::LocalEndpoint ) );
+        service.endKeyUpdate( AiKeyStore::slotFor( local, ProviderKind::LocalEndpoint ) );
         CHECK( counting->reads == 1 );
         REQUIRE( waitFor( [ & ] { return !service.isRunning( waiting ); }, 15000 ) );
         CHECK( service.history().find( waiting )->state == "failed" ); // nothing listens there
 
         // A failed write releases the waiting ask with an error and blocks later asks until a
         // key is stored: the old key is never sent with the new settings.
-        const auto slot = AiKeyStore::slotFor( ProviderKind::LocalEndpoint );
+        const auto slot = AiKeyStore::slotFor( local, ProviderKind::LocalEndpoint );
         service.beginKeyUpdate();
         const auto blocked = service.startAsk( preview, &error );
         service.endKeyUpdate( slot, QStringLiteral( "denied" ) );

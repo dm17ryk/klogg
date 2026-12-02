@@ -1055,7 +1055,9 @@ data.
 
 Keys are kept in the operating system credential store (Windows Credential
 Manager, macOS Keychain, Secret Service or KWallet), never in the settings
-file. If no credential store is available, a key is kept only until *CILogg*
+file. A key belongs to the address it was entered for: after you change the
+address, enter the key again (the old key is never sent to the new address).
+If no credential store is available, a key is kept only until *CILogg*
 exits. *Forget stored key* removes it. *Test connection* sends the one-line
 prompt "Reply with the single word OK." and shows the answer or the error.
 
