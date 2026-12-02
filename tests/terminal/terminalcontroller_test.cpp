@@ -248,7 +248,10 @@ TEST_CASE( "A model resource limit freezes an incomplete projection",
     fixture.offset += quint64( more.size() );
     CHECK( fixture.controller.accept( fixture.make( "z" ) ).status == Status::ResourceLimit );
     CHECK( fixture.row( 0 ).startsWith( "before" ) );
-    CHECK( fixture.controller.snapshot( 0, 60, 0 ).cells.size() == frozen.cells.size() );
+    const auto page = fixture.controller.snapshot( 0, 60, 0 );
+    CHECK( page.cells.size() == frozen.cells.size() );
+    CHECK( page.result.status == Status::ResourceLimit );
+    CHECK_FALSE( page.result.reason.isEmpty() );
 }
 
 TEST_CASE( "Reader overflow marks the projection incomplete", "[terminal][UT02a][controller]" )

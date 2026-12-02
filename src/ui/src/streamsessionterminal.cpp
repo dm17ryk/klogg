@@ -80,7 +80,6 @@ void StreamSession::startTerminalAttachment()
     const auto attachmentId = QUuid::createUuid().toString( QUuid::WithoutBraces );
     terminal_
         = std::make_unique<terminal::TerminalController>( epoch, attachmentId, terminalSize_ );
-#if 0  // RED-STUB
     QPointer<SerialCaptureWorker> worker( worker_ );
     QMetaObject::invokeMethod(
         worker,
@@ -89,7 +88,6 @@ void StreamSession::startTerminalAttachment()
                 worker->attachTerminalRx( epoch, attachmentId );
         },
         Qt::QueuedConnection );
-#endif // RED-STUB
     qCDebug( sessionTerminalLog, "decision=attaching attachment=%s generation=%llu",
              qPrintable( attachmentId ), static_cast<unsigned long long>( epoch.generation ) );
     notifyTerminalChanged();
