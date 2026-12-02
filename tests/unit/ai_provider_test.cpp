@@ -27,6 +27,15 @@ using namespace cilogg::ai;
 
 namespace {
 
+// Full results (gcc -Werror=missing-field-initializers rejects partial aggregates).
+ChatResult answered( const QString& text )
+{
+    ChatResult result;
+    result.ok = true;
+    result.text = text;
+    return result;
+}
+
 template <typename Predicate>
 bool waitUntil( Predicate done, int timeoutMs = 10000 )
 {
@@ -78,6 +87,19 @@ public:
     void queue( Reply reply )
     {
         replies_.push_back( std::move( reply ) );
+    }
+    void queue( int status, const QByteArray& body )
+    {
+        Reply reply;
+        reply.status = status;
+        reply.body = body;
+        queue( reply );
+    }
+    void queueNever()
+    {
+        Reply reply;
+        reply.never = true;
+        queue( reply );
     }
 
     std::vector<Request> requests;
@@ -353,8 +375,8 @@ TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[a
 {
     FakeAiProvider provider( { true, false, false } );
     provider.setSynchronous( true );
-    provider.queueChat( { true, QStringLiteral( "Sure: ```{\"kind\": {\"choice\": \"boot loop\", "
-                                                "\"confidence\": 0.7}, \"new\": {\"yes\": 0.1}}```" ) } );
+    provider.queueChat( answered( QStringLiteral( "Sure: ```{\"kind\": {\"choice\": \"boot loop\", "
+                                                  "\"confidence\": 0.7}, \"new\": {\"yes\": 0.1}}```" ) ) );
 
     DecideRequest request;
     request.state = QStringLiteral( "log text" );
@@ -374,8 +396,8 @@ TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[a
     CHECK( provider.chatRequests()[ 0 ].messages[ 0 ].text.contains( QStringLiteral( "log text" ) ) );
     CHECK( provider.decideRequests().empty() );
 
-    provider.queueChat( { true, QStringLiteral( "{\"kind\": {\"choice\": \"maybe\"}, \"new\": "
-                                                "{\"yes\": 1}}" ) } );
+    provider.queueChat( answered( QStringLiteral( "{\"kind\": {\"choice\": \"maybe\"}, \"new\": "
+                                                  "{\"yes\": 1}}" ) ) );
     provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
     CHECK_FALSE( result.ok );
 
@@ -385,7 +407,7 @@ TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[a
             R"({"kind": {"choice": "boot loop"}, "new": {"yes": 2}})",
             R"({"kind": {"choice": "boot loop", "confidence": 1.5}, "new": {"yes": 0.5}})",
             R"({"kind": {"choice": "boot loop", "confidence": "high"}, "new": {"yes": 0.5}})" } ) {
-        provider.queueChat( { true, QString::fromUtf8( answer ) } );
+        provider.queueChat( answered( QString::fromUtf8( answer ) ) );
         result = {};
         provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
         CHECK_FALSE( result.ok );
@@ -439,8 +461,8 @@ TEST_CASE( "ai fake provider answers asynchronously and can be cancelled", "[ai]
 TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )
 {
     TinyHttpServer server;
-    server.queue( { 200, R"({"model":"qwen3","choices":[{"message":{"content":"OK"},
-                     "finish_reason":"stop"}]})" } );
+    server.queue( 200, R"({"model":"qwen3","choices":[{"message":{"content":"OK"},
+                     "finish_reason":"stop"}]})" );
     auto settings = localSettings( server.baseUrl() + QStringLiteral( "/v1" ), Protocol::OpenAi );
     settings.localDecide = true;
     QString error;
@@ -464,7 +486,7 @@ TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )
     CHECK( json( request.body ).value( "model" ).toString() == QStringLiteral( "qwen3" ) );
 
     // Native decisions go to /v1/systemone.
-    server.queue( { 200, R"({"answers":{"ok":{"type":"noul","noul":0.9}}})" } );
+    server.queue( 200, R"({"answers":{"ok":{"type":"noul","noul":0.9}}})" );
     DecideRequest decide;
     decide.state = QStringLiteral( "x" );
     decide.questions.push_back( { QStringLiteral( "ok" ), DecideQuestion::Type::YesNo, {}, {} } );
@@ -480,10 +502,10 @@ TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )
 TEST_CASE( "ai local endpoint over HTTP, Anthropic protocol and errors", "[ai]" )
 {
     TinyHttpServer server;
-    server.queue( { 200, R"({"model":"m","stop_reason":"end_turn",
-                     "content":[{"type":"text","text":"Fine."}]})" } );
-    server.queue( { 401, R"({"type":"error","error":{"type":"auth","message":"invalid x-api-key"}})" } );
-    server.queue( { 200, {}, true } );
+    server.queue( 200, R"({"model":"m","stop_reason":"end_turn",
+                     "content":[{"type":"text","text":"Fine."}]})" );
+    server.queue( 401, R"({"type":"error","error":{"type":"auth","message":"invalid x-api-key"}})" );
+    server.queueNever();
     auto provider
         = makeProvider( localSettings( server.baseUrl(), Protocol::Anthropic ), "k", nullptr );
     REQUIRE( provider );
