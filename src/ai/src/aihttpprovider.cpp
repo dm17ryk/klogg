@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
@@ -257,6 +258,16 @@ HttpAiProvider::HttpAiProvider( ResolvedEndpoint endpoint, QByteArray apiKey, in
     , maxOutputTokens_( std::max( 1, maxOutputTokens ) )
     , network_( std::make_unique<QNetworkAccessManager>() )
 {
+    // A loopback endpoint is reached directly: a system proxy must never see the logs or the key
+    // (private mode promises they stay on this PC).
+    if ( endpoint_.loopback ) {
+        network_->setProxy( QNetworkProxy::NoProxy );
+    }
+}
+
+QNetworkProxy HttpAiProvider::proxy() const
+{
+    return network_->proxy();
 }
 
 HttpAiProvider::~HttpAiProvider()

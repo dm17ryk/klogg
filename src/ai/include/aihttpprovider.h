@@ -8,6 +8,7 @@
 
 class QNetworkAccessManager;
 class QNetworkReply;
+class QNetworkProxy;
 
 namespace cilogg::ai {
 
@@ -50,6 +51,9 @@ public:
 
     Cancel chat( const ChatRequest& request, ChatDone done ) override;
     Cancel decide( const DecideRequest& request, DecideDone done ) override;
+
+    // The proxy requests use: NoProxy for a loopback endpoint.
+    QNetworkProxy proxy() const;
 
     const ResolvedEndpoint& endpoint() const
     {
