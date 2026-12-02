@@ -126,7 +126,7 @@
       "executionMode": "independent_preparation",
       "applicationConsumer": false,
       "plannedApplicationConsumer": true,
-      "state": "plan_reviewed_pending_integration",
+      "state": "plan_merged",
       "implementationStatus": "not_started",
       "scope": "Plan bounded read-only emulator attachment to the existing checked serial owner with same-window GUI and Commander/CLI/native-MCP/Python parity; no input, new endpoint or canonical recorder/transcript acceptance.",
       "branch": "codex/terminal-owner-model",
@@ -394,7 +394,9 @@
         "productBuildRun": false,
         "terminalRuntimeRun": false,
         "gitNexus": "Staged detection completed:4 documentation symbols,0 affected processes,LOW graph risk; FTS unavailable; no full source-index refresh claimed"
-      }
+      },
+      "planPullRequest": "https://github.com/dm17ryk/klogg/pull/101",
+      "planMergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3"
     },
     "parallelWorkstreams": {
       "authority": "User2026-11-06: we can continue TShark and Terminal in parallel",
@@ -1701,9 +1703,52 @@
       "status": "planned",
       "commit": null,
       "pullRequest": null,
-      "evidence": [],
-      "limitations": [],
-      "slices": []
+      "evidence": [
+        "slices/D01a-communication-contracts.md",
+        "slices/D01b-shared-writer.md",
+        "slices/D01c-existing-owner-adapter.md"
+      ],
+      "limitations": [
+        "Formal D01 stays planned. D01a to D01c are merged as preparation behind KLOGG_SHARED_SERIAL_WRITER (default OFF); other transports, the canonical retained-byte recorder and public stream operations remain open."
+      ],
+      "slices": [
+        {
+          "id": "D01a",
+          "status": "completed",
+          "integrationState": "merged",
+          "scope": "Checked communication contracts and receipt codec",
+          "evidence": [
+            "slices/D01a-communication-contracts.md"
+          ],
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/96",
+          "testedHead": "3ef12ee81b5354d57ee350afff80d67da816c3e5",
+          "mergeCommit": "6de6a3b941483fc26cb2e37509c6662199f68d55"
+        },
+        {
+          "id": "D01b",
+          "status": "completed",
+          "integrationState": "merged",
+          "scope": "Bounded shared writer core",
+          "evidence": [
+            "slices/D01b-shared-writer.md"
+          ],
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/98",
+          "testedHead": "07ae670877f65b6505bfe5fd2ff3241029841c5a",
+          "mergeCommit": "5a3eb1450965f854e127aa3cf8f3b2f04cf54235"
+        },
+        {
+          "id": "D01c",
+          "status": "completed",
+          "integrationState": "merged",
+          "scope": "Opt-in checked serial owner adapter on the existing StreamSession/SerialCaptureWorker",
+          "evidence": [
+            "slices/D01c-existing-owner-adapter.md"
+          ],
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/99",
+          "testedHead": "7e811f03cfc3feb150dd2a372292a03243337983",
+          "mergeCommit": "88cb3aaf3f3af37b18fc280f1ccbe0019fdfeece"
+        }
+      ]
     },
     "U06": {
       "status": "planned",
@@ -2926,13 +2971,13 @@
         "slices/UT00a-terminal-baseline.md"
       ],
       "limitations": [
-        "Planning registration only; implementation and acceptance remain unrun."
+        "Formal UT00 stays planned: its MD06 hard dependency is open. Only the UT00a preparation slice is merged."
       ],
       "slices": [
         {
           "id": "UT00a",
-          "status": "implemented_pending_gates",
-          "integrationState": "open_pr",
+          "status": "completed",
+          "integrationState": "merged",
           "base": "b1f820c28778f65f35401a285a9fa683970cd0f1",
           "branch": "codex/terminal-baseline-ut00",
           "scope": "Pinned terminal source/owner/automation/dependency/platform reconciliation; no terminal runtime or decoder acceptance",
@@ -2942,7 +2987,9 @@
             "Emulator dependency adoption, product builds/tests, terminal typing, PTY/SSH/device/privacy and release gates remain later implementation work."
           ],
           "commit": "c1feeee27c5556f67ae4c8998c43e85871edac00",
-          "pullRequest": "https://github.com/dm17ryk/klogg/pull/94"
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/94",
+          "mergeCommit": "12e263ccb16817e6c887121d28076a41fc32d780",
+          "testedHead": "4fef41022b4352147b0fc08913f112ed53c90044"
         }
       ]
     },
@@ -2950,21 +2997,53 @@
       "status": "planned",
       "commit": null,
       "pullRequest": null,
-      "evidence": [],
-      "limitations": [
-        "Planning registration only; implementation and acceptance remain unrun."
+      "evidence": [
+        "slices/UT01a-terminal-model.md",
+        "../../src/terminal/terminalemulator.h",
+        "../../tests/terminal/terminalemulator_test.cpp",
+        "../../tests/terminal/vterm_bounds_test.cpp"
       ],
-      "slices": []
+      "limitations": [
+        "UT01a (pinned libvterm 0.3.3 with bounds patches and the bounded QtCore screen model behind KLOGG_ENABLE_TERMINAL, default OFF) is merged as preparation; formal UT01 stays planned. Scrollback, renderer and key encoding for live input stay with later UT slices; UT01 acceptance needs UT12 platform evidence."
+      ],
+      "slices": [
+        {
+          "id": "UT01a",
+          "status": "completed",
+          "integrationState": "merged",
+          "scope": "Pinned, bounds-patched libvterm and an isolated bounded terminal screen model with its own test executable; not linked into the application.",
+          "evidence": [
+            "slices/UT01a-terminal-model.md"
+          ],
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/95",
+          "testedHead": "370c064cde9d40a5d53398a2188865d864ba11d6",
+          "mergeCommit": "43e00df689d3ccdb8fe918fb91aa36333ff18d71"
+        }
+      ]
     },
     "UT02": {
       "status": "planned",
       "commit": null,
       "pullRequest": null,
-      "evidence": [],
-      "limitations": [
-        "Planning registration only; implementation and acceptance remain unrun."
+      "evidence": [
+        "slices/UT02a-terminal-owner-attachment.md"
       ],
-      "slices": []
+      "limitations": [
+        "Formal UT02 stays planned: its UT01, F01 and D01 hard dependencies are not accepted. Only the UT02a preparation plan is merged (PR #101); the UT02a implementation is independent preparation that does not start formal UT02. Canonical raw events and the derived transcript stay with formal UT02."
+      ],
+      "slices": [
+        {
+          "id": "UT02a",
+          "status": "planned",
+          "integrationState": "plan_merged",
+          "scope": "Read-only terminal attachment to the checked serial owner: bounded RX delivery, same-window inspection, shared public operations. Implementation not started.",
+          "evidence": [
+            "slices/UT02a-terminal-owner-attachment.md"
+          ],
+          "planPullRequest": "https://github.com/dm17ryk/klogg/pull/101",
+          "planMergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3"
+        }
+      ]
     },
     "UT03": {
       "status": "planned",
@@ -3192,7 +3271,8 @@
       "scope": "Planning integration only. The user authorizes placement after TShark decoder core; the imported starter prompt does not start implementation in this update.",
       "decisions": "libvterm, backend details, proposed names and numerical budgets remain recommendations to validate in UT00/UT01 and applicable platform cards.",
       "acceptance": "Direct input in the existing log window; serial, local shells and SSH all required; existing GUI/CLI/native-MCP/Python route and F01/D01 owners reused.",
-      "runtimeEvidence": "None from this planning update; no terminal, transport, hardware, package or platform tests run."
+      "runtimeEvidence": "None from this planning update; no terminal, transport, hardware, package or platform tests run.",
+      "reconciled20261202": "Preparation slices UT00a (#94), UT01a (#95), D01a (#96), D01b (#98), D01c (#99) and the UT02a plan (#101) are merged on master. Formal UT00-UT13 and D01 stay planned until their hard dependencies are accepted."
     }
   }
 }
