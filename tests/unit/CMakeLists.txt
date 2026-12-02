@@ -8,6 +8,7 @@ target_link_libraries(crash_fixture PRIVATE klogg_crash_handler)
 
 add_executable(cilogg_tests
     actionsconfig_test.cpp
+    ai_provider_test.cpp
     analysissource_test.cpp
     analysisruns_test.cpp
     actionparametersdialog_test.cpp

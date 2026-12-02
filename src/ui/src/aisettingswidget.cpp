@@ -1,0 +1,355 @@
+#include "aisettingswidget.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+using namespace cilogg::ai;
+
+namespace {
+constexpr int MaxTokensLimit = 128000;
+const char* TestPrompt = "Reply with the single word OK.";
+} // namespace
+
+AiSettingsWidget::AiSettingsWidget( QWidget* parent, std::shared_ptr<AiKeyStore> keyStore )
+    : QWidget( parent )
+    , keyStore_( keyStore ? std::move( keyStore )
+                          : std::shared_ptr<AiKeyStore>( createSystemAiKeyStore() ) )
+    , factory_( &makeProvider )
+{
+    setObjectName( QStringLiteral( "aiSettingsPage" ) );
+    build();
+    load( AiConfiguration::isInitialized() ? AiConfiguration::get().settings()
+                                           : AiConfiguration::getSynced().settings() );
+}
+
+AiSettingsWidget::~AiSettingsWidget()
+{
+    *alive_ = false;
+    if ( cancelTest_ ) {
+        cancelTest_();
+    }
+}
+
+void AiSettingsWidget::build()
+{
+    auto* layout = new QVBoxLayout( this );
+
+    auto* intro = new QLabel(
+        tr( "AI assistance is optional and off by default. Nothing is sent until you choose what "
+            "to send and press Send." ) );
+    intro->setWordWrap( true );
+    layout->addWidget( intro );
+
+    auto* top = new QFormLayout;
+    providerBox_ = new QComboBox;
+    providerBox_->setObjectName( QStringLiteral( "aiProviderBox" ) );
+    providerBox_->addItem( tr( "Off" ), providerKindId( ProviderKind::Off ) );
+    providerBox_->addItem( tr( "Cloud: Anthropic API" ), providerKindId( ProviderKind::Cloud ) );
+    providerBox_->addItem( tr( "Local endpoint (colibri, llama.cpp server, Ollama, LM Studio)" ),
+                           providerKindId( ProviderKind::LocalEndpoint ) );
+    top->addRow( tr( "Provider:" ), providerBox_ );
+    privateModeBox_ = new QCheckBox( tr( "Private mode: refuse any address that is not this PC "
+                                         "(localhost, 127.0.0.1, ::1)" ) );
+    privateModeBox_->setObjectName( QStringLiteral( "aiPrivateModeBox" ) );
+    top->addRow( QString{}, privateModeBox_ );
+    layout->addLayout( top );
+
+    cloudGroup_ = new QGroupBox( tr( "Cloud" ) );
+    auto* cloud = new QFormLayout( cloudGroup_ );
+    cloudModelEdit_ = new QLineEdit;
+    cloudModelEdit_->setObjectName( QStringLiteral( "aiCloudModelEdit" ) );
+    cloud->addRow( tr( "Model:" ), cloudModelEdit_ );
+    cloudKeyEdit_ = new QLineEdit;
+    cloudKeyEdit_->setObjectName( QStringLiteral( "aiCloudKeyEdit" ) );
+    cloudKeyEdit_->setEchoMode( QLineEdit::Password );
+    cloud->addRow( tr( "API key:" ), cloudKeyEdit_ );
+    cloudUrlEdit_ = new QLineEdit;
+    cloudUrlEdit_->setObjectName( QStringLiteral( "aiCloudUrlEdit" ) );
+    cloud->addRow( tr( "Address:" ), cloudUrlEdit_ );
+    layout->addWidget( cloudGroup_ );
+
+    localGroup_ = new QGroupBox( tr( "Local endpoint" ) );
+    auto* local = new QFormLayout( localGroup_ );
+    localUrlEdit_ = new QLineEdit;
+    localUrlEdit_->setObjectName( QStringLiteral( "aiLocalUrlEdit" ) );
+    localUrlEdit_->setPlaceholderText( QStringLiteral( "http://127.0.0.1:8000" ) );
+    local->addRow( tr( "Base URL:" ), localUrlEdit_ );
+    localProtocolBox_ = new QComboBox;
+    localProtocolBox_->setObjectName( QStringLiteral( "aiLocalProtocolBox" ) );
+    localProtocolBox_->addItem( tr( "OpenAI (/v1/chat/completions)" ),
+                                protocolId( Protocol::OpenAi ) );
+    localProtocolBox_->addItem( tr( "Anthropic (/v1/messages)" ),
+                                protocolId( Protocol::Anthropic ) );
+    local->addRow( tr( "Protocol:" ), localProtocolBox_ );
+    localModelEdit_ = new QLineEdit;
+    localModelEdit_->setObjectName( QStringLiteral( "aiLocalModelEdit" ) );
+    local->addRow( tr( "Model id:" ), localModelEdit_ );
+    localKeyEdit_ = new QLineEdit;
+    localKeyEdit_->setObjectName( QStringLiteral( "aiLocalKeyEdit" ) );
+    localKeyEdit_->setEchoMode( QLineEdit::Password );
+    local->addRow( tr( "Key (optional):" ), localKeyEdit_ );
+    localToolsBox_ = new QCheckBox( tr( "The engine supports tool calling" ) );
+    localToolsBox_->setObjectName( QStringLiteral( "aiLocalToolsBox" ) );
+    local->addRow( QString{}, localToolsBox_ );
+    localDecideBox_ = new QCheckBox( tr( "The engine serves typed decisions (/v1/systemone)" ) );
+    localDecideBox_->setObjectName( QStringLiteral( "aiLocalDecideBox" ) );
+    local->addRow( QString{}, localDecideBox_ );
+    layout->addWidget( localGroup_ );
+
+    auto* limits = new QFormLayout;
+    timeoutSpin_ = new QSpinBox;
+    timeoutSpin_->setObjectName( QStringLiteral( "aiTimeoutSpin" ) );
+    timeoutSpin_->setRange( ProviderSettings::MinTimeoutSeconds,
+                            ProviderSettings::MaxTimeoutSeconds );
+    timeoutSpin_->setSuffix( tr( " s" ) );
+    limits->addRow( tr( "Timeout:" ), timeoutSpin_ );
+    maxTokensSpin_ = new QSpinBox;
+    maxTokensSpin_->setObjectName( QStringLiteral( "aiMaxTokensSpin" ) );
+    maxTokensSpin_->setRange( 1, MaxTokensLimit );
+    limits->addRow( tr( "Longest answer (tokens):" ), maxTokensSpin_ );
+    layout->addLayout( limits );
+
+    statusLabel_ = new QLabel;
+    statusLabel_->setObjectName( QStringLiteral( "aiStatusLabel" ) );
+    statusLabel_->setWordWrap( true );
+    layout->addWidget( statusLabel_ );
+
+    auto* buttons = new QHBoxLayout;
+    testButton_ = new QPushButton( tr( "Test connection" ) );
+    testButton_->setObjectName( QStringLiteral( "aiTestButton" ) );
+    testButton_->setToolTip( tr( "Sends a one-line prompt (\"%1\") to the provider." )
+                                 .arg( QLatin1String( TestPrompt ) ) );
+    forgetKeyButton_ = new QPushButton( tr( "Forget stored key" ) );
+    forgetKeyButton_->setObjectName( QStringLiteral( "aiForgetKeyButton" ) );
+    buttons->addWidget( testButton_ );
+    buttons->addWidget( forgetKeyButton_ );
+    buttons->addStretch();
+    layout->addLayout( buttons );
+    testResultLabel_ = new QLabel;
+    testResultLabel_->setObjectName( QStringLiteral( "aiTestResultLabel" ) );
+    testResultLabel_->setWordWrap( true );
+    testResultLabel_->setTextInteractionFlags( Qt::TextSelectableByMouse );
+    layout->addWidget( testResultLabel_ );
+    layout->addStretch();
+
+    const auto changed = [ this ] { updateState(); };
+    connect( providerBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this, changed );
+    connect( localProtocolBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
+             changed );
+    for ( auto* edit : { cloudUrlEdit_, cloudModelEdit_, localUrlEdit_, localModelEdit_ } ) {
+        connect( edit, &QLineEdit::textChanged, this, changed );
+    }
+    for ( auto* box : { privateModeBox_, localToolsBox_, localDecideBox_ } ) {
+        connect( box, &QCheckBox::toggled, this, changed );
+    }
+    connect( testButton_, &QPushButton::clicked, this, &AiSettingsWidget::testConnection );
+    connect( forgetKeyButton_, &QPushButton::clicked, this, &AiSettingsWidget::forgetKey );
+}
+
+void AiSettingsWidget::load( const ProviderSettings& settings )
+{
+    providerBox_->setCurrentIndex(
+        std::max( 0, providerBox_->findData( providerKindId( settings.kind ) ) ) );
+    privateModeBox_->setChecked( settings.privateMode );
+    cloudUrlEdit_->setText( settings.cloudBaseUrl );
+    cloudModelEdit_->setText( settings.cloudModel );
+    localUrlEdit_->setText( settings.localBaseUrl );
+    localProtocolBox_->setCurrentIndex(
+        std::max( 0, localProtocolBox_->findData( protocolId( settings.localProtocol ) ) ) );
+    localModelEdit_->setText( settings.localModel );
+    localToolsBox_->setChecked( settings.localTools );
+    localDecideBox_->setChecked( settings.localDecide );
+    timeoutSpin_->setValue( settings.timeoutSeconds );
+    maxTokensSpin_->setValue( settings.maxOutputTokens );
+    cloudKeyEdit_->clear();
+    localKeyEdit_->clear();
+    refreshStoredKeys();
+    updateState();
+}
+
+ProviderSettings AiSettingsWidget::current() const
+{
+    ProviderSettings settings;
+    settings.kind = providerKindFromId( providerBox_->currentData().toString() )
+                        .value_or( ProviderKind::Off );
+    settings.privateMode = privateModeBox_->isChecked();
+    settings.cloudBaseUrl = cloudUrlEdit_->text().trimmed();
+    settings.cloudModel = cloudModelEdit_->text().trimmed();
+    settings.localBaseUrl = localUrlEdit_->text().trimmed();
+    settings.localProtocol = protocolFromId( localProtocolBox_->currentData().toString() )
+                                 .value_or( Protocol::OpenAi );
+    settings.localModel = localModelEdit_->text().trimmed();
+    settings.localTools = localToolsBox_->isChecked();
+    settings.localDecide = localDecideBox_->isChecked();
+    settings.timeoutSeconds = timeoutSpin_->value();
+    settings.maxOutputTokens = maxTokensSpin_->value();
+    return settings;
+}
+
+QLineEdit* AiSettingsWidget::keyEditFor( ProviderKind kind ) const
+{
+    return kind == ProviderKind::Cloud ? cloudKeyEdit_ : localKeyEdit_;
+}
+
+void AiSettingsWidget::apply()
+{
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    configuration.setSettings( current() );
+    configuration.save();
+    for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
+        auto* edit = keyEditFor( kind );
+        auto key = edit->text().trimmed().toUtf8();
+        if ( key.isEmpty() ) {
+            continue;
+        }
+        const auto alive = alive_;
+        keyStore_->write( AiKeyStore::slotFor( kind ), key, [ this, alive ]( auto status ) {
+            if ( !*alive ) {
+                return;
+            }
+            if ( !status.error.isEmpty() ) {
+                testResultLabel_->setText( status.error );
+            }
+            else if ( status.sessionOnly ) {
+                testResultLabel_->setText(
+                    tr( "No credential store is available: the key is kept until CILogg exits." ) );
+            }
+            refreshStoredKeys();
+        } );
+        key.fill( '\0' );
+        edit->clear();
+    }
+}
+
+void AiSettingsWidget::refreshStoredKeys()
+{
+    const auto alive = alive_;
+    for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
+        keyStore_->read( AiKeyStore::slotFor( kind ), [ this, alive, kind ]( auto key, auto ) {
+            if ( !*alive ) {
+                return;
+            }
+            keyEditFor( kind )->setPlaceholderText( key && !key->isEmpty()
+                                                        ? tr( "stored in the credential store" )
+                                                        : tr( "not set" ) );
+        } );
+    }
+}
+
+QString AiSettingsWidget::statusText() const
+{
+    return statusLabel_->text();
+}
+
+QString AiSettingsWidget::testResultText() const
+{
+    return testResultLabel_->text();
+}
+
+void AiSettingsWidget::updateState()
+{
+    const auto settings = current();
+    cloudGroup_->setVisible( settings.kind == ProviderKind::Cloud );
+    localGroup_->setVisible( settings.kind == ProviderKind::LocalEndpoint );
+    forgetKeyButton_->setEnabled( settings.kind != ProviderKind::Off );
+
+    if ( settings.kind == ProviderKind::Off ) {
+        statusLabel_->setText( tr( "AI features are off. CILogg works exactly as without them." ) );
+        testButton_->setEnabled( false );
+        return;
+    }
+    const auto validation = validate( settings );
+    testButton_->setEnabled( validation.endpoint.has_value() );
+    if ( !validation.endpoint ) {
+        statusLabel_->setText( tr( "Not usable: %1" ).arg( validation.error ) );
+        return;
+    }
+    const auto& endpoint = *validation.endpoint;
+    const auto capabilities = QStringList{ tr( "chat" ) }
+                              + ( endpoint.capabilities.tools ? QStringList{ tr( "tools" ) }
+                                                              : QStringList{} )
+                              + ( endpoint.capabilities.decide ? QStringList{ tr( "decide" ) }
+                                                               : QStringList{} );
+    statusLabel_->setText(
+        ( endpoint.loopback
+              ? tr( "Local only: requests stay on this PC." )
+              : tr( "Sends the data you approve to %1." ).arg( endpoint.baseUrl.host() ) )
+        + QLatin1Char( ' ' )
+        + tr( "Capabilities: %1." ).arg( capabilities.join( QStringLiteral( ", " ) ) ) );
+}
+
+void AiSettingsWidget::testConnection()
+{
+    if ( cancelTest_ ) {
+        cancelTest_();
+        cancelTest_ = {};
+    }
+    const auto settings = current();
+    const auto typed = keyEditFor( settings.kind )->text().trimmed().toUtf8();
+    testButton_->setEnabled( false );
+    testResultLabel_->setText( tr( "Testing..." ) );
+
+    const auto alive = alive_;
+    const auto run = [ this, alive, settings ]( QByteArray key ) {
+        if ( !*alive ) {
+            return;
+        }
+        QString error;
+        testProvider_ = factory_( settings, key, &error );
+        key.fill( '\0' );
+        if ( !testProvider_ ) {
+            testResultLabel_->setText( tr( "Not usable: %1" ).arg( error ) );
+            testButton_->setEnabled( true );
+            Q_EMIT testFinished( false );
+            return;
+        }
+        ChatRequest request;
+        request.messages.push_back( { ChatMessage::Role::User, QLatin1String( TestPrompt ) } );
+        request.maxOutputTokens = 64;
+        cancelTest_ = testProvider_->chat( request, [ this, alive ]( const ChatResult& result ) {
+            if ( !*alive ) {
+                return;
+            }
+            cancelTest_ = {};
+            testButton_->setEnabled( true );
+            if ( result.ok ) {
+                testResultLabel_->setText(
+                    tr( "Connected. The model answered: %1" ).arg( result.text.left( 200 ) ) );
+            }
+            else {
+                testResultLabel_->setText( tr( "Failed: %1" ).arg( result.error ) );
+            }
+            Q_EMIT testFinished( result.ok );
+        } );
+    };
+    if ( !typed.isEmpty() ) {
+        run( typed );
+        return;
+    }
+    keyStore_->read( AiKeyStore::slotFor( settings.kind ),
+                     [ run ]( auto key, auto ) { run( key.value_or( QByteArray{} ) ); } );
+}
+
+void AiSettingsWidget::forgetKey()
+{
+    const auto kind = current().kind;
+    keyEditFor( kind )->clear();
+    const auto alive = alive_;
+    keyStore_->remove( AiKeyStore::slotFor( kind ), [ this, alive ]( auto status ) {
+        if ( !*alive ) {
+            return;
+        }
+        testResultLabel_->setText( status.error.isEmpty() ? tr( "The stored key was removed." )
+                                                          : status.error );
+        refreshStoredKeys();
+    } );
+}

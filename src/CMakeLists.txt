@@ -9,6 +9,7 @@ add_subdirectory(filewatch)
 add_subdirectory(updater)
 add_subdirectory(versioncheck)
 add_subdirectory(plugins)
+add_subdirectory(ai)
 add_subdirectory(ui)
 add_subdirectory(app)
 

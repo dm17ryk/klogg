@@ -977,6 +977,41 @@ a desired level of verbosity. Log files are saved to a temporary directory.
 A log level of 4 or 5 is usually enough. Enabling logging can slow down 
 regular expressions search.
 
+### AI
+
+AI assistance is optional and **off by default**. With the provider set to
+*Off*, *CILogg* never contacts a model and behaves exactly as without the
+feature. Features that use a provider show what they will send and how much,
+and send nothing until you press Send.
+
+Providers:
+
+*   **Cloud: Anthropic API.** Enter the model id (default `claude-opus-5-5`)
+    and your own API key.
+*   **Local endpoint.** Any engine on your PC that speaks the OpenAI
+    (`/v1/chat/completions`) or Anthropic (`/v1/messages`) protocol, for example
+    colibri (`coli serve`, default `http://127.0.0.1:8000`), llama.cpp
+    `llama-server` (`http://127.0.0.1:8080`), Ollama (`http://127.0.0.1:11434`)
+    or LM Studio (`http://127.0.0.1:1234`). Enter the base URL (with or without
+    `/v1`), the protocol, the model id and, only if the server needs one, a key.
+    Tick *tool calling* if the engine supports it and *typed decisions* if it
+    serves colibri's `/v1/systemone`; without it, decisions are asked through a
+    normal prompt.
+
+**Private mode** (on by default) refuses every address that is not this PC
+(`localhost`, `127.0.0.1`, `::1`), the cloud provider included, so nothing can
+leave the machine. Turn it off to use the cloud provider or a model server on
+another computer. The page shows *Local only* or the host that will receive
+data.
+
+Keys are kept in the operating system credential store (Windows Credential
+Manager, macOS Keychain, Secret Service or KWallet), never in the settings
+file. If no credential store is available, a key is kept only until *CILogg*
+exits. *Forget stored key* removes it. *Test connection* sends the one-line
+prompt "Reply with the single word OK." and shows the answer or the error.
+
+The timeout and the longest answer (in tokens) apply to every request.
+
 ## Crash reporting
 
 *CILogg* uses Crashpad crash handler to collect minidump files in case of 

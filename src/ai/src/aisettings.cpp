@@ -1,0 +1,130 @@
+#include "aisettings.h"
+
+#include "aihttpprovider.h"
+
+#include <QSettings>
+
+#include <algorithm>
+
+namespace cilogg::ai {
+
+void AiConfiguration::saveToStorage( QSettings& settings ) const
+{
+    settings.beginGroup( QStringLiteral( "ai" ) );
+    settings.setValue( QStringLiteral( "provider" ), providerKindId( settings_.kind ) );
+    settings.setValue( QStringLiteral( "cloudBaseUrl" ), settings_.cloudBaseUrl );
+    settings.setValue( QStringLiteral( "cloudModel" ), settings_.cloudModel );
+    settings.setValue( QStringLiteral( "localBaseUrl" ), settings_.localBaseUrl );
+    settings.setValue( QStringLiteral( "localProtocol" ), protocolId( settings_.localProtocol ) );
+    settings.setValue( QStringLiteral( "localModel" ), settings_.localModel );
+    settings.setValue( QStringLiteral( "localTools" ), settings_.localTools );
+    settings.setValue( QStringLiteral( "localDecide" ), settings_.localDecide );
+    settings.setValue( QStringLiteral( "timeoutSeconds" ), settings_.timeoutSeconds );
+    settings.setValue( QStringLiteral( "maxOutputTokens" ), settings_.maxOutputTokens );
+    settings.setValue( QStringLiteral( "privateMode" ), settings_.privateMode );
+    settings.endGroup();
+}
+
+void AiConfiguration::retrieveFromStorage( QSettings& settings )
+{
+    const ProviderSettings defaults;
+    ProviderSettings loaded;
+    settings.beginGroup( QStringLiteral( "ai" ) );
+    loaded.kind = providerKindFromId( settings.value( QStringLiteral( "provider" ) ).toString() )
+                      .value_or( defaults.kind );
+    loaded.cloudBaseUrl
+        = settings.value( QStringLiteral( "cloudBaseUrl" ), defaults.cloudBaseUrl ).toString();
+    loaded.cloudModel
+        = settings.value( QStringLiteral( "cloudModel" ), defaults.cloudModel ).toString();
+    loaded.localBaseUrl
+        = settings.value( QStringLiteral( "localBaseUrl" ), defaults.localBaseUrl ).toString();
+    loaded.localProtocol
+        = protocolFromId( settings.value( QStringLiteral( "localProtocol" ) ).toString() )
+              .value_or( defaults.localProtocol );
+    loaded.localModel
+        = settings.value( QStringLiteral( "localModel" ), defaults.localModel ).toString();
+    loaded.localTools
+        = settings.value( QStringLiteral( "localTools" ), defaults.localTools ).toBool();
+    loaded.localDecide
+        = settings.value( QStringLiteral( "localDecide" ), defaults.localDecide ).toBool();
+    loaded.timeoutSeconds = std::clamp(
+        settings.value( QStringLiteral( "timeoutSeconds" ), defaults.timeoutSeconds ).toInt(),
+        ProviderSettings::MinTimeoutSeconds, ProviderSettings::MaxTimeoutSeconds );
+    loaded.maxOutputTokens = std::max(
+        1, settings.value( QStringLiteral( "maxOutputTokens" ), defaults.maxOutputTokens ).toInt() );
+    loaded.privateMode
+        = settings.value( QStringLiteral( "privateMode" ), defaults.privateMode ).toBool();
+    settings.endGroup();
+    settings_ = loaded;
+}
+
+QString AiKeyStore::serviceName( const QString& slot )
+{
+    return QStringLiteral( "CILogg AI provider " ) + slot;
+}
+
+QString AiKeyStore::slotFor( ProviderKind kind )
+{
+    return kind == ProviderKind::Cloud ? QStringLiteral( "cloud" ) : QStringLiteral( "local" );
+}
+
+MemoryAiKeyStore::~MemoryAiKeyStore()
+{
+    for ( auto& key : keys_ ) {
+        key.fill( '\0' );
+    }
+}
+
+void MemoryAiKeyStore::read( const QString& slot, ReadDone done )
+{
+    const auto found = keys_.constFind( slot );
+    done( found == keys_.constEnd() ? std::nullopt : std::optional<QByteArray>( *found ),
+          Status{ {}, true } );
+}
+
+void MemoryAiKeyStore::write( const QString& slot, const QByteArray& key, Done done )
+{
+    auto& stored = keys_[ slot ];
+    stored.fill( '\0' );
+    stored = key;
+    done( Status{ {}, true } );
+}
+
+void MemoryAiKeyStore::remove( const QString& slot, Done done )
+{
+    const auto found = keys_.find( slot );
+    if ( found != keys_.end() ) {
+        found->fill( '\0' );
+        keys_.erase( found );
+    }
+    done( Status{ {}, true } );
+}
+
+#ifndef CILOGG_HAVE_QTKEYCHAIN
+std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
+{
+    return std::make_unique<MemoryAiKeyStore>();
+}
+#endif
+
+std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,
+                                          QString* error )
+{
+    const auto validation = validate( settings );
+    if ( !validation.endpoint ) {
+        if ( error ) {
+            *error = validation.error;
+        }
+        return nullptr;
+    }
+    if ( validation.endpoint->cloud && key.isEmpty() ) {
+        if ( error ) {
+            *error = QStringLiteral( "Enter the Anthropic API key." );
+        }
+        return nullptr;
+    }
+    return std::make_unique<HttpAiProvider>( *validation.endpoint, key, settings.timeoutSeconds,
+                                             settings.maxOutputTokens );
+}
+
+} // namespace cilogg::ai

@@ -1,0 +1,73 @@
+#pragma once
+
+#include "aiprovider.h"
+#include "persistable.h"
+
+#include <QByteArray>
+
+namespace cilogg::ai {
+
+// The provider choice, saved with the other application settings (group "ai"). Off by default.
+class AiConfiguration final : public Persistable<AiConfiguration> {
+public:
+    const ProviderSettings& settings() const
+    {
+        return settings_;
+    }
+    void setSettings( const ProviderSettings& settings )
+    {
+        settings_ = settings;
+    }
+
+    void saveToStorage( QSettings& settings ) const;
+    void retrieveFromStorage( QSettings& settings );
+
+    static const char* persistableName()
+    {
+        return "AiConfiguration";
+    }
+
+private:
+    ProviderSettings settings_;
+};
+
+// API keys in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service
+// or KWallet) through QtKeychain, with this session's memory as the fallback when no store can be
+// used. A key is never written to the settings file.
+class AiKeyStore {
+public:
+    struct Status {
+        QString error;
+        bool sessionOnly = false; // kept in memory only, gone when CILogg exits
+    };
+    using ReadDone = std::function<void( std::optional<QByteArray> key, Status status )>;
+    using Done = std::function<void( Status status )>;
+
+    virtual ~AiKeyStore() = default;
+    // slot: "cloud" or "local"
+    virtual void read( const QString& slot, ReadDone done ) = 0;
+    virtual void write( const QString& slot, const QByteArray& key, Done done ) = 0;
+    virtual void remove( const QString& slot, Done done ) = 0;
+
+    static QString serviceName( const QString& slot );
+    static QString slotFor( ProviderKind kind );
+};
+
+class MemoryAiKeyStore final : public AiKeyStore {
+public:
+    ~MemoryAiKeyStore() override;
+    void read( const QString& slot, ReadDone done ) override;
+    void write( const QString& slot, const QByteArray& key, Done done ) override;
+    void remove( const QString& slot, Done done ) override;
+
+private:
+    QMap<QString, QByteArray> keys_;
+};
+
+std::unique_ptr<AiKeyStore> createSystemAiKeyStore();
+
+// Builds the provider the settings describe, or returns nullptr with the reason.
+std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,
+                                          QString* error );
+
+} // namespace cilogg::ai

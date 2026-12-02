@@ -100,6 +100,8 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/menu.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/opencomportdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/optionsdialog.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/aisettingswidget.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/aisettingswidget.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/overview.h
@@ -310,6 +312,7 @@ target_link_libraries(
          project_warnings
          klogg_commander
          klogg_plugins
+         klogg_ai
          klogg_lab
          klogg_logdata
          klogg_versioncheck

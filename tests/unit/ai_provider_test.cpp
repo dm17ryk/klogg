@@ -1,0 +1,542 @@
+// #263 step 1: the AI provider layer (cloud and local endpoint providers, capability flags, the
+// fake provider, settings and the preferences page).
+#include <catch2/catch.hpp>
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include "aifakeprovider.h"
+#include "aihttpprovider.h"
+#include "aisettings.h"
+#include "aisettingswidget.h"
+
+using namespace cilogg::ai;
+
+namespace {
+
+template <typename Predicate>
+bool waitUntil( Predicate done, int timeoutMs = 10000 )
+{
+    QElapsedTimer timer;
+    timer.start();
+    while ( !done() && timer.elapsed() < timeoutMs ) {
+        QEventLoop loop;
+        QTimer::singleShot( 10, &loop, &QEventLoop::quit );
+        loop.exec();
+    }
+    return done();
+}
+
+// One-request-at-a-time HTTP server on 127.0.0.1 that records requests and replies from a script.
+class TinyHttpServer {
+public:
+    struct Request {
+        QByteArray method;
+        QByteArray path;
+        QMap<QByteArray, QByteArray> headers; // lower-case names
+        QByteArray body;
+    };
+    struct Reply {
+        int status = 200;
+        QByteArray body;
+        bool never = false; // keep the connection open without answering
+    };
+
+    TinyHttpServer()
+    {
+        REQUIRE( server_.listen( QHostAddress::LocalHost, 0 ) );
+        QObject::connect( &server_, &QTcpServer::newConnection, [ this ] {
+            while ( auto* socket = server_.nextPendingConnection() ) {
+                auto buffer = std::make_shared<QByteArray>();
+                QObject::connect( socket, &QTcpSocket::readyRead, socket, [ this, socket, buffer ] {
+                    buffer->append( socket->readAll() );
+                    handle( socket, *buffer );
+                } );
+            }
+        } );
+    }
+
+    QString baseUrl() const
+    {
+        return QStringLiteral( "http://127.0.0.1:%1" ).arg( server_.serverPort() );
+    }
+
+    void queue( Reply reply )
+    {
+        replies_.push_back( std::move( reply ) );
+    }
+
+    std::vector<Request> requests;
+
+private:
+    void handle( QTcpSocket* socket, QByteArray& buffer )
+    {
+        const auto headerEnd = buffer.indexOf( "\r\n\r\n" );
+        if ( headerEnd < 0 ) {
+            return;
+        }
+        Request request;
+        const auto lines = buffer.left( headerEnd ).split( '\n' );
+        const auto first = lines.first().trimmed().split( ' ' );
+        request.method = first.value( 0 );
+        request.path = first.value( 1 );
+        for ( int i = 1; i < lines.size(); ++i ) {
+            const auto colon = lines[ i ].indexOf( ':' );
+            if ( colon > 0 ) {
+                request.headers.insert( lines[ i ].left( colon ).trimmed().toLower(),
+                                        lines[ i ].mid( colon + 1 ).trimmed() );
+            }
+        }
+        const auto length = request.headers.value( "content-length" ).toInt();
+        if ( buffer.size() < headerEnd + 4 + length ) {
+            return;
+        }
+        request.body = buffer.mid( headerEnd + 4, length );
+        buffer.clear();
+        requests.push_back( request );
+
+        Reply reply;
+        if ( !replies_.empty() ) {
+            reply = replies_.front();
+            replies_.erase( replies_.begin() );
+        }
+        if ( reply.never ) {
+            return;
+        }
+        QByteArray response = "HTTP/1.1 " + QByteArray::number( reply.status ) + " X\r\n"
+                              + "Content-Type: application/json\r\nContent-Length: "
+                              + QByteArray::number( reply.body.size() )
+                              + "\r\nConnection: close\r\n\r\n" + reply.body;
+        socket->write( response );
+        socket->disconnectFromHost();
+    }
+
+    QTcpServer server_;
+    std::vector<Reply> replies_;
+};
+
+ProviderSettings localSettings( const QString& url, Protocol protocol )
+{
+    ProviderSettings settings;
+    settings.kind = ProviderKind::LocalEndpoint;
+    settings.localBaseUrl = url;
+    settings.localProtocol = protocol;
+    settings.localModel = QStringLiteral( "qwen3" );
+    return settings;
+}
+
+QJsonObject json( const QByteArray& bytes )
+{
+    return QJsonDocument::fromJson( bytes ).object();
+}
+
+ChatRequest oneQuestion( const QString& text )
+{
+    ChatRequest request;
+    request.system = QStringLiteral( "You read logs." );
+    request.messages.push_back( { ChatMessage::Role::User, text } );
+    return request;
+}
+
+} // namespace
+
+TEST_CASE( "ai provider is off by default and refuses nothing silently", "[ai]" )
+{
+    const ProviderSettings defaults;
+    CHECK( defaults.kind == ProviderKind::Off );
+    CHECK( defaults.privateMode );
+    const auto validation = validate( defaults );
+    CHECK_FALSE( validation.endpoint );
+    CHECK_FALSE( validation.error.isEmpty() );
+    QString error;
+    CHECK_FALSE( makeProvider( defaults, {}, &error ) );
+    CHECK_FALSE( error.isEmpty() );
+}
+
+TEST_CASE( "ai loopback detection never resolves names", "[ai]" )
+{
+    CHECK( isLoopbackUrl( QUrl( "http://localhost:8000" ) ) );
+    CHECK( isLoopbackUrl( QUrl( "http://LOCALHOST:8000" ) ) );
+    CHECK( isLoopbackUrl( QUrl( "http://127.0.0.1:1234/v1" ) ) );
+    CHECK( isLoopbackUrl( QUrl( "http://127.8.9.10" ) ) );
+    CHECK( isLoopbackUrl( QUrl( "http://[::1]:11434" ) ) );
+    CHECK_FALSE( isLoopbackUrl( QUrl( "http://192.168.1.20:8000" ) ) );
+    CHECK_FALSE( isLoopbackUrl( QUrl( "http://localhost.example.com" ) ) );
+    CHECK_FALSE( isLoopbackUrl( QUrl( "https://api.anthropic.com" ) ) );
+}
+
+TEST_CASE( "ai private mode refuses non-loopback providers", "[ai]" )
+{
+    auto settings = localSettings( QStringLiteral( "http://192.168.1.20:8000" ), Protocol::OpenAi );
+    auto validation = validate( settings );
+    CHECK_FALSE( validation.endpoint );
+    CHECK( validation.error.contains( QStringLiteral( "Private mode" ) ) );
+
+    settings.privateMode = false;
+    validation = validate( settings );
+    REQUIRE( validation.endpoint );
+    CHECK_FALSE( validation.endpoint->loopback );
+
+    ProviderSettings cloud;
+    cloud.kind = ProviderKind::Cloud;
+    validation = validate( cloud );
+    CHECK_FALSE( validation.endpoint );
+    CHECK( validation.error.contains( QStringLiteral( "Private mode" ) ) );
+
+    cloud.privateMode = false;
+    validation = validate( cloud );
+    REQUIRE( validation.endpoint );
+    CHECK( validation.endpoint->cloud );
+    CHECK( validation.endpoint->protocol == Protocol::Anthropic );
+    CHECK( validation.endpoint->model == QStringLiteral( "claude-opus-5-5" ) );
+    QString error;
+    CHECK_FALSE( makeProvider( cloud, {}, &error ) );
+    CHECK( error.contains( QStringLiteral( "API key" ) ) );
+    CHECK( makeProvider( cloud, "sk-test", &error ) );
+
+    cloud.cloudBaseUrl = QStringLiteral( "http://api.anthropic.com" );
+    CHECK_FALSE( validate( cloud ).endpoint );
+}
+
+TEST_CASE( "ai endpoint validation", "[ai]" )
+{
+    auto settings = localSettings( QStringLiteral( "http://127.0.0.1:1234/v1/" ), Protocol::OpenAi );
+    auto validation = validate( settings );
+    REQUIRE( validation.endpoint );
+    CHECK( validation.endpoint->baseUrl == QUrl( "http://127.0.0.1:1234" ) );
+    CHECK( validation.endpoint->loopback );
+    CHECK( validation.endpoint->capabilities == Capabilities{ true, false, false } );
+
+    settings.localTools = true;
+    settings.localDecide = true;
+    CHECK( validate( settings ).endpoint->capabilities == Capabilities{ true, true, true } );
+
+    settings.localModel.clear();
+    CHECK_FALSE( validate( settings ).endpoint );
+
+    settings = localSettings( QStringLiteral( "ftp://127.0.0.1" ), Protocol::OpenAi );
+    CHECK_FALSE( validate( settings ).endpoint );
+    settings = localSettings( QStringLiteral( "not a url" ), Protocol::OpenAi );
+    CHECK_FALSE( validate( settings ).endpoint );
+    settings = localSettings( QStringLiteral( "http://user:secret@127.0.0.1:8000" ),
+                              Protocol::OpenAi );
+    CHECK_FALSE( validate( settings ).endpoint );
+}
+
+TEST_CASE( "ai wire formats", "[ai]" )
+{
+    const auto request = oneQuestion( QStringLiteral( "What failed?" ) );
+
+    const auto anthropic = wire::anthropicBody( request, QStringLiteral( "m" ), 100, true );
+    CHECK( anthropic.value( "model" ).toString() == QStringLiteral( "m" ) );
+    CHECK( anthropic.value( "max_tokens" ).toInt() == 100 );
+    CHECK( anthropic.value( "system" ).toString() == QStringLiteral( "You read logs." ) );
+    CHECK( anthropic.value( "messages" ).toArray().size() == 1 );
+    CHECK_FALSE( anthropic.contains( "temperature" ) );
+
+    const auto openAi = wire::openAiBody( request, QStringLiteral( "m" ), 100 );
+    const auto messages = openAi.value( "messages" ).toArray();
+    REQUIRE( messages.size() == 2 );
+    CHECK( messages[ 0 ].toObject().value( "role" ).toString() == QStringLiteral( "system" ) );
+    CHECK( messages[ 1 ].toObject().value( "content" ).toString()
+           == QStringLiteral( "What failed?" ) );
+    CHECK( openAi.value( "stream" ).toBool() == false );
+
+    auto reply = wire::parseAnthropicReply(
+        R"({"model":"m","stop_reason":"end_turn","content":[{"type":"thinking","thinking":""},
+            {"type":"text","text":"Line 12 "},{"type":"text","text":"failed."}],
+            "usage":{"input_tokens":10,"output_tokens":3}})" );
+    CHECK( reply.ok );
+    CHECK( reply.text == QStringLiteral( "Line 12 failed." ) );
+    CHECK( reply.usage.inputTokens == 10 );
+    CHECK( reply.usage.outputTokens == 3 );
+
+    reply = wire::parseAnthropicReply( R"({"stop_reason":"refusal","content":[]})" );
+    CHECK_FALSE( reply.ok );
+    CHECK_FALSE( reply.error.isEmpty() );
+
+    reply = wire::parseOpenAiReply(
+        R"({"model":"q","choices":[{"message":{"role":"assistant","content":"Boot loop."},
+            "finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2}})" );
+    CHECK( reply.ok );
+    CHECK( reply.text == QStringLiteral( "Boot loop." ) );
+    CHECK( reply.usage.inputTokens == 7 );
+
+    CHECK_FALSE( wire::parseOpenAiReply( "not json" ).ok );
+    CHECK( wire::errorMessage( R"({"type":"error","error":{"type":"x","message":"bad key"}})" )
+           == QStringLiteral( "bad key" ) );
+}
+
+TEST_CASE( "ai System One decisions", "[ai]" )
+{
+    DecideRequest request;
+    request.state = QStringLiteral( "boot... boot... boot..." );
+    request.questions.push_back( { QStringLiteral( "kind" ), DecideQuestion::Type::Choice,
+                                   QStringLiteral( "What happened?" ),
+                                   { QStringLiteral( "normal boot" ),
+                                     QStringLiteral( "boot loop" ) } } );
+    request.questions.push_back(
+        { QStringLiteral( "new" ), DecideQuestion::Type::YesNo, QStringLiteral( "New issue?" ), {} } );
+
+    const auto body = wire::systemOneBody( request, QStringLiteral( "jev" ) );
+    const auto questions = body.value( "questions" ).toObject();
+    CHECK( questions.value( "kind" ).toObject().value( "type" ).toString()
+           == QStringLiteral( "choice" ) );
+    CHECK( questions.value( "kind" ).toObject().value( "criteria" ).toObject().contains(
+        QStringLiteral( "boot loop" ) ) );
+    CHECK( questions.value( "new" ).toObject().value( "type" ).toString()
+           == QStringLiteral( "noul" ) );
+
+    const auto result = wire::parseSystemOneReply(
+        request, R"({"answers":{"kind":{"type":"choice","choice":"boot loop",
+            "probabilities":{"normal boot":0.1,"boot loop":0.9},"confidence":0.8},
+            "new":{"type":"noul","noul":0.25}}})" );
+    REQUIRE( result.ok );
+    CHECK( result.native );
+    CHECK( result.answers[ 0 ].choice == QStringLiteral( "boot loop" ) );
+    CHECK( result.answers[ 0 ].probabilities.value( QStringLiteral( "boot loop" ) ) == Approx( 0.9 ) );
+    CHECK( result.answers[ 1 ].yes == Approx( 0.25 ) );
+
+    CHECK_FALSE( wire::parseSystemOneReply(
+                     request, R"({"answers":{"kind":{"choice":"other"},"new":{"noul":1}}})" )
+                     .ok );
+}
+
+TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[ai]" )
+{
+    FakeAiProvider provider( { true, false, false } );
+    provider.setSynchronous( true );
+    provider.queueChat( { true, QStringLiteral( "Sure: ```{\"kind\": {\"choice\": \"boot loop\", "
+                                                "\"confidence\": 0.7}, \"new\": {\"yes\": 0.1}}```" ) } );
+
+    DecideRequest request;
+    request.state = QStringLiteral( "log text" );
+    request.questions.push_back( { QStringLiteral( "kind" ), DecideQuestion::Type::Choice, {},
+                                   { QStringLiteral( "normal boot" ),
+                                     QStringLiteral( "boot loop" ) } } );
+    request.questions.push_back( { QStringLiteral( "new" ), DecideQuestion::Type::YesNo, {}, {} } );
+
+    DecideResult result;
+    provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
+    REQUIRE( result.ok );
+    CHECK_FALSE( result.native );
+    CHECK( result.answers[ 0 ].choice == QStringLiteral( "boot loop" ) );
+    CHECK( result.answers[ 0 ].confidence == Approx( 0.7 ) );
+    CHECK( result.answers[ 1 ].yes == Approx( 0.1 ) );
+    REQUIRE( provider.chatRequests().size() == 1 );
+    CHECK( provider.chatRequests()[ 0 ].messages[ 0 ].text.contains( QStringLiteral( "log text" ) ) );
+    CHECK( provider.decideRequests().empty() );
+
+    provider.queueChat( { true, QStringLiteral( "{\"kind\": {\"choice\": \"maybe\"}, \"new\": "
+                                                "{\"yes\": 1}}" ) } );
+    provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
+    CHECK_FALSE( result.ok );
+
+    FakeAiProvider native( { true, false, true } );
+    native.setSynchronous( true );
+    native.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
+    CHECK( result.ok );
+    CHECK( result.native );
+    CHECK( native.decideRequests().size() == 1 );
+    CHECK( native.chatRequests().empty() );
+}
+
+TEST_CASE( "ai fake provider answers asynchronously and can be cancelled", "[ai]" )
+{
+    FakeAiProvider provider;
+    int calls = 0;
+    ChatResult result;
+    provider.chat( oneQuestion( QStringLiteral( "a" ) ), [ & ]( const ChatResult& r ) {
+        ++calls;
+        result = r;
+    } );
+    CHECK( calls == 0 );
+    REQUIRE( waitUntil( [ & ] { return calls == 1; } ) );
+    CHECK( result.ok );
+
+    auto cancel = provider.chat( oneQuestion( QStringLiteral( "b" ) ), [ & ]( const ChatResult& r ) {
+        ++calls;
+        result = r;
+    } );
+    cancel();
+    CHECK( calls == 2 );
+    CHECK( result.error == QStringLiteral( "Cancelled." ) );
+    cancel();
+    waitUntil( [] { return false; }, 50 );
+    CHECK( calls == 2 );
+}
+
+TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )
+{
+    TinyHttpServer server;
+    server.queue( { 200, R"({"model":"qwen3","choices":[{"message":{"content":"OK"},
+                     "finish_reason":"stop"}]})" } );
+    auto settings = localSettings( server.baseUrl() + QStringLiteral( "/v1" ), Protocol::OpenAi );
+    settings.localDecide = true;
+    QString error;
+    auto provider = makeProvider( settings, "local-key", &error );
+    REQUIRE( provider );
+    CHECK( provider->isLocal() );
+    CHECK( provider->capabilities() == Capabilities{ true, false, true } );
+
+    std::optional<ChatResult> result;
+    provider->chat( oneQuestion( QStringLiteral( "ping" ) ),
+                    [ & ]( const ChatResult& r ) { result = r; } );
+    REQUIRE( waitUntil( [ & ] { return result.has_value(); } ) );
+    CHECK( result->ok );
+    CHECK( result->text == QStringLiteral( "OK" ) );
+    REQUIRE( server.requests.size() == 1 );
+    const auto& request = server.requests[ 0 ];
+    CHECK( request.method == "POST" );
+    CHECK( request.path == "/v1/chat/completions" );
+    CHECK( request.headers.value( "authorization" ) == "Bearer local-key" );
+    CHECK_FALSE( request.headers.contains( "x-api-key" ) );
+    CHECK( json( request.body ).value( "model" ).toString() == QStringLiteral( "qwen3" ) );
+
+    // Native decisions go to /v1/systemone.
+    server.queue( { 200, R"({"answers":{"ok":{"type":"noul","noul":0.9}}})" } );
+    DecideRequest decide;
+    decide.state = QStringLiteral( "x" );
+    decide.questions.push_back( { QStringLiteral( "ok" ), DecideQuestion::Type::YesNo, {}, {} } );
+    std::optional<DecideResult> decided;
+    provider->decide( decide, [ & ]( const DecideResult& r ) { decided = r; } );
+    REQUIRE( waitUntil( [ & ] { return decided.has_value(); } ) );
+    CHECK( decided->ok );
+    CHECK( decided->native );
+    CHECK( decided->answers[ 0 ].yes == Approx( 0.9 ) );
+    CHECK( server.requests.back().path == "/v1/systemone" );
+}
+
+TEST_CASE( "ai local endpoint over HTTP, Anthropic protocol and errors", "[ai]" )
+{
+    TinyHttpServer server;
+    server.queue( { 200, R"({"model":"m","stop_reason":"end_turn",
+                     "content":[{"type":"text","text":"Fine."}]})" } );
+    server.queue( { 401, R"({"type":"error","error":{"type":"auth","message":"invalid x-api-key"}})" } );
+    server.queue( { 200, {}, true } );
+    auto provider
+        = makeProvider( localSettings( server.baseUrl(), Protocol::Anthropic ), "k", nullptr );
+    REQUIRE( provider );
+
+    std::optional<ChatResult> result;
+    provider->chat( oneQuestion( QStringLiteral( "ping" ) ),
+                    [ & ]( const ChatResult& r ) { result = r; } );
+    REQUIRE( waitUntil( [ & ] { return result.has_value(); } ) );
+    CHECK( result->ok );
+    CHECK( result->text == QStringLiteral( "Fine." ) );
+    const auto& request = server.requests[ 0 ];
+    CHECK( request.path == "/v1/messages" );
+    CHECK( request.headers.value( "x-api-key" ) == "k" );
+    CHECK( request.headers.value( "anthropic-version" ) == wire::LocalAnthropicVersion );
+    CHECK_FALSE( request.headers.contains( "authorization" ) );
+
+    result.reset();
+    provider->chat( oneQuestion( QStringLiteral( "ping" ) ),
+                    [ & ]( const ChatResult& r ) { result = r; } );
+    REQUIRE( waitUntil( [ & ] { return result.has_value(); } ) );
+    CHECK_FALSE( result->ok );
+    CHECK( result->error == QStringLiteral( "HTTP 401: invalid x-api-key" ) );
+
+    result.reset();
+    auto cancel = provider->chat( oneQuestion( QStringLiteral( "hang" ) ),
+                                  [ & ]( const ChatResult& r ) { result = r; } );
+    REQUIRE( waitUntil( [ & ] { return server.requests.size() == 3; } ) );
+    cancel();
+    REQUIRE( waitUntil( [ & ] { return result.has_value(); } ) );
+    CHECK_FALSE( result->ok );
+    CHECK( result->error == QStringLiteral( "Cancelled." ) );
+}
+
+TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )
+{
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    const auto path = dir.filePath( QStringLiteral( "settings.ini" ) );
+    auto settings = localSettings( QStringLiteral( "http://127.0.0.1:11434/v1" ), Protocol::Anthropic );
+    settings.localTools = true;
+    settings.timeoutSeconds = 30;
+    settings.maxOutputTokens = 2000;
+    settings.privateMode = false;
+    {
+        QSettings storage( path, QSettings::IniFormat );
+        AiConfiguration configuration;
+        configuration.setSettings( settings );
+        configuration.saveToStorage( storage );
+    }
+    QSettings storage( path, QSettings::IniFormat );
+    AiConfiguration loaded;
+    loaded.retrieveFromStorage( storage );
+    CHECK( loaded.settings() == settings );
+    for ( const auto& key : storage.allKeys() ) {
+        CHECK_FALSE( key.contains( QStringLiteral( "key" ), Qt::CaseInsensitive ) );
+    }
+
+    QSettings empty( dir.filePath( QStringLiteral( "empty.ini" ) ), QSettings::IniFormat );
+    AiConfiguration fresh;
+    fresh.retrieveFromStorage( empty );
+    CHECK( fresh.settings() == ProviderSettings{} );
+}
+
+TEST_CASE( "ai settings page", "[ai][ui]" )
+{
+    auto keys = std::make_shared<MemoryAiKeyStore>();
+    AiSettingsWidget page( nullptr, keys );
+    page.load( ProviderSettings{} );
+    auto* provider = page.findChild<QComboBox*>( QStringLiteral( "aiProviderBox" ) );
+    auto* test = page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) );
+    REQUIRE( provider );
+    REQUIRE( test );
+    CHECK( page.current().kind == ProviderKind::Off );
+    CHECK_FALSE( test->isEnabled() );
+
+    auto settings = localSettings( QStringLiteral( "http://10.0.0.5:8000" ), Protocol::OpenAi );
+    page.load( settings );
+    CHECK( page.statusText().contains( QStringLiteral( "Private mode" ) ) );
+    CHECK_FALSE( test->isEnabled() );
+
+    settings.localBaseUrl = QStringLiteral( "http://127.0.0.1:8000" );
+    page.load( settings );
+    CHECK( page.current() == settings );
+    CHECK( page.statusText().contains( QStringLiteral( "Local only" ) ) );
+    REQUIRE( test->isEnabled() );
+
+    // "Test connection" sends one short prompt with the typed key.
+    FakeAiProvider* fake = nullptr;
+    QByteArray usedKey;
+    page.setProviderFactory( [ & ]( const ProviderSettings&, const QByteArray& key, QString* ) {
+        usedKey = key;
+        auto created = std::make_unique<FakeAiProvider>();
+        fake = created.get();
+        return std::unique_ptr<AiProvider>( std::move( created ) );
+    } );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->setText( QStringLiteral( "typed" ) );
+    std::optional<bool> ok;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) { ok = value; } );
+    test->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK( *ok );
+    CHECK( usedKey == "typed" );
+    REQUIRE( fake );
+    CHECK( fake->chatRequests().size() == 1 );
+    CHECK( page.testResultText().contains( QStringLiteral( "OK" ) ) );
+
+    // Without a typed key the stored one is used.
+    keys->write( AiKeyStore::slotFor( ProviderKind::LocalEndpoint ), "stored",
+                 []( AiKeyStore::Status ) {} );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->clear();
+    ok.reset();
+    test->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK( usedKey == "stored" );
+}

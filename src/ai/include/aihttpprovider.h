@@ -1,0 +1,70 @@
+#pragma once
+
+#include "aiprovider.h"
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QPointer>
+
+class QNetworkAccessManager;
+class QNetworkReply;
+
+namespace cilogg::ai {
+
+// Wire formats, kept free of networking so tests can check them byte for byte.
+namespace wire {
+constexpr auto CloudAnthropicVersion = "2026-10-21";
+// Local Anthropic-compatible servers implement the long-standing version.
+constexpr auto LocalAnthropicVersion = "2023-06-01";
+
+QJsonObject anthropicBody( const ChatRequest& request, const QString& model, int maxTokens,
+                           bool cloud );
+QJsonObject openAiBody( const ChatRequest& request, const QString& model, int maxTokens );
+QJsonObject systemOneBody( const DecideRequest& request, const QString& model );
+
+ChatResult parseAnthropicReply( const QByteArray& body );
+ChatResult parseOpenAiReply( const QByteArray& body );
+DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray& body );
+
+// The "error.message" of an API error body, or empty.
+QString errorMessage( const QByteArray& body );
+} // namespace wire
+
+// A provider over HTTP: the cloud Anthropic API or a local endpoint speaking the Anthropic or
+// OpenAI protocol.
+class HttpAiProvider final : public AiProvider {
+public:
+    HttpAiProvider( ResolvedEndpoint endpoint, QByteArray apiKey, int timeoutSeconds,
+                    int maxOutputTokens );
+    ~HttpAiProvider() override;
+
+    QString displayName() const override;
+    Capabilities capabilities() const override
+    {
+        return endpoint_.capabilities;
+    }
+    bool isLocal() const override
+    {
+        return endpoint_.loopback;
+    }
+
+    Cancel chat( const ChatRequest& request, ChatDone done ) override;
+    Cancel decide( const DecideRequest& request, DecideDone done ) override;
+
+    const ResolvedEndpoint& endpoint() const
+    {
+        return endpoint_;
+    }
+
+private:
+    using ReplyDone = std::function<void( int status, const QByteArray& body, const QString& error )>;
+    Cancel post( const QString& path, const QJsonObject& body, ReplyDone done );
+
+    ResolvedEndpoint endpoint_;
+    QByteArray apiKey_;
+    int timeoutMs_;
+    int maxOutputTokens_;
+    std::unique_ptr<QNetworkAccessManager> network_;
+};
+
+} // namespace cilogg::ai
