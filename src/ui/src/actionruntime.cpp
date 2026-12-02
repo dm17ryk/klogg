@@ -419,6 +419,10 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
         timedSends += firstDelay + ( index * repeatInterval ) > 0 ? 1 : 0;
     }
     const auto remaining = std::make_shared<int>( timedSends );
+    // A timed send the serial writer refused (queue full, resource limit): the caller's sequence
+    // does not go on without it, as when an immediate send is refused (local Codex review of
+    // #277).
+    const auto refused = std::make_shared<bool>( false );
     if ( timedSends > 0 && lastSendDeferred != nullptr ) {
         *lastSendDeferred = true;
     }
@@ -481,7 +485,7 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             [ safeSession, actionId = action.id, actionName = action.name, stepIndex,
               bytes = encoded.bytes, observableBytes, sensitive, repeatIndex = index, generation,
               automatic, sessionName, parameterNames, packAction, packGeneration, remaining,
-              afterLastSend, stillWanted
+              refused, afterLastSend, stillWanted
 #ifdef KLOGG_SHARED_SERIAL_WRITER
               ,
               writeStamp
@@ -491,14 +495,15 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 // continues the caller's sequence.
                 struct Done {
                     std::shared_ptr<int> left;
+                    std::shared_ptr<bool> failed;
                     std::function<void()> after;
                     ~Done()
                     {
-                        if ( --*left == 0 && after ) {
+                        if ( --*left == 0 && after && !*failed ) {
                             after();
                         }
                     }
-                } done{ remaining, afterLastSend };
+                } done{ remaining, refused, afterLastSend };
                 const auto journal = [ & ]( const QString& outcome ) {
                     journalActionSend( sessionName, actionId, actionName, automatic, bytes.size(),
                                        outcome, parameterNames );
@@ -527,6 +532,7 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 const auto admitted = safeSession->submitActionWrite( bytes, sensitive, writeStamp );
                 if ( !admitted.value ) {
                     LOG_WARNING << "Delayed serial Action rejected reason=" << admitted.error.code;
+                    *refused = true;
                     journal( QStringLiteral( "rejected" ) );
                     return;
                 }
