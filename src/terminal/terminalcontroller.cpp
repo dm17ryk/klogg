@@ -186,6 +186,13 @@ void TerminalController::fail( const QString& reason )
 {
     if ( !onOwner() || state_.lifecycle == Lifecycle::Failed )
         return;
+    if ( state_.lifecycle == Lifecycle::Historical ) {
+        // A late notice about bytes lost before the close: the screen stays the closed
+        // connection's history, but it no longer claims to cover every received byte.
+        state_.complete = false;
+        state_.reason = reason;
+        return;
+    }
     freeze( Lifecycle::Failed, reason );
 }
 

@@ -283,6 +283,12 @@ TEST_CASE( "Close freezes the screen as history and refuses later bytes",
     fixture.offset += 7;
     CHECK( fixture.controller.accept( fixture.make( "after" ) ).status == Status::StaleGeneration );
     CHECK( fixture.controller.resize( { 40, 10 } ).status == Status::InvalidRequest );
+    // A late overflow notice keeps the history but withdraws the completeness claim.
+    fixture.controller.fail( QStringLiteral( "resource_limit" ) );
+    CHECK( fixture.controller.state().lifecycle == Lifecycle::Historical );
+    CHECK_FALSE( fixture.controller.state().complete );
+    CHECK( fixture.controller.state().reason == QStringLiteral( "resource_limit" ) );
+    CHECK( fixture.row( 0 ).startsWith( "last line" ) );
 }
 
 TEST_CASE( "A reconnect starts a fresh controller with an empty screen",
