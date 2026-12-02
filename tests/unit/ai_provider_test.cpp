@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QNetworkProxy>
 #include <QPushButton>
 #include <QSettings>
 #include <QTcpServer>
@@ -469,6 +470,16 @@ TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )
     auto provider = makeProvider( settings, "local-key", &error );
     REQUIRE( provider );
     CHECK( provider->isLocal() );
+    // A loopback endpoint never goes through a proxy; a remote one keeps the system proxy.
+    auto* http = dynamic_cast<HttpAiProvider*>( provider.get() );
+    REQUIRE( http );
+    CHECK( http->proxy().type() == QNetworkProxy::NoProxy );
+    auto remote = localSettings( QStringLiteral( "http://192.0.2.10:8000" ), Protocol::OpenAi );
+    remote.privateMode = false;
+    auto remoteProvider = makeProvider( remote, {}, nullptr );
+    REQUIRE( remoteProvider );
+    CHECK( dynamic_cast<HttpAiProvider*>( remoteProvider.get() )->proxy().type()
+           == QNetworkProxy::DefaultProxy );
     CHECK( provider->capabilities() == Capabilities{ true, false, true } );
 
     std::optional<ChatResult> result;
