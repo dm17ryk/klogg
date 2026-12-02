@@ -2,6 +2,7 @@
 // fake provider, settings and the preferences page).
 #include <catch2/catch.hpp>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
@@ -9,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTcpServer>
@@ -588,6 +590,58 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
                ->placeholderText()
                .contains( QStringLiteral( "until CILogg exits" ) ) );
+}
+
+TEST_CASE( "ai key write failing after the preferences closed is still reported", "[ai][ui]" )
+{
+    // The store answers only after the page is gone, as after OK in the preferences.
+    struct SlowFailingStore final : AiKeyStore {
+        Done pending;
+        void read( const QString&, ReadDone done ) override
+        {
+            done( std::nullopt, {} );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            pending = std::move( done );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    auto store = std::make_shared<SlowFailingStore>();
+    // apply() saves the settings; the shared test configuration keeps AI off for other tests.
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    const auto saved = configuration.settings();
+    struct Restore {
+        AiConfiguration& configuration;
+        ProviderSettings settings;
+        ~Restore()
+        {
+            configuration.setSettings( settings );
+            configuration.save();
+        }
+    } restore{ configuration, saved };
+    {
+        AiSettingsWidget page( nullptr, store );
+        page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+        page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+            ->setText( QStringLiteral( "secret" ) );
+        page.apply();
+    }
+    REQUIRE( store->pending );
+    store->pending( { QStringLiteral( "The credential store did not accept the key." ), false } );
+    QMessageBox* shown = nullptr;
+    for ( auto* widget : QApplication::topLevelWidgets() ) {
+        if ( widget->objectName() == QStringLiteral( "aiKeyStoreFailure" ) ) {
+            shown = qobject_cast<QMessageBox*>( widget );
+        }
+    }
+    REQUIRE( shown );
+    CHECK( shown->text().contains( QStringLiteral( "did not accept" ) ) );
+    shown->close();
 }
 
 TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )

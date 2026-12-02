@@ -9,13 +9,35 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QApplication>
+#include <QMessageBox>
 #include <QVBoxLayout>
+
+#include "log.h"
 
 using namespace cilogg::ai;
 
 namespace {
 constexpr int MaxTokensLimit = 128000;
 const char* TestPrompt = "Reply with the single word OK.";
+
+// A key write that failed after the preferences closed: logged and shown on the active window.
+void reportKeyStoreFailure( const QString& error )
+{
+    if ( error.isEmpty() ) {
+        return;
+    }
+    LOG_ERROR << "AI provider key was not stored: " << error;
+    auto* box = new QMessageBox( QMessageBox::Warning, AiSettingsWidget::tr( "AI provider key" ),
+                                 AiSettingsWidget::tr( "The API key was not stored: %1\nOpen "
+                                                       "Preferences > AI and enter it again." )
+                                     .arg( error ),
+                                 QMessageBox::Ok, QApplication::activeWindow() );
+    box->setObjectName( QStringLiteral( "aiKeyStoreFailure" ) );
+    box->setAttribute( Qt::WA_DeleteOnClose );
+    box->setModal( false );
+    box->show();
+}
 } // namespace
 
 AiSettingsWidget::AiSettingsWidget( QWidget* parent, std::shared_ptr<AiKeyStore> keyStore )
@@ -214,6 +236,9 @@ void AiSettingsWidget::apply()
         const auto alive = alive_;
         keyStore_->write( AiKeyStore::slotFor( kind ), key, [ this, alive ]( auto status ) {
             if ( !*alive ) {
+                // OK closed the preferences before the store answered: a failure must still
+                // reach the user, so it is shown on whatever window is active now.
+                reportKeyStoreFailure( status.error );
                 return;
             }
             if ( !status.error.isEmpty() ) {
