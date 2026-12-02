@@ -231,11 +231,8 @@ Snapshot TerminalController::snapshot( int firstCell, int count, quint64 expecte
         page.result = reject( Status::WrongThread, "owner_thread_required" );
         return page;
     }
-    auto page = model_.snapshot( firstCell, count, expectedRevision );
-    // A frozen projection keeps its last valid screen readable; the model's own limit reason is
-    // carried by the attachment state instead.
-    if ( page.result.status == Status::ResourceLimit && !page.cells.isEmpty() )
-        page.result = {};
-    return page;
+    // After a model limit the page keeps its cells readable and still reports ResourceLimit
+    // with the model's reason, so a page alone never passes for a complete screen.
+    return model_.snapshot( firstCell, count, expectedRevision );
 }
 } // namespace terminal
