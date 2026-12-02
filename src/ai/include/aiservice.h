@@ -30,6 +30,13 @@ public:
 
     // The settings or key changed: the next ask builds a new provider.
     void reloadSettings();
+    // Where Send would go now ("local|<url>|<protocol>|<model>", "cloud|...", or empty when
+    // off); part of the preview digest.
+    QString destination() const;
+    // Preferences started / finished writing a key. While a write is pending no provider is
+    // built: an ask waits, so it never pairs a new endpoint with the previous key.
+    void beginKeyUpdate();
+    void endKeyUpdate();
 
     // Records a running entry for the preview and sends it. Fails (empty id) when AI is off or
     // nothing is to be sent.
@@ -57,6 +64,8 @@ private:
     std::shared_ptr<AiKeyStore> keys_;
     QMap<QString, Cancel> running_;
     quint64 generation_ = 0;
+    int pendingKeyWrites_ = 0;
+    std::vector<ProviderDone> heldForKeys_;
 };
 
 } // namespace cilogg::ai

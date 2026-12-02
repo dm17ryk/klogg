@@ -118,8 +118,10 @@ struct AskPreview {
     QString digest;
 };
 
+// `destination` names where Send would go (AiService::destination()); it is part of the digest,
+// so a preview approved for one provider is not valid for another.
 AskPreview buildPreview( const ScopeLines& scope, const QString& question,
-                         const AskSettings& settings );
+                         const AskSettings& settings, const QString& destination = {} );
 QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText );
 
 // The chat request for a preview: the system prompt asks for answers grounded in the lines with

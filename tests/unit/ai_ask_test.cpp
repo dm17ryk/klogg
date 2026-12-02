@@ -80,6 +80,10 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( "connect 192.168.1.20:5060 failed" ) == "connect <IP>:5060 failed" );
     CHECK( redact( "mac 00:1A:2b:3C:4d:5E up" ) == "mac <MAC> up" );
     CHECK( redact( "addr fe80::1ff:fe23:4567:890a" ) == "addr <IPV6>" );
+    CHECK( redact( "bind ::1 port 80" ) == "bind <IPV6> port 80" );
+    CHECK( redact( "peer=::abcd:1," ) == "peer=<IPV6>," );
+    CHECK( redact( "mapped ::ffff:10.0.0.1 ok" ) == "mapped <IPV6> ok" );
+    CHECK( redact( "in Foo::bar() and std::map" ) == "in Foo::bar() and std::map" );
     CHECK( redact( "IMEI 356938035643809" ) == "IMEI <IMEI>" );
     CHECK( redact( "ICCID 8944501234567890123" ) == "ICCID <ICCID>" );
     CHECK( redact( "call +972 54-123-4567 now" ) == "call <PHONE> now" );
@@ -147,6 +151,10 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
                         []( const RedactionRule& rule ) { return rule.name == "ipv4"; } ),
         noIpRule.redactionRules.end() );
     CHECK( buildPreview( scope, "why?", noIpRule ).digest != preview.digest );
+    // A preview approved for one destination is not valid for another.
+    CHECK( buildPreview( scope, "why?", settings, "local|http://127.0.0.1:8000|openai|qwen3" ).digest
+           != buildPreview( scope, "why?", settings, "cloud|https://api.anthropic.com|anthropic|m" )
+                  .digest );
 
     const auto map = previewToVariantMap( preview, false );
     CHECK_FALSE( map.contains( "text" ) );
@@ -253,6 +261,55 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
     REQUIRE( waitFor( [ & ] { return !service.isRunning( failed ); } ) );
     CHECK( service.history().find( failed )->state == "failed" );
     CHECK( service.history().find( failed )->error == "HTTP 500: overloaded" );
+
+    // While Preferences writes a key, an ask waits: it never builds a provider with the old key.
+    {
+        struct CountingStore final : AiKeyStore {
+            int reads = 0;
+            void read( const QString&, ReadDone done ) override
+            {
+                ++reads;
+                done( QByteArray( "new-key" ), {} );
+            }
+            void write( const QString&, const QByteArray&, Done done ) override
+            {
+                done( {} );
+            }
+            void remove( const QString&, Done done ) override
+            {
+                done( {} );
+            }
+        };
+        auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                               : AiConfiguration::getSynced();
+        const auto savedSettings = configuration.settings();
+        ProviderSettings local;
+        local.kind = ProviderKind::LocalEndpoint;
+        local.localBaseUrl = QStringLiteral( "http://127.0.0.1:1" ); // nothing listens
+        local.localModel = QStringLiteral( "m" );
+        local.timeoutSeconds = ProviderSettings::MinTimeoutSeconds;
+        configuration.setSettings( local );
+        service.setProviderOverride( nullptr );
+        auto store = std::make_unique<CountingStore>();
+        auto* counting = store.get();
+        service.setKeyStore( std::move( store ) );
+
+        service.beginKeyUpdate();
+        const auto waiting = service.startAsk( preview, &error );
+        REQUIRE_FALSE( waiting.isEmpty() );
+        waitFor( [] { return false; }, 50 );
+        CHECK( counting->reads == 0 );
+        CHECK( service.isRunning( waiting ) );
+        service.endKeyUpdate();
+        CHECK( counting->reads == 1 );
+        REQUIRE( waitFor( [ & ] { return !service.isRunning( waiting ); }, 15000 ) );
+        CHECK( service.history().find( waiting )->state == "failed" ); // nothing listens there
+
+        configuration.setSettings( savedSettings );
+        service.setKeyStore( std::make_unique<MemoryAiKeyStore>() );
+        service.reloadSettings();
+        service.setProviderOverride( fake );
+    }
 
     AskPreview empty = preview;
     empty.sentLines.clear();

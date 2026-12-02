@@ -109,10 +109,10 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     CHECK( refused.payload.value( "reason" ) == "ai_disabled" );
 
     auto fake = std::make_shared<FakeAiProvider>();
-    ChatResult answer;
-    answer.ok = true;
-    answer.text = "The connection failed at [L2]; the modem then reset [L3].";
-    fake->queueChat( answer );
+    ChatResult scripted;
+    scripted.ok = true;
+    scripted.text = "The connection failed at [L2]; the modem then reset [L3].";
+    fake->queueChat( scripted );
     service.setProviderOverride( fake );
     CHECK( toggle->isVisible() );
 

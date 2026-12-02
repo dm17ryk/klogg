@@ -63,9 +63,13 @@ std::vector<RedactionRule> defaultRedactionRules()
         { QStringLiteral( "mac" ), QStringLiteral( "\\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\\b" ),
           QStringLiteral( "<MAC>" ), true },
         { QStringLiteral( "ipv6" ),
+          // Full form, a compression after the first group, and a leading compression (::1,
+          // ::ffff:10.0.0.1); "Class::member" is not an address (no word character before).
           QStringLiteral( "\\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\\b|"
                           "\\b(?:[0-9A-Fa-f]{1,4}:){1,6}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?"
-                          "(?![0-9A-Fa-f:])" ),
+                          "(?![0-9A-Fa-f:])|"
+                          "(?<![\\w:])::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*"
+                          "(?::\\d{1,3}(?:\\.\\d{1,3}){3})?(?![\\w:.])" ),
           QStringLiteral( "<IPV6>" ), true },
         { QStringLiteral( "ipv4" ),
           QStringLiteral( "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)"
@@ -118,7 +122,7 @@ QString Redactor::apply( const QString& text, QMap<QString, int>* counts ) const
 }
 
 AskPreview buildPreview( const ScopeLines& scope, const QString& question,
-                         const AskSettings& settings )
+                         const AskSettings& settings, const QString& destination )
 {
     AskPreview preview;
     preview.question = question.trimmed();
@@ -157,7 +161,8 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     preview.text = text;
     preview.bytes = bytes;
     QCryptographicHash hash( QCryptographicHash::Sha256 );
-    hash.addData( ( scope.kind + QLatin1Char( '\n' ) + scope.tabId + QLatin1Char( '\n' ) + text )
+    hash.addData( ( destination + QLatin1Char( '\n' ) + scope.kind + QLatin1Char( '\n' )
+                    + scope.tabId + QLatin1Char( '\n' ) + text )
                       .toUtf8() );
     preview.digest = QString::fromLatin1( hash.result().toHex() );
     preview.partial = preview.sentLines.size() < scope.totalLines;

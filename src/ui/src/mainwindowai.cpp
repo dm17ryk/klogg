@@ -209,7 +209,7 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
         askSettings.maxSendBytes );
     lines.tabId = tabId;
     lines.tabName = paneArea_->tabDisplayNameAt( index );
-    const auto preview = buildPreview( lines, question, askSettings );
+    const auto preview = buildPreview( lines, question, askSettings, service.destination() );
 
     auto payload = previewToVariantMap( preview, !send || arguments.value( "includeText" ).toBool() );
     payload.insert( "provider", service.providerDescription() );

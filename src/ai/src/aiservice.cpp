@@ -74,10 +74,51 @@ void AiService::reloadSettings()
     Q_EMIT enabledChanged( isEnabled() );
 }
 
+QString AiService::destination() const
+{
+    if ( override_ ) {
+        return QStringLiteral( "override|" ) + override_->displayName();
+    }
+    const auto validation = validate( configured() );
+    if ( !validation.endpoint ) {
+        return {};
+    }
+    const auto& endpoint = *validation.endpoint;
+    return QStringLiteral( "%1|%2|%3|%4" )
+        .arg( endpoint.cloud ? QStringLiteral( "cloud" ) : QStringLiteral( "local" ),
+              endpoint.baseUrl.toString(), protocolId( endpoint.protocol ), endpoint.model );
+}
+
+void AiService::beginKeyUpdate()
+{
+    ++pendingKeyWrites_;
+    cached_.reset();
+    ++generation_;
+}
+
+void AiService::endKeyUpdate()
+{
+    if ( pendingKeyWrites_ == 0 || --pendingKeyWrites_ > 0 ) {
+        return;
+    }
+    // The stored key changed: build the provider again, then let the asks that waited go on.
+    cached_.reset();
+    ++generation_;
+    auto held = std::move( heldForKeys_ );
+    heldForKeys_.clear();
+    for ( auto& done : held ) {
+        withProvider( std::move( done ) );
+    }
+}
+
 void AiService::withProvider( ProviderDone done )
 {
     if ( override_ ) {
         done( override_, {} );
+        return;
+    }
+    if ( pendingKeyWrites_ > 0 ) {
+        heldForKeys_.push_back( std::move( done ) );
         return;
     }
     if ( cached_ ) {
