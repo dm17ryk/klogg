@@ -5,8 +5,10 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 
 #include "klogg_version.h"
 
@@ -216,6 +218,15 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
                 }
                 answer.probabilities.insert( option, value.toDouble() );
             }
+            // The probabilities are a distribution (colibri rounds each to 6 decimals).
+            constexpr double SumTolerance = 1e-3;
+            double sum = 0.0;
+            for ( const auto probability : std::as_const( answer.probabilities ) ) {
+                sum += probability;
+            }
+            if ( std::abs( sum - 1.0 ) > SumTolerance ) {
+                return invalid();
+            }
             // The choice is the most likely label; a reply that says otherwise is inconsistent.
             const auto chosen = answer.probabilities.value( answer.choice );
             for ( auto it = answer.probabilities.cbegin(); it != answer.probabilities.cend(); ++it ) {
@@ -291,11 +302,23 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
     struct State {
         QPointer<QNetworkReply> reply;
         bool cancelled = false;
+        bool timedOut = false;
     };
     auto state = std::make_shared<State>();
     auto* reply = network_->post( request, QJsonDocument( body ).toJson( QJsonDocument::Compact ) );
     state->reply = reply;
     const int timeoutSeconds = timeoutMs_ / 1000;
+    // The transfer timeout only catches silence; this deadline also ends an endpoint that keeps
+    // trickling bytes. The timer belongs to the reply and dies with it.
+    auto* deadline = new QTimer( reply );
+    deadline->setSingleShot( true );
+    QObject::connect( deadline, &QTimer::timeout, reply, [ state ] {
+        if ( state->reply && state->reply->isRunning() ) {
+            state->timedOut = true;
+            state->reply->abort();
+        }
+    } );
+    deadline->start( timeoutMs_ );
     QObject::connect( reply, &QNetworkReply::finished, reply,
                       [ reply, state, done, timeoutSeconds ] {
                           reply->deleteLater();
@@ -305,6 +328,9 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
                           QString error;
                           if ( state->cancelled ) {
                               error = QStringLiteral( "Cancelled." );
+                          }
+                          else if ( state->timedOut ) {
+                              error = QStringLiteral( "No answer within %1 s." ).arg( timeoutSeconds );
                           }
                           else if ( reply->error() == QNetworkReply::OperationCanceledError ) {
                               error = QStringLiteral( "No answer within %1 s." ).arg( timeoutSeconds );

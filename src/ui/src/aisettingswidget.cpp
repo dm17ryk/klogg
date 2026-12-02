@@ -25,18 +25,27 @@ const char* TestPrompt = "Reply with the single word OK.";
 const QString CustomRulePrefix = QStringLiteral( "custom " );
 const QString CustomReplacement = QStringLiteral( "<REDACTED>" );
 
-// A key write that failed after the preferences closed: logged and shown on the active window.
-void reportKeyStoreFailure( const QString& error )
+// A key write that failed, or fell back to memory only, after the preferences closed: logged and
+// shown on the active window.
+void reportKeyStoreFailure( const AiKeyStore::Status& status )
 {
-    if ( error.isEmpty() ) {
+    QString text;
+    if ( !status.error.isEmpty() ) {
+        LOG_ERROR << "AI provider key was not stored: " << status.error;
+        text = AiSettingsWidget::tr( "The API key was not stored: %1\nOpen Preferences > AI and "
+                                     "enter it again." )
+                   .arg( status.error );
+    }
+    else if ( status.sessionOnly ) {
+        LOG_WARNING << "AI provider key is kept in memory only: no credential store";
+        text = AiSettingsWidget::tr( "No credential store is available: the API key is kept only "
+                                     "until CILogg exits." );
+    }
+    else {
         return;
     }
-    LOG_ERROR << "AI provider key was not stored: " << error;
     auto* box = new QMessageBox( QMessageBox::Warning, AiSettingsWidget::tr( "AI provider key" ),
-                                 AiSettingsWidget::tr( "The API key was not stored: %1\nOpen "
-                                                       "Preferences > AI and enter it again." )
-                                     .arg( error ),
-                                 QMessageBox::Ok, QApplication::activeWindow() );
+                                 text, QMessageBox::Ok, QApplication::activeWindow() );
     box->setObjectName( QStringLiteral( "aiKeyStoreFailure" ) );
     box->setAttribute( Qt::WA_DeleteOnClose );
     box->setModal( false );
@@ -324,7 +333,7 @@ void AiSettingsWidget::apply()
             if ( !*alive ) {
                 // OK closed the preferences before the store answered: a failure must still
                 // reach the user, so it is shown on whatever window is active now.
-                reportKeyStoreFailure( status.error );
+                reportKeyStoreFailure( status );
                 return;
             }
             if ( !status.error.isEmpty() ) {
@@ -391,7 +400,8 @@ void AiSettingsWidget::updateState()
         return;
     }
     const auto validation = validate( settings );
-    testButton_->setEnabled( validation.endpoint.has_value() );
+    // One test at a time: editing while a test runs does not start another.
+    testButton_->setEnabled( validation.endpoint.has_value() && !testPending_ );
     if ( !validation.endpoint ) {
         statusLabel_->setText( tr( "Not usable: %1" ).arg( validation.error ) );
         return;
@@ -410,64 +420,73 @@ void AiSettingsWidget::updateState()
         + tr( "Capabilities: %1." ).arg( capabilities.join( QStringLiteral( ", " ) ) ) );
 }
 
+void AiSettingsWidget::finishTest( quint64 generation, bool ok, const QString& text )
+{
+    // Only the latest test reports; an older one finishing late is ignored.
+    if ( generation != testGeneration_ ) {
+        return;
+    }
+    testPending_ = false;
+    cancelTest_ = {};
+    testResultLabel_->setText( text );
+    updateState();
+    Q_EMIT testFinished( ok );
+}
+
 void AiSettingsWidget::testConnection()
 {
-    if ( cancelTest_ ) {
-        cancelTest_();
-        cancelTest_ = {};
+    if ( testPending_ ) {
+        return;
     }
+    const auto generation = ++testGeneration_;
+    testPending_ = true;
     const auto settings = current();
     const auto typed = keyEditFor( settings.kind )->text().trimmed().toUtf8();
     testButton_->setEnabled( false );
     testResultLabel_->setText( tr( "Testing..." ) );
 
     const auto alive = alive_;
-    const auto run = [ this, alive, settings ]( QByteArray key ) {
-        if ( !*alive ) {
+    const auto run = [ this, alive, settings, generation ]( QByteArray key ) {
+        if ( !*alive || generation != testGeneration_ ) {
             return;
         }
         QString error;
         testProvider_ = factory_( settings, key, &error );
-        key.fill( '\0' );
+        key.fill( ' ' );
         if ( !testProvider_ ) {
-            testResultLabel_->setText( tr( "Not usable: %1" ).arg( error ) );
-            testButton_->setEnabled( true );
-            Q_EMIT testFinished( false );
+            finishTest( generation, false, tr( "Not usable: %1" ).arg( error ) );
             return;
         }
         ChatRequest request;
         request.messages.push_back( { ChatMessage::Role::User, QLatin1String( TestPrompt ) } );
         request.maxOutputTokens = 64;
-        cancelTest_ = testProvider_->chat( request, [ this, alive ]( const ChatResult& result ) {
-            if ( !*alive ) {
-                return;
-            }
-            cancelTest_ = {};
-            testButton_->setEnabled( true );
-            if ( result.ok ) {
-                testResultLabel_->setText(
-                    tr( "Connected. The model answered: %1" ).arg( result.text.left( 200 ) ) );
-            }
-            else {
-                testResultLabel_->setText( tr( "Failed: %1" ).arg( result.error ) );
-            }
-            Q_EMIT testFinished( result.ok );
-        } );
+        auto cancel = testProvider_->chat(
+            request, [ this, alive, generation ]( const ChatResult& result ) {
+                if ( !*alive ) {
+                    return;
+                }
+                finishTest( generation, result.ok,
+                            result.ok ? tr( "Connected. The model answered: %1" )
+                                            .arg( result.text.left( 200 ) )
+                                      : tr( "Failed: %1" ).arg( result.error ) );
+            } );
+        if ( testPending_ && generation == testGeneration_ ) {
+            cancelTest_ = cancel;
+        }
     };
     if ( !typed.isEmpty() ) {
         run( typed );
         return;
     }
     keyStore_->read( AiKeyStore::slotFor( settings.kind ),
-                     [ this, alive, run ]( auto key, AiKeyStore::Status status ) {
+                     [ this, alive, run, generation ]( auto key, AiKeyStore::Status status ) {
                          if ( !*alive ) {
                              return;
                          }
                          // A store that failed must not turn into a test without the key.
                          if ( !status.error.isEmpty() ) {
-                             testResultLabel_->setText( tr( "Failed: %1" ).arg( status.error ) );
-                             testButton_->setEnabled( true );
-                             Q_EMIT testFinished( false );
+                             finishTest( generation, false,
+                                         tr( "Failed: %1" ).arg( status.error ) );
                              return;
                          }
                          run( key.value_or( QByteArray{} ) );

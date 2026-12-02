@@ -52,7 +52,8 @@ public:
     struct Reply {
         int status = 200;
         QByteArray body;
-        bool never = false; // keep the connection open without answering
+        bool never = false;   // keep the connection open without answering
+        bool trickle = false; // keep sending a byte now and then without finishing
     };
 
     TinyHttpServer()
@@ -114,6 +115,15 @@ private:
             replies_.erase( replies_.begin() );
         }
         if ( reply.never ) {
+            return;
+        }
+        if ( reply.trickle ) {
+            // One byte every 300 ms of a long body: never silent, never finished.
+            socket->write( "HTTP/1.1 200 X\r\nContent-Type: application/json\r\n"
+                           "Content-Length: 100000\r\n\r\n{" );
+            auto* timer = new QTimer( socket );
+            QObject::connect( timer, &QTimer::timeout, socket, [ socket ] { socket->write( " " ); } );
+            timer->start( 300 );
             return;
         }
         QByteArray response = "HTTP/1.1 " + QByteArray::number( reply.status ) + " X\r\n"
@@ -332,6 +342,7 @@ TEST_CASE( "ai System One decisions", "[ai]" )
             R"({"choice":"boot loop","probabilities":{"boot loop":1}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0,"boot loop":1,"x":0}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.7,"boot loop":0.3}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.9,"boot loop":0.9}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
                 "confidence":"high"})" } ) {
         CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
@@ -506,6 +517,24 @@ TEST_CASE( "ai local endpoint over HTTP, Anthropic protocol and errors", "[ai]" 
     CHECK( result->error == QStringLiteral( "Cancelled." ) );
 }
 
+TEST_CASE( "ai request timeout is a deadline, not only an idle timeout", "[ai]" )
+{
+    TinyHttpServer server;
+    TinyHttpServer::Reply trickle;
+    trickle.trickle = true;
+    server.queue( trickle );
+    auto settings = localSettings( server.baseUrl(), Protocol::OpenAi );
+    settings.timeoutSeconds = ProviderSettings::MinTimeoutSeconds;
+    auto provider = makeProvider( settings, {}, nullptr );
+    REQUIRE( provider );
+    std::optional<ChatResult> result;
+    provider->chat( oneQuestion( QStringLiteral( "slow" ) ),
+                    [ & ]( const ChatResult& r ) { result = r; } );
+    REQUIRE( waitUntil( [ & ] { return result.has_value(); }, 20000 ) );
+    CHECK_FALSE( result->ok );
+    CHECK( result->error == QStringLiteral( "No answer within 5 s." ) );
+}
+
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )
 {
     QTemporaryDir dir;
@@ -570,13 +599,26 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     } );
     page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->setText( QStringLiteral( "typed" ) );
     std::optional<bool> ok;
-    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) { ok = value; } );
+    int finished = 0;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) {
+        ok = value;
+        ++finished;
+    } );
+    test->click();
+    // While the test runs, an edit does not re-enable the button and a second test is not started.
+    CHECK_FALSE( test->isEnabled() );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3-b" );
+    CHECK_FALSE( test->isEnabled() );
     test->click();
     REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    waitUntil( [] { return false; }, 50 );
+    CHECK( finished == 1 );
     CHECK( *ok );
+    CHECK( test->isEnabled() );
     CHECK( usedKey == "typed" );
     REQUIRE( fake );
     CHECK( fake->chatRequests().size() == 1 );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3" );
     CHECK( page.testResultText().contains( QStringLiteral( "OK" ) ) );
 
     // Without a typed key the stored one is used.
@@ -634,17 +676,33 @@ TEST_CASE( "ai key write failing after the preferences closed is still reported"
             ->setText( QStringLiteral( "secret" ) );
         page.apply();
     }
-    REQUIRE( store->pending );
-    store->pending( { QStringLiteral( "The credential store did not accept the key." ), false } );
-    QMessageBox* shown = nullptr;
-    for ( auto* widget : QApplication::topLevelWidgets() ) {
-        if ( widget->objectName() == QStringLiteral( "aiKeyStoreFailure" ) ) {
-            shown = qobject_cast<QMessageBox*>( widget );
+    const auto reported = [ & ]( const AiKeyStore::Status& status ) {
+        REQUIRE( store->pending );
+        store->pending( status );
+        QString text;
+        for ( auto* widget : QApplication::topLevelWidgets() ) {
+            auto* box = qobject_cast<QMessageBox*>( widget );
+            if ( box && box->objectName() == QStringLiteral( "aiKeyStoreFailure" )
+                 && box->isVisible() ) {
+                text = box->text();
+                box->close();
+            }
         }
+        waitUntil( [] { return false; }, 20 ); // the closed box is deleted
+        return text;
+    };
+    CHECK( reported( { QStringLiteral( "The credential store did not accept the key." ), false } )
+               .contains( QStringLiteral( "did not accept" ) ) );
+
+    // A late fallback to memory is reported too: the key disappears when CILogg exits.
+    {
+        AiSettingsWidget page( nullptr, store );
+        page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+        page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+            ->setText( QStringLiteral( "secret" ) );
+        page.apply();
     }
-    REQUIRE( shown );
-    CHECK( shown->text().contains( QStringLiteral( "did not accept" ) ) );
-    shown->close();
+    CHECK( reported( { {}, true } ).contains( QStringLiteral( "until CILogg exits" ) ) );
 }
 
 TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )
