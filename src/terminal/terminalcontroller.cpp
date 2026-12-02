@@ -127,8 +127,14 @@ Result TerminalController::accept( RxDeliveryPtr delivery )
     }
     // Retain only owned, exact-size storage (at most 64 KiB): never a producer's larger buffer,
     // and never memory borrowed through QByteArray::fromRawData that the producer may release.
+    // The copy takes the controller's own identity strings, so no producer string (possibly with
+    // a large reserved buffer) is kept either.
     {
-        auto owned = QSharedPointer<RxDelivery>::create( *delivery );
+        auto owned = QSharedPointer<RxDelivery>::create();
+        owned->epoch = state_.epoch;
+        owned->attachmentId = state_.attachmentId;
+        owned->sequence = delivery->sequence;
+        owned->offset = delivery->offset;
         owned->bytes = QByteArray( delivery->bytes.constData(), delivery->bytes.size() );
         delivery = owned;
     }
