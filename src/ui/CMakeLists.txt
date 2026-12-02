@@ -206,6 +206,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logmainview.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindow.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowpanes.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowterminal.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logpane.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowpreview.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowregexlab.cpp
@@ -358,7 +359,7 @@ if(KLOGG_ENABLE_TERMINAL)
   # UT02a: read-only terminal inspection on the checked serial owner (the root CMakeLists
   # refuses this flag without KLOGG_SHARED_SERIAL_WRITER).
   target_sources(klogg_ui PRIVATE include/serialreadbridge.h src/serialcapturereader.cpp
-    src/streamsessionterminal.cpp)
+    src/streamsessionterminal.cpp include/terminalscreenview.h src/terminalscreenview.cpp)
   target_compile_definitions(klogg_ui PUBLIC KLOGG_ENABLE_TERMINAL=1)
   target_link_libraries(klogg_ui PUBLIC cilogg_terminal_model)
   # The flag changes QObject signals too; keep its metadata apart from a writer-only tree.

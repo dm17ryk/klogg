@@ -1,6 +1,7 @@
 <RCC>
 <qresource>
     <file>images/tool-preview-decoder.svg</file>
+    <file>images/tool-terminal-inspect.svg</file>
     <file>i18n/Languages.xml</file>
     <file>images/arrowdown.png</file>
     <file>images/arrowup.png</file>

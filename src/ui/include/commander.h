@@ -109,6 +109,12 @@ enum class CommanderAction {
     // Plugin menus (E17b).
     GetPluginMenus,
     TriggerPluginMenu,
+    // Read-only terminal inspection of a serial session (UT02a).
+    GetTerminalState,
+    GetTerminalScreen,
+    SetTerminalMode,
+    ResizeTerminal,
+    SetTerminalAutomationPermission,
 };
 
 enum class CommanderResultCode {
@@ -151,6 +157,28 @@ struct CommanderComSettings {
     std::optional<QString> timestampFormat;
     std::optional<bool> logTransmits;
     std::optional<bool> useForActions;
+};
+
+// UT02a terminal fields; only the terminal actions read them. In request maps they are the
+// `terminal` object with snake_case keys. Generations and revisions travel as decimal strings so
+// that no JSON number precision is lost.
+struct CommanderTerminalFields {
+    QString mode; // set_terminal_mode: "log" or "inspect"
+    QString endpointId;
+    std::optional<quint64> connectionGeneration;
+    QString attachmentId;
+    std::optional<quint64> revision;
+    std::optional<int> firstCell;
+    std::optional<int> cellCount;
+    std::optional<int> columns;
+    std::optional<int> rows;
+
+    bool isEmpty() const
+    {
+        return mode.isEmpty() && endpointId.isEmpty() && !connectionGeneration
+               && attachmentId.isEmpty() && !revision && !firstCell && !cellCount && !columns
+               && !rows;
+    }
 };
 
 struct CommanderRequest {
@@ -221,6 +249,7 @@ struct CommanderRequest {
     CommanderComSettings comSettings;
     QVariantMap definitionPayload;
     QVariantMap actionParameters;
+    CommanderTerminalFields terminal;
     // Who sent the request: gui, cli, mcp, python or scenario (docs/plugin-repositories.md 3.6).
     // Set by the transport, never by a payload; empty counts as an automation origin. Only gui
     // may show a sign-in window, and only gui and cli may submit a personal access token.
@@ -265,6 +294,13 @@ bool commanderActionAcceptsSource( CommanderAction action );
 // `source`.
 bool hasCommanderTabSelector( const CommanderRequest& request );
 bool isCommanderPaneAction( CommanderAction action );
+// The UT02a terminal actions: get_terminal_state, get_terminal_screen, set_terminal_mode,
+// resize_terminal and set_terminal_automation_permission.
+bool isCommanderTerminalAction( CommanderAction action );
+// The `terminal` object of a request map; nullopt (with a message) for malformed values.
+QVariantMap commanderTerminalFieldsToVariantMap( const CommanderTerminalFields& fields );
+std::optional<CommanderTerminalFields>
+commanderTerminalFieldsFromVariantMap( const QVariantMap& map, QString* errorMessage = nullptr );
 
 QVariantMap commanderRequestToVariantMap( const CommanderRequest& request );
 std::optional<CommanderRequest> commanderRequestFromVariantMap( const QVariantMap& map,

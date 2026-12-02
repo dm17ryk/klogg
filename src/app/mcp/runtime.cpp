@@ -194,6 +194,11 @@ public:
                                    || action == "get_analysis_results"
                                    || action.endsWith( "_regex_lab" )
                                    || action == "apply_regex_lab_pattern";
+    // UT02a terminal failures keep MCP error signalling and the parseable Commander envelope
+    // (stable reason and state), as analysis failures do.
+    const bool terminalTransport = action == "get_terminal_state" || action == "get_terminal_screen"
+                                   || action == "set_terminal_mode" || action == "resize_terminal"
+                                   || action == "set_terminal_automation_permission";
     QTemporaryDir temporary;
         int timeout = 40000;
         for ( auto it = arguments.begin(); it != arguments.end(); ++it ) {
@@ -278,7 +283,7 @@ public:
         const auto result = run( executable, argv, timeout );
         if ( result.code != 0 ) {
             const auto document = QJsonDocument::fromJson( result.output.trimmed() );
-        if ( analysisTransport
+        if ( ( analysisTransport || terminalTransport )
                  && document.isObject() && document.object().contains( "reason" ) ) {
                 return { { "action", action }, { "payload", document.object() }, { "success", false } };
             }

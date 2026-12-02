@@ -358,6 +358,15 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     CommanderResult commanderClosePane( const CommanderRequest& request );
     CommanderResult commanderMergePanes( const CommanderRequest& request );
     CommanderResult commanderMoveTab( const CommanderRequest& request );
+    // UT02a read-only terminal inspection (mainwindowterminal.cpp). The GUI controls exist only
+    // in builds with KLOGG_ENABLE_TERMINAL; without it the commands report feature_disabled.
+    CommanderResult commanderTerminal( const CommanderRequest& request );
+    void createTerminalActions();
+    void updateTerminalActions();
+    void updateTerminalPresentation( CrawlerWidget* crawler );
+    CommanderResult runTerminalGuiRequest( CrawlerWidget* crawler, CommanderRequest request );
+    QAction* terminalInspectAction_ = nullptr;
+    QAction* terminalAutomationAction_ = nullptr;
     QString capturePaneLayout( const std::map<const QWidget*, int>& savedIndexByWidget ) const;
     bool applySavedPaneLayout( PaneLayout& layout, std::map<int, LogPane*>& paneBySavedIndex );
     void restorePaneSelection( const PaneLayout& layout, const OpenedFilesList& openedFiles );

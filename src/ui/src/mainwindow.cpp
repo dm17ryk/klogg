@@ -955,6 +955,12 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
         return commanderGetPluginMenus( request );
     case CommanderAction::TriggerPluginMenu:
         return commanderTriggerPluginMenu( request );
+    case CommanderAction::GetTerminalState:
+    case CommanderAction::GetTerminalScreen:
+    case CommanderAction::SetTerminalMode:
+    case CommanderAction::ResizeTerminal:
+    case CommanderAction::SetTerminalAutomationPermission:
+        return commanderTerminal( request );
     case CommanderAction::SetFollowMode:
         return commanderSetFollowMode( request );
     case CommanderAction::InvokeAction:
@@ -1810,6 +1816,7 @@ void MainWindow::createActions()
     followAction->setCheckable( true );
     followAction->setEnabled( config.anyFileWatchEnabled() );
     connect( followAction, &QAction::toggled, this, &MainWindow::followSet );
+    createTerminalActions();
 
     textWrapAction = new QAction( tr( action::wrapText ), this );
     textWrapAction->setObjectName( QStringLiteral( "textWrapAction" ) );
@@ -2153,6 +2160,10 @@ void MainWindow::createMenus()
     addPaneMenuEntries();
     viewMenu->addSeparator();
     viewMenu->addAction( followAction );
+    if ( terminalInspectAction_ != nullptr ) {
+        viewMenu->addAction( terminalInspectAction_ );
+        viewMenu->addAction( terminalAutomationAction_ );
+    }
     viewMenu->addSeparator();
     viewMenu->addAction( reloadAction );
 
@@ -2447,6 +2458,12 @@ void MainWindow::createToolBars()
     toolBar->addAction( openAction );
     toolBar->addAction( reloadAction );
     toolBar->addAction( followAction );
+    if ( terminalInspectAction_ != nullptr ) {
+        toolBar->addAction( terminalInspectAction_ );
+        if ( auto* button = toolBar->widgetForAction( terminalInspectAction_ ) ) {
+            button->setAccessibleName( tr( "Session presentation" ) );
+        }
+    }
     toolBar->addAction( addToFavoritesAction );
     toolBar->addWidget( infoLine );
     toolBar->addAction( stopAction );
@@ -4903,6 +4920,7 @@ void MainWindow::currentTabChanged( int index )
         Q_EMIT optionsChanged();
 
         updateMenuBarFromDocument( crawler_widget );
+        updateTerminalActions();
         updateTitleBar( session_.getFilename( crawler_widget ) );
         updateFavoritesMenu();
 
@@ -5292,6 +5310,7 @@ StreamSession* MainWindow::currentStreamSession() const
 void MainWindow::updateActionsSendState()
 {
     refreshComTabIndicators();
+    updateTerminalActions();
     actionTabsMru_.erase(
         std::remove_if( actionTabsMru_.begin(), actionTabsMru_.end(),
                         [ this ]( const QPointer<StreamSession>& candidate ) {

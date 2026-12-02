@@ -20,6 +20,7 @@
 #ifndef KLOGG_CLI_H
 #define KLOGG_CLI_H
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -250,7 +251,17 @@ private:
             "--pane-index <n>) [--tabs close|move]\n"
             "  cilogg command --action merge_panes [--window-index <n>]\n"
             "  cilogg command --action move_tab --tab-id <id> (--pane-id <id> | --pane-index <n> "
-            "| --direction right|down)\n\n"
+            "| --direction right|down)\n"
+            "  cilogg command --action get_terminal_state [tab selector]\n"
+            "  cilogg command --action set_terminal_mode --terminal-mode log|inspect --endpoint-id "
+            "<id> --connection-generation <n> [tab selector]\n"
+            "  cilogg command --action get_terminal_screen [tab selector] [--first-cell <n> "
+            "--attachment-id <id> --connection-generation <n> --screen-revision <n>] "
+            "[--cell-count <n>]\n"
+            "  cilogg command --action resize_terminal --columns <n> --rows <n> --endpoint-id <id> "
+            "--connection-generation <n> [tab selector]\n"
+            "  cilogg command --action set_terminal_automation_permission (--enabled | --disabled) "
+            "--endpoint-id <id> --connection-generation <n> [tab selector]\n\n"
             "Automation:\n"
             "  cilogg --dump-ui-tree [--window-width <n> --window-height <n>]\n\n"
             "  cilogg --dump-state-json <path> [--window-width <n> --window-height <n>]\n\n"
@@ -508,6 +519,29 @@ private:
             "    Pane indices count panes in layout order; without --window-index the active "
             "window "
             "(move_tab: the tab's window).\n"
+            "  get_terminal_state [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "    Read-only terminal inspection of a serial session tab: mode (log|inspect), "
+            "endpointId, connectionGeneration, automationPermitted and the attachment (lifecycle, "
+            "revision, size, coverage, suppressed replies).\n"
+            "  set_terminal_mode --terminal-mode log|inspect --endpoint-id <id> "
+            "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "    Needs the session's automation permission (set in the GUI or with "
+            "set_terminal_automation_permission). Typing modes are not available.\n"
+            "  get_terminal_screen [--tab-id <id> | --window-index <n> --tab-index <n>] "
+            "[--first-cell <n> --attachment-id <id> --connection-generation <n> "
+            "--screen-revision <n>] [--cell-count <n>]\n"
+            "    Cells of the current screen (default 200, at most 16384 per page); a next page "
+            "names the attachment, generation and revision of the first one (stale_revision when "
+            "the screen changed).\n"
+            "  resize_terminal --columns <n> --rows <n> --endpoint-id <id> "
+            "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "  set_terminal_automation_permission (--enabled | --disabled) --endpoint-id <id> "
+            "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "    Runtime only, never saved; ends with the connection. Allows display changes "
+            "only, never typing or sending.\n"
+            "    Terminal failures print a payload with a stable reason (permission_denied, "
+            "stale_generation, stale_revision, resource_limit, feature_disabled, not_connected, "
+            "not_attached, not_a_session, unsupported_mode, invalid_request) and the state.\n"
             "  search     [--source <selection> | --tab-id <id> | --window-index <n> --tab-index "
             "<n>] --text <expr> [--regex] [--case-sensitive] [--inverse] [--boolean] "
             "[--auto-refresh] [--keep-results] [--wait [--timeout-ms <ms>]]\n"
@@ -1709,6 +1743,38 @@ private:
         const QCommandLineOption keepResultsOption(
             QStringLiteral( "keep-results" ),
             QStringLiteral( "Keep the current search results in a separate filtered view." ) );
+        // UT02a terminal options (terminal commands only).
+        const QCommandLineOption terminalModeOption(
+            QStringLiteral( "terminal-mode" ),
+            QStringLiteral( "Terminal presentation for set_terminal_mode: log or inspect." ),
+            QStringLiteral( "mode" ) );
+        const QCommandLineOption endpointIdOption(
+            QStringLiteral( "endpoint-id" ),
+            QStringLiteral( "Session endpoint id from get_terminal_state." ), QStringLiteral( "id" ) );
+        const QCommandLineOption connectionGenerationOption(
+            QStringLiteral( "connection-generation" ),
+            QStringLiteral( "Connection generation from get_terminal_state." ),
+            QStringLiteral( "n" ) );
+        const QCommandLineOption attachmentIdOption(
+            QStringLiteral( "attachment-id" ),
+            QStringLiteral( "Terminal attachment id of the page being continued." ),
+            QStringLiteral( "id" ) );
+        const QCommandLineOption screenRevisionOption(
+            QStringLiteral( "screen-revision" ),
+            QStringLiteral( "Screen revision of the page being continued." ), QStringLiteral( "n" ) );
+        const QCommandLineOption firstCellOption(
+            QStringLiteral( "first-cell" ), QStringLiteral( "First terminal cell of a page." ),
+            QStringLiteral( "n" ) );
+        const QCommandLineOption cellCountOption(
+            QStringLiteral( "cell-count" ),
+            QStringLiteral( "Terminal cells per page (1 to 16384, default 200)." ),
+            QStringLiteral( "n" ) );
+        const QCommandLineOption columnsOption(
+            QStringLiteral( "columns" ), QStringLiteral( "Terminal columns (1 to 1000)." ),
+            QStringLiteral( "n" ) );
+        const QCommandLineOption rowsOption( QStringLiteral( "rows" ),
+                                             QStringLiteral( "Terminal rows (1 to 500)." ),
+                                             QStringLiteral( "n" ) );
         const QCommandLineOption enabledOption(
             QStringLiteral( "enabled" ), QStringLiteral( "Enable the requested toggle action." ) );
         const QCommandLineOption disabledOption(
@@ -1826,6 +1892,12 @@ private:
         parser.addOption( keepResultsOption );
         parser.addOption( enabledOption );
         parser.addOption( disabledOption );
+        for ( const auto* option :
+              { &terminalModeOption, &endpointIdOption, &connectionGenerationOption,
+                &attachmentIdOption, &screenRevisionOption, &firstCellOption, &cellCountOption,
+                &columnsOption, &rowsOption } ) {
+            parser.addOption( *option );
+        }
         parser.addOption( baudOption );
         parser.addOption( dataBitsOption );
         parser.addOption( parityOption );
@@ -2169,6 +2241,73 @@ private:
             }
             return true;
         };
+
+        {
+            const QList<const QCommandLineOption*> terminalOptions{
+                &terminalModeOption, &endpointIdOption,  &connectionGenerationOption,
+                &attachmentIdOption, &screenRevisionOption, &firstCellOption,
+                &cellCountOption,    &columnsOption,     &rowsOption };
+            const bool anyTerminalOption
+                = std::any_of( terminalOptions.cbegin(), terminalOptions.cend(),
+                               [ &parser ]( const QCommandLineOption* option ) {
+                                   return parser.isSet( *option );
+                               } );
+            if ( anyTerminalOption && !isCommanderTerminalAction( *action ) ) {
+                result.output_message = formatParserError(
+                    parser, QStringLiteral( "Terminal options are only valid for the terminal "
+                                            "commands, not for %1." )
+                                .arg( actionName ) );
+                return result;
+            }
+            if ( isCommanderTerminalAction( *action ) ) {
+                QVariantMap fields;
+                const auto put = [ & ]( const QCommandLineOption& option, const char* key,
+                                        bool numeric ) {
+                    if ( !parser.isSet( option ) )
+                        return;
+                    const auto value = parser.value( option ).trimmed();
+                    bool ok = false;
+                    const auto number = value.toLongLong( &ok );
+                    fields.insert( QLatin1String( key ),
+                                   numeric && ok ? QVariant( number ) : QVariant( value ) );
+                };
+                put( terminalModeOption, "mode", false );
+                put( endpointIdOption, "endpoint_id", false );
+                put( connectionGenerationOption, "connection_generation", false );
+                put( attachmentIdOption, "attachment_id", false );
+                put( screenRevisionOption, "revision", false );
+                put( firstCellOption, "first_cell", true );
+                put( cellCountOption, "cell_count", true );
+                put( columnsOption, "columns", true );
+                put( rowsOption, "rows", true );
+                QString terminalError;
+                const auto parsed = commanderTerminalFieldsFromVariantMap( fields, &terminalError );
+                if ( !parsed ) {
+                    result.output_message = formatParserError( parser, terminalError );
+                    return result;
+                }
+                request.terminal = *parsed;
+                if ( !validateTabSelector( actionName, false ) ) {
+                    return result;
+                }
+                const bool toggle = parser.isSet( enabledOption ) || parser.isSet( disabledOption );
+                if ( *action == CommanderAction::SetTerminalAutomationPermission ) {
+                    request.enabled = parseOptionalBoolean( parser, enabledOption, disabledOption );
+                    if ( !request.enabled.has_value() ) {
+                        result.output_message = formatParserError(
+                            parser, QStringLiteral( "%1 requires --enabled or --disabled." )
+                                        .arg( actionName ) );
+                        return result;
+                    }
+                }
+                else if ( toggle ) {
+                    result.output_message = formatParserError(
+                        parser, QStringLiteral( "%1 does not accept --enabled or --disabled." )
+                                    .arg( actionName ) );
+                    return result;
+                }
+            }
+        }
 
         switch ( *action ) {
         case CommanderAction::SplitPane:
@@ -2837,6 +2976,13 @@ private:
                 return result;
             }
             request.commentText = request.commentText.trimmed();
+            break;
+        case CommanderAction::GetTerminalState:
+        case CommanderAction::GetTerminalScreen:
+        case CommanderAction::SetTerminalMode:
+        case CommanderAction::ResizeTerminal:
+        case CommanderAction::SetTerminalAutomationPermission:
+            // Parsed and validated above, before this switch.
             break;
         case CommanderAction::None:
             break;

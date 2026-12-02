@@ -196,6 +196,14 @@ def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             continue
+        if case.get("kind") == "terminal-readonly":
+            from workbench_terminal import exercise_terminal
+
+            results.append(exercise_terminal(cli, command, catalog, artifacts))
+            (artifacts / "case-results.json").write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            continue
         if case.get("kind") == "pane-operations":
             from workbench_panes import exercise_panes
 
@@ -305,7 +313,7 @@ def main(arguments=None):
         cases = select_cases(args.task)
         setup_payload = None
         kinds = {case.get("kind") for case in cases}
-        if kinds & {"plugin-views", "pane-operations", "u15-docks", "u15b-sources",
+        if kinds & {"plugin-views", "pane-operations", "terminal-readonly", "u15-docks", "u15b-sources",
                     "e15a-repositories", "e17-tooltips", "e17-menus", "e17-choices",
                     "e17-tables", "e17-trees", "e17-layout"}:
             import os

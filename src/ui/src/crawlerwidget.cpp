@@ -858,6 +858,27 @@ void CrawlerWidget::goToLine()
 //
 // Protected functions
 //
+void CrawlerWidget::setTerminalView( QWidget* view )
+{
+    if ( terminalView_ == view ) {
+        return;
+    }
+    if ( terminalView_ ) {
+        terminalView_->hide();
+        terminalView_->deleteLater();
+    }
+    terminalView_ = view;
+    if ( view != nullptr ) {
+        const auto at = indexOf( logMainView_ );
+        insertWidget( at < 0 ? 0 : at, view );
+        logMainView_->hide();
+        view->show();
+    }
+    else if ( logMainView_ != nullptr ) {
+        logMainView_->show();
+    }
+}
+
 void CrawlerWidget::doSetData( std::shared_ptr<LogData> logData,
                                std::shared_ptr<LogFilteredData> filteredData )
 {
