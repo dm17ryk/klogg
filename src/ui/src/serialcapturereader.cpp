@@ -68,6 +68,8 @@ terminal::RxDeliveryPtr Admission::next()
     delivery->offset = offset_;
     delivery->bytes = std::move( pending_.front() );
     pending_.pop_front();
+    // Topped-up chunks may have grown a larger buffer; hand over exact-size storage.
+    delivery->bytes.squeeze();
     const auto size = delivery->bytes.size();
     pendingBytes_ -= size;
     inFlightBytes_ = size;
