@@ -272,6 +272,15 @@ TEST_CASE( "A form's edit of a pack item writes only what changed", "[packitemfo
     CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "a" );
     CHECK( steps.at( 2 ).toObject().value( "x_extension" ).toString() == "b" );
 
+    // A step deleted and another added in its place (same length) takes none of its keys.
+    auto replaced = stepsBefore;
+    replaced[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 5, 0 ), step( 3, 0 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( withSteps, stepsBefore, replaced ) );
+    REQUIRE( steps.size() == 2 );
+    CHECK_FALSE( steps.at( 0 ).toObject().contains( "x_extension" ) );
+    CHECK( steps.at( 0 ).toObject().value( "action_id" ).toInt() == 5 );
+    CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "b" );
+
     // A changed step that also moved is the form's alone: no other step's keys.
     auto swapped = stepsBefore;
     swapped[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 3, 0 ), step( 7, 5 ) } } };

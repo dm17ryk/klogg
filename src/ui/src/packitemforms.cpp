@@ -136,11 +136,30 @@ QVariantMap withoutOrder( QVariantMap map )
 }
 QJsonValue valueWithEdit( const QJsonValue& stored, const QVariant& before, const QVariant& after );
 
+// Whether an element changed in its place is still the same one, not one deleted and another added
+// at its index: an object with the same identifying value (a step's action, a parameter field's
+// name, a choice's value...). Without one the element's identity is unknown, and it is not merged.
+bool sameElement( const QVariant& before, const QVariant& after )
+{
+    if ( before.typeId() != QMetaType::QVariantMap || after.typeId() != QMetaType::QVariantMap ) {
+        return false;
+    }
+    const auto old = before.toMap();
+    const auto now = after.toMap();
+    for ( const auto* key : { "id", "name", "action_id", "value", "label" } ) {
+        const auto name = QLatin1String( key );
+        if ( old.contains( name ) ) {
+            return now.contains( name ) && now.value( name ) == old.value( name );
+        }
+    }
+    return false;
+}
+
 // A list the form changed (steps, parameter fields, choices): an element it did not change, also
 // one moved, stays as stored. An element changed in its place keeps the keys the form does not
-// know, but only when the list kept its length and nothing moved, so that each changed element is
-// surely the one stored at its index; otherwise a changed or new element is the form's alone, and
-// never takes another element's keys (Codex review of #270). Only a stored list that matches the
+// know, but only when the list kept its length, nothing moved and it is still the same element
+// (sameElement), so that it is surely the one stored at its index; otherwise a changed or new
+// element is the form's alone, and never takes another element's keys (Codex review of #270). Only a stored list that matches the
 // form's (one element each) is merged; otherwise the form's list is written.
 QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
                           const QVariantList& after )
@@ -168,7 +187,7 @@ QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
         if ( source.at( index ) >= 0 ) {
             result.append( stored.at( source.at( index ) ) );
         }
-        else if ( inPlace ) {
+        else if ( inPlace && sameElement( before.at( index ), element ) ) {
             result.append( valueWithEdit( stored.at( index ), before.at( index ), element ) );
         }
         else {
