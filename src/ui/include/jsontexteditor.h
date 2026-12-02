@@ -22,6 +22,11 @@ QVariantMap parseJsonObjectText( const QString& text, QString* error );
 // `map` as indented JSON text.
 QString jsonObjectText( const QVariantMap& map );
 
+// Opens a file in the external editor (the system's editor for it). Replaceable, for tests that
+// play the external editor; an empty function restores the system's.
+using ExternalEditorOpener = std::function<bool( const QString& path )>;
+void setExternalEditorOpener( ExternalEditorOpener opener );
+
 // Opens the JSON editor on `text`. Apply runs `check` on the edited text: an error keeps the
 // editor open with the message; none closes it and returns the text. Cancel returns nothing.
 std::optional<QString> editJsonText( QWidget* parent, const QString& title, const QString& text,

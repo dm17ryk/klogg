@@ -1,7 +1,9 @@
 #pragma once
 
 #include "actionsconfig.h"
+#include "highlighterset.h"
 #include "pluginsandpacks.h"
+#include <optional>
 #include <QJsonObject>
 #include <QVariantMap>
 #include <QVector>
@@ -20,6 +22,16 @@ void editPackAction( QWidget* parent, Executor executor, const QString& packId,
 void editPackResponse( QWidget* parent, Executor executor, const QString& packId,
                        const QString& packName, const QString& path,
                        const QVector<ActionDefinition>& actions );
+
+// `path` is highlights/<id>.set: the set in the highlighter set editor, with History...,
+// Reset to Pack Version and Edit as Text... (the item's stored text in the pack item editor).
+void editPackHighlighterSet( QWidget* parent, Executor executor, const QString& packId,
+                             const QString& packName, const QString& path );
+// A highlighter set as a pack stores it (highlights/<id>.set), and back; empty or nothing, with
+// `error`, when it cannot be converted. Both go through the highlighters file Export writes.
+QByteArray highlighterSetText( const HighlighterSet& set, QString* error );
+std::optional<HighlighterSet> highlighterSetFromText( const QByteArray& text, const QString& path,
+                                                      QString* error );
 
 // The stored item with the form's edit: `stored` with what changed from `before` to `after` (the
 // form's item as the converters write it, before and after the edit) written over it, and what

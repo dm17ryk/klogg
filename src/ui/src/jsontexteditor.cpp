@@ -32,7 +32,17 @@ QPushButton* addButton( QBoxLayout* row, QWidget* parent, const QString& text, c
     row->addWidget( button );
     return button;
 }
+ExternalEditorOpener& externalEditorOpener()
+{
+    static ExternalEditorOpener opener;
+    return opener;
+}
 } // namespace
+
+void setExternalEditorOpener( ExternalEditorOpener opener )
+{
+    externalEditorOpener() = std::move( opener );
+}
 
 bool writeEditedTextFile( const QString& path, const QString& text )
 {
@@ -119,7 +129,11 @@ std::optional<QString> editJsonText( QWidget* parent, const QString& title, cons
             QMessageBox::warning( &dialog, title, tr( "Cannot write the file for the editor." ) );
             return;
         }
-        QDesktopServices::openUrl( QUrl::fromLocalFile( externalFile ) );
+        const auto& opener = externalEditorOpener();
+        if ( !( opener ? opener( externalFile )
+                       : QDesktopServices::openUrl( QUrl::fromLocalFile( externalFile ) ) ) ) {
+            QMessageBox::warning( &dialog, title, tr( "Cannot open the external editor." ) );
+        }
         reload->setEnabled( true );
     } );
     QObject::connect( reload, &QPushButton::clicked, &dialog, [ & ] {

@@ -938,8 +938,11 @@ Highlighters menu shows pack sets as "<name> (<pack name>)" and follows `PackHig
 the Highlighters dialog lists them after the user's, read only (the set editor disabled), marked
 "replaced by your set" when a set of the user's has the id, with **Copy to My Highlighters** (a
 set of the user's with the same id, which stays active if the pack's was; removing that copy lists
-the pack's set again, still active if the copy was), **Edit...** (the pack
-item editor on `highlights/<id>.set`) and **Packs...**. `get_plugins` counts a pack's
+the pack's set again, still active if the copy was), **Edit...** (#257: the set
+in the same set editor as the user's, `pluginsui::editPackHighlighterSet`, read from and saved to
+`highlights/<id>.set` through the highlighters file Export writes, with **History...**, **Reset to
+Pack Version** and **Edit as Text...** for the pack item editor; a set the editor cannot read opens
+as text) and **Packs...**. `get_plugins` counts a pack's
 `highlighterSets`. Stores written before E16c kept the filters and highlighters files as they
 are, under `files/<path>`: every read of a store commit converts such a file to its items, with the
 commit's own manifest and any edit made to the file (`packcanonical::fromLegacyDocuments`), so

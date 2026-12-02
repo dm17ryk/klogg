@@ -16,12 +16,17 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include <functional>
 
 #include "actioneditdialog.h"
+#include "highlighterset.h"
+#include "jsontexteditor.h"
+#include "packcanonical.h"
 #include "packitemforms.h"
 #include "pluginmanager.h"
 #include "responseeditdialog.h"
@@ -42,29 +47,35 @@ constexpr auto ActionsJson = R"json({ "version": 4,
                    "response": { "steps": [ { "action_id": 7, "delay_ms": 0 },
                                             { "action_id": 3, "delay_ms": 0 } ] } } ] })json";
 
-QString writePackage( const QString& folder )
+// A pack of `version` with an actions file or a highlighters file (`kind`: "actions" or
+// "highlights").
+QString writePackage( const QString& folder, const QString& version = QStringLiteral( "1.0.0" ),
+                      const QByteArray& document = ActionsJson,
+                      const QString& kind = QStringLiteral( "actions" ) )
 {
     REQUIRE( QDir().mkpath( folder ) );
+    const auto file = kind == "actions" ? QStringLiteral( "actions.json" )
+                                        : QStringLiteral( "highlights.conf" );
     const QJsonObject manifest{ { "id", PackId },
                                 { "name", "Example actions" },
-                                { "version", "1.0.0" },
+                                { "version", version },
                                 { "protocol_version", 1 },
                                 { "kind", "config-pack" },
                                 { "pack_format", 1 },
-                                { "content", QJsonObject{ { "actions", "actions.json" } } } };
+                                { "content", QJsonObject{ { kind, file } } } };
     const auto write = [ &folder ]( const QString& name, const QByteArray& bytes ) {
-        QFile file( folder + '/' + name );
-        REQUIRE( file.open( QIODevice::WriteOnly ) );
-        file.write( bytes );
+        QFile written( folder + '/' + name );
+        REQUIRE( written.open( QIODevice::WriteOnly ) );
+        written.write( bytes );
     };
     write( "plugin.json", QJsonDocument( manifest ).toJson() );
-    write( "actions.json", ActionsJson );
+    write( file, document );
     return folder;
 }
 
 void installPack( PluginManager& manager, const QString& folder )
 {
-    const auto started = manager.manage( "install", {}, { { "path", writePackage( folder ) } } );
+    const auto started = manager.manage( "install", {}, { { "path", folder } } );
     REQUIRE( started.ok() );
     const auto jobId = started.payload.value( "jobId" ).toString();
     QElapsedTimer timer;
@@ -276,7 +287,7 @@ TEST_CASE( "A pack's response and action open in their form and save to the pack
     QTemporaryDir root;
     REQUIRE( root.isValid() );
     PluginManager manager( root.filePath( "data" ), root.filePath( "none" ) );
-    installPack( manager, root.filePath( "package" ) );
+    installPack( manager, writePackage( root.filePath( "package" ) ) );
     const auto executor = executorFor( manager );
     const auto original = stored( manager, ResponsePath );
     REQUIRE( original.value( "name" ).toString() == "After boot" );
@@ -381,6 +392,23 @@ TEST_CASE( "A pack's response and action open in their form and save to the pack
     pluginsui::editPackAction( nullptr, executor, PackId, "Example actions", ActionPath );
     CHECK( stored( manager, ActionPath ).value( "name" ).toString() == "Status, edited" );
     CHECK( stored( manager, ActionPath ).value( "id" ).toInt() == 7 );
+
+    // A form edit stays when the pack is updated: the new version's other changes merge with it.
+    whenOpen( "responseEditDialog", [ & ]( QWidget* dialog ) {
+        nameField( dialog, "responseNameEdit" )->setText( "After boot, mine" );
+        standardButton( dialog, QDialogButtonBox::Ok )->click();
+    } );
+    pluginsui::editPackResponse( nullptr, executor, PackId, "Example actions", ResponsePath,
+                                 packActions() );
+    REQUIRE( stored( manager, ResponsePath ).value( "name" ).toString() == "After boot, mine" );
+    auto next = QString::fromUtf8( ActionsJson );
+    next.replace( "\"boot done\"", "\"boot complete\"" );
+    installPack( manager,
+                 writePackage( root.filePath( "package2" ), "1.1.0", next.toUtf8() ) );
+    const auto updated = stored( manager, ResponsePath );
+    CHECK( updated.value( "name" ).toString() == "After boot, mine" );
+    CHECK( updated.value( "match" ).toObject().value( "value" ).toString() == "boot complete" );
+    CHECK( stored( manager, ActionPath ).value( "name" ).toString() == "Status, edited" );
 }
 
 TEST_CASE( "Edit as JSON loads the edited text into the form", "[packitemforms][E16]" )
@@ -419,12 +447,36 @@ TEST_CASE( "Edit as JSON loads the edited text into the form", "[packitemforms][
     } );
     buttonIn( &dialog, "actionEditJsonButton" )->click();
     CHECK( nameField( &dialog, "actionNameEdit" )->text() == "From JSON" );
+    // The external editor: the item's JSON in a file, then Reload From External Editor and Apply.
+    QString openedFile;
+    setExternalEditorOpener( [ &openedFile ]( const QString& path ) {
+        openedFile = path;
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::ReadWrite ) );
+        const auto json = QString::fromUtf8( file.readAll() );
+        CHECK( json.contains( "\"From JSON\"" ) );
+        file.resize( 0 );
+        file.write( QString( json ).replace( "\"From JSON\"", "\"From outside\"" ).toUtf8() );
+        return true;
+    } );
+    whenOpen( "jsonTextEditor", []( QWidget* editor ) {
+        CHECK_FALSE( buttonIn( editor, "jsonTextEditorReload" )->isEnabled() );
+        buttonIn( editor, "jsonTextEditorExternal" )->click();
+        buttonIn( editor, "jsonTextEditorReload" )->click();
+        auto* text = editor->findChild<QPlainTextEdit*>( "jsonTextEditorText" );
+        CHECK( text->toPlainText().contains( "\"From outside\"" ) );
+        buttonIn( editor, "jsonTextEditorApply" )->click();
+    } );
+    buttonIn( &dialog, "actionEditJsonButton" )->click();
+    setExternalEditorOpener( {} );
+    CHECK( openedFile.endsWith( ".json" ) );
+    CHECK( nameField( &dialog, "actionNameEdit" )->text() == "From outside" );
     // OK keeps the id and the place in the list.
     whenOpen( "actionEditDialog", []( QWidget* shown ) {
         standardButton( shown, QDialogButtonBox::Ok )->click();
     } );
     REQUIRE( dialog.exec() == QDialog::Accepted );
-    CHECK( dialog.action().name == "From JSON" );
+    CHECK( dialog.action().name == "From outside" );
     CHECK( dialog.action().id == 5 );
     CHECK( dialog.action().order == 2 );
 
@@ -448,4 +500,80 @@ TEST_CASE( "Edit as JSON loads the edited text into the form", "[packitemforms][
     REQUIRE( responseDialog.exec() == QDialog::Accepted );
     CHECK( responseDialog.response().match.value == "booted" );
     CHECK( responseDialog.response().id == 4 );
+}
+
+TEST_CASE( "A pack's highlighter set opens in the set editor and saves to the pack",
+           "[packitemforms][E16]" )
+{
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    // A highlighters file as Export writes it, with one set of one rule.
+    auto set = HighlighterSet::createNewSet( QStringLiteral( "Errors" ) );
+    set.highlighters().append(
+        Highlighter( QStringLiteral( "ERROR" ), false, false, Qt::black, Qt::red ) );
+    const auto conf = root.filePath( "highlights.conf" );
+    {
+        QSettings settings( conf, QSettings::IniFormat );
+        HighlighterSetCollection collection;
+        collection.setHighlighterSets( { set } );
+        collection.saveToStorage( settings );
+    }
+    QFile confFile( conf );
+    REQUIRE( confFile.open( QIODevice::ReadOnly ) );
+    const auto document = confFile.readAll();
+    PluginManager manager( root.filePath( "data" ), root.filePath( "none" ) );
+    installPack( manager, writePackage( root.filePath( "package" ), "1.0.0", document,
+                                        QStringLiteral( "highlights" ) ) );
+    const auto executor = executorFor( manager );
+    const auto path = QStringLiteral( "highlights/%1.set" ).arg( packcanonical::encodeName( set.id() ) );
+    const auto original = manager.manage( "pack_read", PackId, { { "path", path } } )
+                              .payload[ "content" ]
+                              .toString();
+    REQUIRE( original.contains( "ERROR" ) );
+
+    // The stored text and the set convert both ways.
+    QString error;
+    const auto read = pluginsui::highlighterSetFromText( original.toUtf8(), path, &error );
+    REQUIRE( read );
+    CHECK( error.isEmpty() );
+    CHECK( read->id() == set.id() );
+    CHECK( read->name() == "Errors" );
+    CHECK( pluginsui::highlighterSetText( *read, &error )
+           == packcanonical::canonicalHighlightSet( original.toUtf8() ) );
+
+    // The set editor shows the pack's set; OK saves the edit to the pack.
+    whenOpen( "packHighlighterSetEditor", []( QWidget* dialog ) {
+        auto* note = dialog->findChild<QLabel*>( "packHighlighterSetNote" );
+        CHECK( ( note && note->text().contains( "Example actions" ) ) );
+        CHECK( buttonIn( dialog, "packItemHistoryButton" )->isVisible() );
+        CHECK( buttonIn( dialog, "packItemResetButton" )->isVisible() );
+        CHECK( buttonIn( dialog, "packHighlighterSetText" )->isVisible() );
+        auto* editor = dialog->findChild<QWidget*>( "packHighlighterSetEdit" );
+        REQUIRE( editor );
+        auto* name = editor->findChild<QLineEdit*>( "nameEdit" );
+        REQUIRE( name );
+        CHECK( name->text() == "Errors" );
+        name->clear();
+        QTest::keyClicks( name, QStringLiteral( "Errors, mine" ) );
+        standardButton( dialog, QDialogButtonBox::Ok )->click();
+    } );
+    pluginsui::editPackHighlighterSet( nullptr, executor, PackId, "Example actions", path );
+    const auto edited = manager.manage( "pack_read", PackId, { { "path", path } } )
+                            .payload[ "content" ]
+                            .toString();
+    CHECK( edited.contains( "Errors, mine" ) );
+    CHECK( edited.contains( "ERROR" ) );
+
+    // Edit as Text... closes the set editor and opens the item's text in the pack item editor.
+    bool textOpened = false;
+    whenOpen( "packHighlighterSetEditor", [ &textOpened ]( QWidget* dialog ) {
+        whenOpen( "packItemEditor", [ &textOpened ]( QWidget* editor ) {
+            auto* text = editor->findChild<QPlainTextEdit*>( "packItemEditorText" );
+            textOpened = text && text->toPlainText().contains( "Errors, mine" );
+            buttonIn( editor, "packItemEditorClose" )->click();
+        } );
+        buttonIn( dialog, "packHighlighterSetText" )->click();
+    } );
+    pluginsui::editPackHighlighterSet( nullptr, executor, PackId, "Example actions", path );
+    CHECK( textOpened );
 }

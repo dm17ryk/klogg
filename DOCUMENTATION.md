@@ -223,7 +223,8 @@ the Predefined Filters dialog after yours, read only: **Copy to My Filters** mak
 Plugins and Packs window. Pack highlighter sets work the same way: the Highlighters menu lists
 them as "<name> (<pack>)" and you turn them on and off like your own (which sets are on stays your
 choice, also across pack updates); the Highlighters dialog shows them after yours, read only, with
-**Copy to My Highlighters**, **Edit…** and **Packs…**. Pack actions and automatic responses follow
+**Copy to My Highlighters**, **Edit…** (the pack's set in the same set editor as yours, saved in the
+pack, with **History…**, **Reset to Pack Version** and **Edit as Text…**) and **Packs…**. Pack actions and automatic responses follow
 yours in the Actions and Responses windows as "<name> (<pack>)", read only: **Copy to My Actions**
 and **Copy to My Responses** make your own copies (a response's copy brings the actions it runs),
 **Edit** opens the pack's item in the same **Edit Action** or **Edit Response** form as your own
