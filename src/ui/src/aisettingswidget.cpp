@@ -247,6 +247,10 @@ void AiSettingsWidget::build()
                 ? QString{}
                 : tr( "Not valid, skipped: %1" ).arg( redactor.invalidRules().join( ", " ) ) );
     } );
+    // The timeout and the answer length are part of what a test uses as well.
+    for ( auto* spin : { timeoutSpin_, maxTokensSpin_ } ) {
+        connect( spin, QOverload<int>::of( &QSpinBox::valueChanged ), this, changed );
+    }
     connect( testButton_, &QPushButton::clicked, this, &AiSettingsWidget::testConnection );
     connect( forgetKeyButton_, &QPushButton::clicked, this, &AiSettingsWidget::forgetKey );
 }
@@ -549,6 +553,8 @@ void AiSettingsWidget::forgetKey()
 {
     const auto settings = current();
     const auto kind = settings.kind;
+    // A running test may be using the key that goes away: its result would no longer apply.
+    invalidateTest();
     keyEditFor( kind )->clear();
     const auto alive = alive_;
     AiService::instance().beginKeyUpdate();

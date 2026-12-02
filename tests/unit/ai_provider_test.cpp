@@ -14,6 +14,7 @@
 #include <QNetworkProxy>
 #include <QPushButton>
 #include <QSettings>
+#include <QSpinBox>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -828,6 +829,18 @@ TEST_CASE( "ai settings page drops a test when the key changes", "[ai][ui]" )
     CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
     // The new key can be tested right away.
     CHECK( page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->isEnabled() );
+
+    // A timeout change or "Forget stored key" also drops a running test.
+    auto* test = page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) );
+    test->click();
+    page.findChild<QSpinBox*>( QStringLiteral( "aiTimeoutSpin" ) )->setValue( 42 );
+    CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
+    key->clear();
+    test->click();
+    page.findChild<QPushButton*>( QStringLiteral( "aiForgetKeyButton" ) )->click();
+    waitUntil( [] { return false; }, 50 );
+    CHECK( finished == 0 );
+    CHECK_FALSE( page.testResultText().contains( QStringLiteral( "Connected" ) ) );
     waitUntil( [] { return false; }, 50 );
     CHECK( finished == 0 );
 }
