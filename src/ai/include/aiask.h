@@ -44,6 +44,10 @@ struct ScopeLines {
 // Reads the 0-based inclusive line ranges through `read(first, count)` (0-based) and stops once the raw
 // text exceeds `maxBytes` (the line that crosses it is not kept).
 using LineReader = std::function<std::vector<QString>( quint64 first, quint64 count )>;
+
+// The raw text to read for a scope with this size cap: more than the cap, because redaction runs
+// first and can shrink lines (a long secret becomes <SECRET>); the cap applies to what is sent.
+qint64 readBudgetFor( qint64 maxSendBytes );
 ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, quint64>>& ranges,
                       const LineReader& read, qint64 maxBytes );
 

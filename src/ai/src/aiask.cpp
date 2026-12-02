@@ -16,6 +16,13 @@ bool scope::isValid( const QString& kind )
     return kind == Selection || kind == Visible || kind == Tab || kind == Search;
 }
 
+qint64 readBudgetFor( qint64 maxSendBytes )
+{
+    constexpr qint64 MinReadBytes = 4 * 1024 * 1024;
+    constexpr qint64 MaxReadBytes = 64 * 1024 * 1024;
+    return std::min( std::max( maxSendBytes * 8, MinReadBytes ), MaxReadBytes );
+}
+
 ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, quint64>>& ranges,
                       const LineReader& read, qint64 maxBytes )
 {

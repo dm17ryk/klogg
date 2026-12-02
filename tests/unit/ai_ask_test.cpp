@@ -160,6 +160,18 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
            != buildPreview( scope, "why?", settings, "cloud|https://api.anthropic.com|anthropic|m" )
                   .digest );
 
+    // The cap applies after redaction: a long secret that shrinks to <SECRET> still fits.
+    const std::vector<QString> secretLine{ "password=" + QString( 3000, QLatin1Char( 'x' ) ) };
+    AskSettings small;
+    small.maxSendBytes = AskSettings::MinMaxSendBytes;
+    const auto secretPreview = buildPreview(
+        readScope( scope::Tab, { { 0, 0 } }, readerOf( secretLine ),
+                   readBudgetFor( small.maxSendBytes ) ),
+        "why?", small );
+    CHECK( secretPreview.sentLines.size() == 1 );
+    CHECK( secretPreview.text == "L1: password=<SECRET>\n" );
+    CHECK( readBudgetFor( small.maxSendBytes ) > small.maxSendBytes );
+
     const auto map = previewToVariantMap( preview, false );
     CHECK_FALSE( map.contains( "text" ) );
     CHECK( map.value( "partial" ).toBool() );
@@ -327,6 +339,16 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
         waitFor( [] { return false; }, 50 );
         CHECK( counting->reads == 2 );
         service.cancel( unblocked );
+
+        // An ask that waited for a key is not sent when the destination changed meanwhile.
+        service.beginKeyUpdate();
+        const auto moved = service.startAsk( preview, &error );
+        auto elsewhere = local;
+        elsewhere.localModel = QStringLiteral( "another-model" );
+        configuration.setSettings( elsewhere );
+        service.endKeyUpdate( AiKeyStore::slotFor( elsewhere, ProviderKind::LocalEndpoint ) );
+        REQUIRE( waitFor( [ & ] { return !service.isRunning( moved ); } ) );
+        CHECK( service.history().find( moved )->error.contains( "changed after the preview" ) );
 
         configuration.setSettings( savedSettings );
         service.setKeyStore( std::make_unique<MemoryAiKeyStore>() );

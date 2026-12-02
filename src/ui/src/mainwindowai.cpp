@@ -14,6 +14,8 @@
 
 #include <QAction>
 
+#include <algorithm>
+
 using namespace cilogg::ai;
 
 namespace {
@@ -55,6 +57,16 @@ void MainWindow::createAiAsk()
             aiAskDock_->refreshPreview();
         }
     } );
+    // A tab that was still loading when it became current is previewed once it is ready.
+    signalMux_.connect( SIGNAL( loadingFinished( LoadingStatus ) ), this,
+                        SLOT( refreshAiPreview() ) );
+}
+
+void MainWindow::refreshAiPreview()
+{
+    if ( aiAskDock_ && aiAskDock_->isVisible() ) {
+        aiAskDock_->refreshPreview();
+    }
 }
 
 void MainWindow::updateAiAvailability()
@@ -213,7 +225,7 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
             const auto read = logData->getLines( LineNumber( first ), LinesCount( count ) );
             return std::vector<QString>( read.begin(), read.end() );
         },
-        askSettings.maxSendBytes );
+        readBudgetFor( askSettings.maxSendBytes ) );
     lines.tabId = tabId;
     lines.tabName = paneArea_->tabDisplayNameAt( index );
     const auto preview = buildPreview( lines, question, askSettings, service.destination() );

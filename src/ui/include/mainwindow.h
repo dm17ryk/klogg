@@ -249,6 +249,8 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     void showRegexLabForSelection();
     // Ask AI (#261) from the log view context menu.
     void showAiAskForSelection();
+    // The current tab finished loading: preview it again if the Ask AI panel is open.
+    void refreshAiPreview();
     void sendToScratchpad( QString );
     void replaceDataInScratchpad( QString );
     void sendToPreview( QString rawLine, QString previewNameOrAuto );

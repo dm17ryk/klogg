@@ -210,9 +210,18 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     const auto request = askRequest( preview );
     running_.insert( id, [] {} );
     QPointer<AiService> self( this );
-    withProvider( [ self, id, request ]( std::shared_ptr<AiProvider> provider, QString reason ) {
+    // The preview was approved for this destination; if the settings change before the provider
+    // is ready (e.g. while a key is being stored), nothing is sent.
+    const auto approved = destination();
+    withProvider( [ self, id, request, approved ]( std::shared_ptr<AiProvider> provider,
+                                                   QString reason ) {
         if ( !self || !self->running_.contains( id ) ) {
             return;
+        }
+        if ( provider && self->destination() != approved ) {
+            provider.reset();
+            reason = QStringLiteral( "The AI provider settings changed after the preview. "
+                                     "Preview again before sending." );
         }
         if ( !provider ) {
             ChatResult failed;
