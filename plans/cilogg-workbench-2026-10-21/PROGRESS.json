@@ -126,7 +126,7 @@
       "executionMode": "independent_preparation",
       "applicationConsumer": false,
       "plannedApplicationConsumer": true,
-      "state": "plan_reviewed_pending_integration",
+      "state": "plan_merged",
       "implementationStatus": "not_started",
       "scope": "Plan bounded read-only emulator attachment to the existing checked serial owner with same-window GUI and Commander/CLI/native-MCP/Python parity; no input, new endpoint or canonical recorder/transcript acceptance.",
       "branch": "codex/terminal-owner-model",
@@ -394,7 +394,9 @@
         "productBuildRun": false,
         "terminalRuntimeRun": false,
         "gitNexus": "Staged detection completed:4 documentation symbols,0 affected processes,LOW graph risk; FTS unavailable; no full source-index refresh claimed"
-      }
+      },
+      "planPullRequest": "https://github.com/dm17ryk/klogg/pull/101",
+      "planMergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3"
     },
     "parallelWorkstreams": {
       "authority": "User2026-11-06: we can continue TShark and Terminal in parallel",
@@ -1698,16 +1700,16 @@
       "slices": []
     },
     "D01": {
-      "status": "in_progress",
+      "status": "planned",
       "commit": null,
-      "pullRequest": "https://github.com/dm17ryk/klogg/pull/99",
+      "pullRequest": null,
       "evidence": [
         "slices/D01a-communication-contracts.md",
         "slices/D01b-shared-writer.md",
         "slices/D01c-existing-owner-adapter.md"
       ],
       "limitations": [
-        "D01a to D01c are merged behind KLOGG_SHARED_SERIAL_WRITER (default OFF). Other transports, the canonical retained-byte recorder and public stream operations remain open D01 work."
+        "Formal D01 stays planned. D01a to D01c are merged as preparation behind KLOGG_SHARED_SERIAL_WRITER (default OFF); other transports, the canonical retained-byte recorder and public stream operations remain open."
       ],
       "slices": [
         {
@@ -2960,16 +2962,16 @@
       "slices": []
     },
     "UT00": {
-      "status": "in_progress",
+      "status": "planned",
       "commit": null,
-      "pullRequest": "https://github.com/dm17ryk/klogg/pull/94",
+      "pullRequest": null,
       "evidence": [
         "../../docs/workbench/ut00-terminal-baseline.md",
         "../../docs/workbench/ut00a-observations.json",
         "slices/UT00a-terminal-baseline.md"
       ],
       "limitations": [
-        "UT00a (documentation/ownership baseline) is merged; the formal UT00 MD06 hard dependency stays open, so UT00 is not complete."
+        "Formal UT00 stays planned: its MD06 hard dependency is open. Only the UT00a preparation slice is merged."
       ],
       "slices": [
         {
@@ -2992,9 +2994,9 @@
       ]
     },
     "UT01": {
-      "status": "in_progress",
+      "status": "planned",
       "commit": null,
-      "pullRequest": "https://github.com/dm17ryk/klogg/pull/95",
+      "pullRequest": null,
       "evidence": [
         "slices/UT01a-terminal-model.md",
         "../../src/terminal/terminalemulator.h",
@@ -3002,7 +3004,7 @@
         "../../tests/terminal/vterm_bounds_test.cpp"
       ],
       "limitations": [
-        "UT01a (pinned libvterm 0.3.3 with bounds patches and the bounded QtCore screen model behind KLOGG_ENABLE_TERMINAL, default OFF) is merged. Scrollback, renderer and key encoding for live input stay with later UT slices; UT01 acceptance needs UT12 platform evidence."
+        "UT01a (pinned libvterm 0.3.3 with bounds patches and the bounded QtCore screen model behind KLOGG_ENABLE_TERMINAL, default OFF) is merged as preparation; formal UT01 stays planned. Scrollback, renderer and key encoding for live input stay with later UT slices; UT01 acceptance needs UT12 platform evidence."
       ],
       "slices": [
         {
@@ -3020,14 +3022,14 @@
       ]
     },
     "UT02": {
-      "status": "in_progress",
+      "status": "planned",
       "commit": null,
-      "pullRequest": "https://github.com/dm17ryk/klogg/pull/101",
+      "pullRequest": null,
       "evidence": [
         "slices/UT02a-terminal-owner-attachment.md"
       ],
       "limitations": [
-        "Only the UT02a plan is merged (PR #101). The UT02a implementation (bounded RX attachment, read-only same-window inspection and the five Commander/CLI/native-MCP/Python operations) is next; canonical raw events and the derived transcript stay with formal UT02 and its F01/D01 dependencies."
+        "Formal UT02 stays planned: its UT01, F01 and D01 hard dependencies are not accepted. Only the UT02a preparation plan is merged (PR #101); the UT02a implementation is independent preparation that does not start formal UT02. Canonical raw events and the derived transcript stay with formal UT02."
       ],
       "slices": [
         {
@@ -3244,7 +3246,7 @@
     },
     "unifiedTerminal": {
       "date": "2026-11-04",
-      "state": "in_progress",
+      "state": "planned",
       "sourceName": "CILOGG_UNIFIED_TERMINAL_IMPLEMENTATION_TASK.md",
       "sourceSha256": "b2b1bd4261a88282f8384f634d2d7a641f4f4d3531acac018384047434d1ddca",
       "sourcePath": "../../doc/CILOGG_UNIFIED_TERMINAL_IMPLEMENTATION_TASK.md",
@@ -3270,7 +3272,7 @@
       "decisions": "libvterm, backend details, proposed names and numerical budgets remain recommendations to validate in UT00/UT01 and applicable platform cards.",
       "acceptance": "Direct input in the existing log window; serial, local shells and SSH all required; existing GUI/CLI/native-MCP/Python route and F01/D01 owners reused.",
       "runtimeEvidence": "None from this planning update; no terminal, transport, hardware, package or platform tests run.",
-      "reconciled20261202": "UT00a (#94), UT01a (#95), D01a (#96), D01b (#98), D01c (#99) and the UT02a plan (#101) are merged on master. Formal UT00-UT13 and D01 stay open; next is the UT02a implementation."
+      "reconciled20261202": "Preparation slices UT00a (#94), UT01a (#95), D01a (#96), D01b (#98), D01c (#99) and the UT02a plan (#101) are merged on master. Formal UT00-UT13 and D01 stay planned until their hard dependencies are accepted."
     }
   }
 }

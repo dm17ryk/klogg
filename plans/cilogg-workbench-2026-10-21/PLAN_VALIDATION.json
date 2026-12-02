@@ -1683,6 +1683,6 @@
         "mergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3"
       }
     },
-    "note": "UT00, UT01, UT02 and D01 move from planned to in progress; none is complete (UT00 still needs MD06, UT02 needs F01/D01 and its implementation). validate_plan.py reports the pre-existing E16 checklist issue owned by the E16 track; this change adds no new issue."
+    "note": "These are preparation slices: formal UT00, UT01, UT02 and D01 stay planned (UT00 needs MD06; UT02 needs accepted UT01, F01 and D01). validate_plan.py reports the pre-existing E16 checklist issue owned by the E16 track; this change adds no new issue."
   }
 }
