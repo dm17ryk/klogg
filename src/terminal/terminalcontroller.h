@@ -74,6 +74,7 @@ struct Advance {
 class TerminalController final {
 public:
     static constexpr int MaxChunkBytes = 65536;
+    static constexpr int MaxReasonLength = 64;
 
     TerminalController( Epoch epoch, QString attachmentId, Size size = {} );
     TerminalController( const TerminalController& ) = delete;
