@@ -19,6 +19,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSet>
+#include <algorithm>
 #include <optional>
 
 namespace pluginsui {
@@ -168,29 +169,47 @@ QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
     if ( stored.size() != before.size() ) {
         return QJsonArray::fromVariantList( after );
     }
-    // The unchanged elements first, each with the stored one at its own index when that one is
-    // equal (so of two equal elements each keeps its own keys), then with the first equal stored
-    // one not taken yet (a move).
+    // The unchanged elements first. In a list that kept its length, one equal to the stored one at
+    // its own index is that one (so of two equal elements each keeps its own keys).
     QVector<bool> used( before.size(), false );
     QVector<qsizetype> source( after.size(), -1 );
-    for ( qsizetype index = 0; index < after.size() && index < before.size(); ++index ) {
-        if ( before.at( index ) == after.at( index ) ) {
-            used[ index ] = true;
-            source[ index ] = index;
+    const bool sameLength = before.size() == after.size();
+    if ( sameLength ) {
+        for ( qsizetype index = 0; index < after.size(); ++index ) {
+            if ( before.at( index ) == after.at( index ) ) {
+                used[ index ] = true;
+                source[ index ] = index;
+            }
         }
     }
-    bool inPlace = before.size() == after.size();
+    // Then one found elsewhere (moved, or the list grew or shrank): it keeps stored keys only when
+    // which stored element it is does not matter, the stored elements equal to it being the same
+    // JSON. Otherwise (equal elements with different keys, one of them deleted or moved) which
+    // one it is cannot be known, and it is the form's alone (Codex review of #270).
+    bool inPlace = sameLength;
     for ( qsizetype index = 0; index < after.size(); ++index ) {
         if ( source.at( index ) >= 0 ) {
             continue;
         }
+        QVector<qsizetype> equal;
         for ( qsizetype candidate = 0; candidate < before.size(); ++candidate ) {
-            if ( !used.at( candidate ) && before.at( candidate ) == after.at( index ) ) {
-                used[ candidate ] = true;
-                source[ index ] = candidate;
-                inPlace = false;
-                break;
+            if ( before.at( candidate ) == after.at( index ) ) {
+                equal.append( candidate );
             }
+        }
+        if ( equal.isEmpty() ) {
+            continue; // changed or new
+        }
+        inPlace = false;
+        const auto identical
+            = std::all_of( equal.cbegin(), equal.cend(), [ & ]( qsizetype candidate ) {
+                  return stored.at( candidate ) == stored.at( equal.first() );
+              } );
+        const auto available = std::find_if( equal.cbegin(), equal.cend(),
+                                        [ &used ]( qsizetype candidate ) { return !used.at( candidate ); } );
+        if ( identical && available != equal.cend() ) {
+            used[ *available ] = true;
+            source[ index ] = *available;
         }
     }
     QJsonArray result;

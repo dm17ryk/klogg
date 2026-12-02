@@ -294,6 +294,15 @@ TEST_CASE( "A form's edit of a pack item writes only what changed", "[packitemfo
     CHECK( steps.at( 0 ).toObject().value( "delay_ms" ).toInt() == 100 );
     CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "second" );
 
+    // Deleting the first of two equal steps with different keys: which one is left cannot be
+    // known, so it takes neither's keys.
+    auto twinDeleted = twinsBefore;
+    twinDeleted[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 7, 0 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( twins, twinsBefore, twinDeleted ) );
+    REQUIRE( steps.size() == 1 );
+    CHECK_FALSE( steps.at( 0 ).toObject().contains( "x_extension" ) );
+    CHECK( steps.at( 0 ).toObject().value( "action_id" ).toInt() == 7 );
+
     // A step deleted and another added in its place (same length) takes none of its keys.
     auto replaced = stepsBefore;
     replaced[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 5, 0 ), step( 3, 0 ) } } };
