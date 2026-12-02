@@ -3022,13 +3022,13 @@ void MainWindow::editHighlighters()
                      LOG_DEBUG << "Registered highlight editor export: " << path;
                  }
              } );
-    // Pack highlighter sets are edited in place, and the packs managed, through the plugin
-    // controller (E16c2, design 4.5).
+    // Pack highlighter sets are edited in place in the set editor (E16c2, #257), and the packs
+    // managed, through the plugin controller (design 4.5).
     if ( pluginController_ ) {
         dialog.setPackItemEditor(
             [ this ]( QWidget* parent, const QString& packId, const QString& path ) {
                 if ( pluginController_ ) {
-                    pluginController_->editPackItem( parent, packId, path );
+                    pluginController_->editPackHighlighterSet( parent, packId, path );
                 }
             } );
         dialog.setPacksOpener( [ this, &dialog ] {

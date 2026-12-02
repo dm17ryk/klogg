@@ -57,6 +57,10 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginsourcesection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packeditors.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/packeditors.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/packitemforms.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/packitemforms.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/jsontexteditor.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/jsontexteditor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packexport.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/packexport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packexportdialog.h

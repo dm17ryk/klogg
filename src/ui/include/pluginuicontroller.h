@@ -31,6 +31,8 @@ public:
     QString actionSource() const;
     // The text editor of one item of a configuration pack (design 4.6).
     void editPackItem( QWidget* parent, const QString& packId, const QString& path );
+    // A pack's highlighter set in the set editor (#257), with Edit as Text for the text editor.
+    void editPackHighlighterSet( QWidget* parent, const QString& packId, const QString& path );
     // Packs... in a window of pack items (E16c): the Plugins and Packs window at its Installed
     // tab, over `parent` (a modal dialog would otherwise keep it from taking input).
     void openPacks( QWidget* parent );

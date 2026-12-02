@@ -29,6 +29,26 @@ echo "AppImage packaging: architecture=$ARCH tool=$LINUXDEPLOYQT_ARCH machine=$E
 # Avoid FUSE mounts for both linuxdeployqt and its nested appimagetool.
 export APPIMAGE_EXTRACT_AND_RUN=1
 
+# The pinned type2 runtime (#252): appimagetool would download it from GitHub on every run.
+# fetch_type2_runtime.sh puts it in place beforehand (CI restores it from its cache).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=type2-runtime.env
+source "$SCRIPT_DIR/type2-runtime.env"
+RUNTIME_DIR="${CILOGG_APPIMAGE_RUNTIME_DIR:-../appimage-runtime}"
+RUNTIME_FILE="$(readlink -f "$RUNTIME_DIR/runtime-$LINUXDEPLOYQT_ARCH" 2>/dev/null || true)"
+RUNTIME_SHA256_VAR="TYPE2_RUNTIME_SHA256_${LINUXDEPLOYQT_ARCH}"
+if [ -z "$RUNTIME_FILE" ] || [ ! -f "$RUNTIME_FILE" ]; then
+  echo "ERROR: AppImage runtime missing: $RUNTIME_DIR/runtime-$LINUXDEPLOYQT_ARCH." >&2
+  echo "Run packaging/linux/appimage/fetch_type2_runtime.sh $RUNTIME_DIR first." >&2
+  exit 1
+fi
+RUNTIME_SHA256="$(sha256sum "$RUNTIME_FILE" | cut -d' ' -f1)"
+if [ "$RUNTIME_SHA256" != "${!RUNTIME_SHA256_VAR}" ]; then
+  echo "ERROR: AppImage runtime $RUNTIME_FILE does not match type2-runtime $TYPE2_RUNTIME_RELEASE." >&2
+  exit 1
+fi
+echo "AppImage runtime: $RUNTIME_FILE (type2-runtime $TYPE2_RUNTIME_RELEASE)"
+
 QT_SQL_DRIVER_EXCLUDES="libqsqlibase.so,libqsqlmimer.so,libqsqlmysql.so,libqsqloci.so,libqsqlodbc.so,libqsqlpsql.so"
 QT_SQL_DRIVER_FILES=(libqsqlibase.so libqsqlmimer.so libqsqlmysql.so libqsqloci.so libqsqlodbc.so libqsqlpsql.so)
 QT_PLUGIN_DIR=""
@@ -133,11 +153,38 @@ fi
 mkdir -p appdir/usr/lib
 cp "${LIB_DIR}"/libssl* appdir/usr/lib
 
+# -bundle-non-qt-libs, not -appimage: with -appimage linuxdeployqt runs its bundled appimagetool
+# without --runtime-file, and that one downloads the runtime. The image is made below instead.
 if ! run_linuxdeployqt appdir/usr/share/applications/*.desktop \
-  -appimage \
+  -bundle-non-qt-libs \
   -extra-plugins=platforms/libqoffscreen.so \
   "-exclude-libs=${QT_SQL_DRIVER_EXCLUDES}"; then
-  echo "ERROR: linuxdeployqt AppImage creation failed for $ARCH." >&2
+  echo "ERROR: linuxdeployqt dependency deployment failed for $ARCH." >&2
+  exit 1
+fi
+
+# The same appimagetool linuxdeployqt would run (shipped inside its AppImage, with mksquashfs),
+# given the pinned runtime.
+TOOL_ROOT="$(mktemp -d "$PWD/appimage-tools.XXXXXX")"
+remove_tool_root() {
+  rm -rf -- "$TOOL_ROOT"
+  restore_optional_sql_drivers
+}
+trap remove_tool_root EXIT
+APPIMAGE_TOOL_PATH="$(readlink -f "$APPIMAGE_TOOL")"
+if ! (cd "$TOOL_ROOT" && "$APPIMAGE_TOOL_PATH" --appimage-extract > /dev/null); then
+  echo "ERROR: could not extract $APPIMAGE_TOOL." >&2
+  exit 1
+fi
+TOOL_BIN="$TOOL_ROOT/squashfs-root/usr/bin"
+if [ ! -x "$TOOL_BIN/appimagetool" ]; then
+  echo "ERROR: $APPIMAGE_TOOL does not contain appimagetool." >&2
+  exit 1
+fi
+echo "Running appimagetool with --runtime-file $RUNTIME_FILE"
+if ! PATH="$TOOL_BIN:$PATH" VERSION="$CILOGG_VERSION" \
+  "$TOOL_BIN/appimagetool" -v appdir -n -g --runtime-file "$RUNTIME_FILE"; then
+  echo "ERROR: AppImage creation failed for $ARCH." >&2
   exit 1
 fi
 
