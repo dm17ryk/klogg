@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Qualify the experimental serial owner, then rebuild the default packaging mode."""
+"""Qualify the experimental serial owner and its read-only terminal consumer (UT02a), then
+rebuild the default packaging mode with both flags OFF."""
 from __future__ import annotations
 
 import argparse
@@ -46,6 +47,8 @@ def qualify(build, executable, backend, *, config="Release", report=None, root=R
         raise ValueError("build_source_mismatch")
     if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "OFF":
         raise ValueError("qualification_requires_initial_off")
+    if cache_value(cache, "KLOGG_ENABLE_TERMINAL") not in (None, "OFF"):
+        raise ValueError("qualification_requires_initial_off")
     if cache_value(cache, "KLOGG_BUILD_TESTS") != "ON":
         raise ValueError("qualification_requires_tests")
     sdk_profiles = []
@@ -78,9 +81,12 @@ def qualify(build, executable, backend, *, config="Release", report=None, root=R
     compile_command = ["cmake", "--build", str(build), "--config", config,
                        "--target", "ci_build", "--parallel", "2"]
     try:
-        phase("enable", configure + ["-DKLOGG_SHARED_SERIAL_WRITER=ON"], 600)
+        phase("enable", configure + ["-DKLOGG_SHARED_SERIAL_WRITER=ON",
+                                     "-DKLOGG_ENABLE_TERMINAL=ON"], 600)
         if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "ON":
             raise RuntimeError("enable_not_confirmed")
+        if cache_value(cache, "KLOGG_ENABLE_TERMINAL") != "ON":
+            raise RuntimeError("terminal_enable_not_confirmed")
         phase("enabled-build", compile_command, 2400)
         if sys.platform == "win32":
             phase("enabled-deploy", ["windeployqt", str(executable)], 120)
@@ -102,17 +108,21 @@ def qualify(build, executable, backend, *, config="Release", report=None, root=R
     finally:
         # This gate runs before packaging: restore/rebuild even when the opt-in proof failed.
         try:
-            phase("restore-off", configure + ["-DKLOGG_SHARED_SERIAL_WRITER=OFF"], 600)
-            if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "OFF":
+            phase("restore-off", configure + ["-DKLOGG_SHARED_SERIAL_WRITER=OFF",
+                                              "-DKLOGG_ENABLE_TERMINAL=OFF"], 600)
+            if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "OFF" \
+                    or cache_value(cache, "KLOGG_ENABLE_TERMINAL") != "OFF":
                 raise RuntimeError("restore_not_confirmed")
             phase("restored-build", compile_command, 2400)
-            if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "OFF":
+            if cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER") != "OFF" \
+                    or cache_value(cache, "KLOGG_ENABLE_TERMINAL") != "OFF":
                 raise RuntimeError("restore_build_changed_mode")
             result["restored"] = True
         except (OSError, RuntimeError) as error:
             result["restoreError"] = str(error)
             result["ok"] = False
         result["finalFlag"] = cache_value(cache, "KLOGG_SHARED_SERIAL_WRITER")
+        result["finalTerminalFlag"] = cache_value(cache, "KLOGG_ENABLE_TERMINAL")
         (report / "qualification.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     return result
 
@@ -131,7 +141,8 @@ def main():
     except (OSError, ValueError) as error:
         print("Shared serial qualification rejected:", error, file=sys.stderr)
         return 1
-    return 0 if result["ok"] and result["restored"] and result["finalFlag"] == "OFF" else 1
+    return 0 if (result["ok"] and result["restored"] and result["finalFlag"] == "OFF"
+                 and result["finalTerminalFlag"] == "OFF") else 1
 
 
 if __name__ == "__main__":
