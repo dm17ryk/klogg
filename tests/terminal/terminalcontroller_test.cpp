@@ -311,6 +311,10 @@ TEST_CASE( "Close freezes the screen as history and refuses later bytes",
     CHECK( state.admittedBytes > state.consumedBytes );
     CHECK( state.retainedBytes == 0 );
     CHECK( state.retainedChunks == 0 );
+    // The dropped delivery's credit comes back once, then nothing more.
+    const auto credit = fixture.controller.advance().acknowledgedSequence;
+    REQUIRE( credit );
+    CHECK( *credit == fixture.sequence );
     CHECK_FALSE( fixture.controller.advance().acknowledgedSequence );
     CHECK( fixture.row( 0 ).startsWith( "last line" ) );
     ++fixture.sequence;
