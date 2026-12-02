@@ -254,7 +254,8 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
                  || *fields.connectionGeneration != attachment.epoch.generation )
                 return refused( { terminal::Status::StaleGeneration, 0, {} } );
         }
-        const auto page = session->terminalScreen( first, count, fields.revision.value_or( 0 ) );
+        const auto page = session->terminalScreen( first, count, fields.revision.value_or( 0 ),
+                                                   fields.attachmentId );
         const bool incomplete = page.result.status == terminal::Status::ResourceLimit
                                 && !page.cells.isEmpty();
         if ( page.result.status != terminal::Status::Ok && !incomplete )
