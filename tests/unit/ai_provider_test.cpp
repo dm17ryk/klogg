@@ -65,6 +65,7 @@ public:
         QByteArray body;
         bool never = false;   // keep the connection open without answering
         bool trickle = false; // keep sending a byte now and then without finishing
+        bool cut = false;     // announce a longer body than is sent, then close
     };
 
     TinyHttpServer()
@@ -152,7 +153,7 @@ private:
         }
         QByteArray response = "HTTP/1.1 " + QByteArray::number( reply.status ) + " X\r\n"
                               + "Content-Type: application/json\r\nContent-Length: "
-                              + QByteArray::number( reply.body.size() )
+                              + QByteArray::number( reply.body.size() + ( reply.cut ? 100 : 0 ) )
                               + "\r\nConnection: close\r\n\r\n" + reply.body;
         socket->write( response );
         socket->disconnectFromHost();
@@ -368,9 +369,18 @@ TEST_CASE( "ai System One decisions", "[ai]" )
             R"({"choice":"boot loop","probabilities":{"normal boot":0.7,"boot loop":0.3}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.9,"boot loop":0.9}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
-                "confidence":"high"})" } ) {
+                "confidence":"high"})",
+            // A coin flip reported as certain.
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.5,"boot loop":0.5},
+                "confidence":1.0})" } ) {
         CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
     }
+    const auto confident = QStringLiteral(
+        R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
+            "confidence":0.9})" );
+    const auto parsed = wire::parseSystemOneReply( request, reply( confident, goodYes ) );
+    REQUIRE( parsed.ok );
+    CHECK( parsed.answers[ 0 ].confidence == Approx( 0.9 ) );
 }
 
 TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[ai]" )
@@ -567,6 +577,45 @@ TEST_CASE( "ai request timeout is a deadline, not only an idle timeout", "[ai]" 
     REQUIRE( waitUntil( [ & ] { return result.has_value(); }, 20000 ) );
     CHECK_FALSE( result->ok );
     CHECK( result->error == QStringLiteral( "No answer within 5 s." ) );
+}
+
+TEST_CASE( "ai cut or oversized replies are errors, never parsed", "[ai]" )
+{
+    const QByteArray okBody = R"({"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]})";
+    TinyHttpServer server;
+    // A success status, a valid-looking body, then the connection drops before the announced end.
+    TinyHttpServer::Reply cut;
+    cut.body = okBody;
+    cut.cut = true;
+    server.queue( cut );
+    server.queue( 200, okBody + QByteArray( 4096, ' ' ) );
+    server.queue( 200, okBody );
+    auto provider = makeProvider( localSettings( server.baseUrl(), Protocol::OpenAi ), {}, nullptr );
+    REQUIRE( provider );
+    auto* http = dynamic_cast<HttpAiProvider*>( provider.get() );
+    REQUIRE( http );
+    CHECK( HttpAiProvider::DefaultMaxReplyBytes == 16 * 1024 * 1024 );
+
+    std::optional<ChatResult> result;
+    const auto ask = [ & ] {
+        result.reset();
+        provider->chat( oneQuestion( QStringLiteral( "q" ) ),
+                        [ & ]( const ChatResult& r ) { result = r; } );
+        return waitUntil( [ & ] { return result.has_value(); } );
+    };
+    REQUIRE( ask() );
+    CHECK_FALSE( result->ok );
+    CHECK_FALSE( result->error.isEmpty() );
+
+    http->setMaxReplyBytes( 1024 );
+    REQUIRE( ask() );
+    CHECK_FALSE( result->ok );
+    CHECK( result->error.startsWith( QStringLiteral( "The reply is larger than" ) ) );
+
+    // The same endpoint still answers a reply within the limit.
+    REQUIRE( ask() );
+    CHECK( result->ok );
+    CHECK( result->text == QStringLiteral( "OK" ) );
 }
 
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )

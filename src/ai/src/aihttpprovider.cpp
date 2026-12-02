@@ -235,8 +235,11 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
                     return invalid();
                 }
             }
+            // Confidence in a choice can never exceed the probability of that choice (true of the
+            // top probability, a margin or a normalized entropy alike): a coin flip is not certain.
             const auto confidence = entry.value( QStringLiteral( "confidence" ) );
-            if ( !confidence.isUndefined() && !isProbability( confidence ) ) {
+            if ( !confidence.isUndefined()
+                 && ( !isProbability( confidence ) || confidence.toDouble() > chosen + SumTolerance ) ) {
                 return invalid();
             }
             answer.confidence = confidence.isUndefined() ? -1.0 : confidence.toDouble();
@@ -314,11 +317,22 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
         QPointer<QNetworkReply> reply;
         bool cancelled = false;
         bool timedOut = false;
+        bool tooLarge = false;
     };
     auto state = std::make_shared<State>();
     auto* reply = network_->post( request, QJsonDocument( body ).toJson( QJsonDocument::Compact ) );
     state->reply = reply;
     const int timeoutSeconds = timeoutMs_ / 1000;
+    const auto maxReplyBytes = maxReplyBytes_;
+    // Checked while the reply arrives, and against the announced length before it does.
+    QObject::connect( reply, &QNetworkReply::downloadProgress, reply,
+                      [ state, maxReplyBytes ]( qint64 received, qint64 total ) {
+                          if ( ( received > maxReplyBytes || total > maxReplyBytes )
+                               && state->reply && state->reply->isRunning() ) {
+                              state->tooLarge = true;
+                              state->reply->abort();
+                          }
+                      } );
     // The transfer timeout only catches silence; this deadline also ends an endpoint that keeps
     // trickling bytes. The timer belongs to the reply and dies with it.
     auto* deadline = new QTimer( reply );
@@ -331,14 +345,23 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
     } );
     deadline->start( timeoutMs_ );
     QObject::connect( reply, &QNetworkReply::finished, reply,
-                      [ reply, state, done, timeoutSeconds ] {
+                      [ reply, state, done, timeoutSeconds, maxReplyBytes ] {
                           reply->deleteLater();
                           const auto status
                               = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
-                          const auto bytes = reply->isOpen() ? reply->readAll() : QByteArray{};
+                          const bool success = status >= 200 && status < 300;
+                          QByteArray bytes;
+                          if ( !state->tooLarge && reply->isOpen() ) {
+                              bytes = reply->readAll();
+                          }
                           QString error;
                           if ( state->cancelled ) {
                               error = QStringLiteral( "Cancelled." );
+                          }
+                          else if ( state->tooLarge || bytes.size() > maxReplyBytes ) {
+                              error = QStringLiteral( "The reply is larger than %1 MB." )
+                                          .arg( static_cast<double>( maxReplyBytes ) / ( 1024 * 1024 ),
+                                                0, 'g', 3 );
                           }
                           else if ( state->timedOut ) {
                               error = QStringLiteral( "No answer within %1 s." ).arg( timeoutSeconds );
@@ -346,7 +369,10 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
                           else if ( reply->error() == QNetworkReply::OperationCanceledError ) {
                               error = QStringLiteral( "No answer within %1 s." ).arg( timeoutSeconds );
                           }
-                          else if ( status == 0 && reply->error() != QNetworkReply::NoError ) {
+                          // An HTTP error status keeps its body for the message. A transport
+                          // error on a success status means a cut reply: never parse part of it.
+                          else if ( ( status == 0 || success )
+                                    && reply->error() != QNetworkReply::NoError ) {
                               error = reply->errorString();
                           }
                           done( status, bytes, error );
