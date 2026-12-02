@@ -182,8 +182,13 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
         DecideAnswer answer;
         answer.id = question.id;
         if ( question.type == DecideQuestion::Type::YesNo ) {
-            answer.yes = std::clamp( entry.value( QStringLiteral( "noul" ) ).toDouble( -1.0 ), -1.0,
-                                     1.0 );
+            const auto yes = entry.value( QStringLiteral( "noul" ) );
+            if ( !yes.isDouble() || yes.toDouble() < 0.0 || yes.toDouble() > 1.0 ) {
+                result.error = QStringLiteral( "The answer for \"%1\" has no yes probability." )
+                                   .arg( question.id );
+                return result;
+            }
+            answer.yes = yes.toDouble();
         }
         else {
             answer.choice = entry.value( QStringLiteral( "choice" ) ).toString();

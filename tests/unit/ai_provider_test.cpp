@@ -311,6 +311,15 @@ TEST_CASE( "ai System One decisions", "[ai]" )
     CHECK_FALSE( wire::parseSystemOneReply(
                      request, R"({"answers":{"kind":{"choice":"other"},"new":{"noul":1}}})" )
                      .ok );
+    // A yes/no answer without a probability in 0..1 is an error, not a result.
+    const auto noProbability = R"({"answers":{"kind":{"choice":"boot loop"},"new":{"type":"noul"}}})";
+    CHECK_FALSE( wire::parseSystemOneReply( request, noProbability ).ok );
+    CHECK_FALSE( wire::parseSystemOneReply(
+                     request, R"({"answers":{"kind":{"choice":"boot loop"},"new":{"noul":"0.5"}}})" )
+                     .ok );
+    CHECK_FALSE( wire::parseSystemOneReply(
+                     request, R"({"answers":{"kind":{"choice":"boot loop"},"new":{"noul":1.5}}})" )
+                     .ok );
 }
 
 TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[ai]" )
