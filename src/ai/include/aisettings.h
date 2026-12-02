@@ -44,13 +44,14 @@ public:
     using Done = std::function<void( Status status )>;
 
     virtual ~AiKeyStore() = default;
-    // slot: "cloud" or "local"
+    // slot: slotFor(), e.g. "local http://127.0.0.1:8000" or "cloud https://api.anthropic.com"
     virtual void read( const QString& slot, ReadDone done ) = 0;
     virtual void write( const QString& slot, const QByteArray& key, Done done ) = 0;
     virtual void remove( const QString& slot, Done done ) = 0;
 
     static QString serviceName( const QString& slot );
-    static QString slotFor( ProviderKind kind );
+    // The key slot of a provider kind: the kind and the origin of its address in `settings`.
+    static QString slotFor( const ProviderSettings& settings, ProviderKind kind );
 };
 
 class MemoryAiKeyStore final : public AiKeyStore {

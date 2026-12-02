@@ -21,18 +21,24 @@ namespace {
 constexpr int MaxTokensLimit = 128000;
 const char* TestPrompt = "Reply with the single word OK.";
 
-// A key write that failed, or fell back to memory only, after the preferences closed: logged and
-// shown on the active window.
-void reportKeyStoreFailure( const AiKeyStore::Status& status )
+// A key write or removal that failed, or a write that fell back to memory only, after the
+// preferences closed: logged and shown on the active window.
+void reportKeyStoreFailure( const AiKeyStore::Status& status, bool removal = false )
 {
     QString text;
-    if ( !status.error.isEmpty() ) {
+    if ( !status.error.isEmpty() && removal ) {
+        LOG_ERROR << "AI provider key was not removed: " << status.error;
+        text = AiSettingsWidget::tr( "The stored API key was not removed: %1\nOpen Preferences > "
+                                     "AI and press Forget stored key again." )
+                   .arg( status.error );
+    }
+    else if ( !status.error.isEmpty() ) {
         LOG_ERROR << "AI provider key was not stored: " << status.error;
         text = AiSettingsWidget::tr( "The API key was not stored: %1\nOpen Preferences > AI and "
                                      "enter it again." )
                    .arg( status.error );
     }
-    else if ( status.sessionOnly ) {
+    else if ( status.sessionOnly && !removal ) {
         LOG_WARNING << "AI provider key is kept in memory only: no credential store";
         text = AiSettingsWidget::tr( "No credential store is available: the API key is kept only "
                                      "until CILogg exits." );
@@ -171,12 +177,20 @@ void AiSettingsWidget::build()
     layout->addWidget( testResultLabel_ );
     layout->addStretch();
 
-    const auto changed = [ this ] { updateState(); };
+    // A change of what a running test tests makes its result meaningless.
+    const auto changed = [ this ] {
+        invalidateTest();
+        updateState();
+    };
     connect( providerBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this, changed );
     connect( localProtocolBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
              changed );
     for ( auto* edit : { cloudUrlEdit_, cloudModelEdit_, localUrlEdit_, localModelEdit_ } ) {
         connect( edit, &QLineEdit::textChanged, this, changed );
+    }
+    // Keys belong to an address: show whether the new address has one.
+    for ( auto* edit : { cloudUrlEdit_, localUrlEdit_ } ) {
+        connect( edit, &QLineEdit::textChanged, this, [ this ] { refreshStoredKeys(); } );
     }
     for ( auto* box : { privateModeBox_, localToolsBox_, localDecideBox_ } ) {
         connect( box, &QCheckBox::toggled, this, changed );
@@ -234,7 +248,8 @@ void AiSettingsWidget::apply()
 {
     auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
                                                            : AiConfiguration::getSynced();
-    configuration.setSettings( current() );
+    const auto settings = current();
+    configuration.setSettings( settings );
     configuration.save();
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
         auto* edit = keyEditFor( kind );
@@ -243,7 +258,7 @@ void AiSettingsWidget::apply()
             continue;
         }
         const auto alive = alive_;
-        keyStore_->write( AiKeyStore::slotFor( kind ), key, [ this, alive ]( auto status ) {
+        keyStore_->write( AiKeyStore::slotFor( settings, kind ), key, [ this, alive ]( auto status ) {
             if ( !*alive ) {
                 // OK closed the preferences before the store answered: a failure must still
                 // reach the user, so it is shown on whatever window is active now.
@@ -267,8 +282,9 @@ void AiSettingsWidget::apply()
 void AiSettingsWidget::refreshStoredKeys()
 {
     const auto alive = alive_;
+    const auto settings = current();
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
-        keyStore_->read( AiKeyStore::slotFor( kind ),
+        keyStore_->read( AiKeyStore::slotFor( settings, kind ),
                          [ this, alive, kind ]( auto key, AiKeyStore::Status status ) {
                              if ( !*alive ) {
                                  return;
@@ -347,6 +363,22 @@ void AiSettingsWidget::finishTest( quint64 generation, bool ok, const QString& t
     Q_EMIT testFinished( ok );
 }
 
+void AiSettingsWidget::invalidateTest()
+{
+    if ( !testPending_ ) {
+        return;
+    }
+    // The running test is for settings that no longer apply: drop its result and stop it.
+    ++testGeneration_;
+    testPending_ = false;
+    auto cancel = std::move( cancelTest_ );
+    cancelTest_ = {};
+    if ( cancel ) {
+        cancel();
+    }
+    testResultLabel_->setText( tr( "The settings changed: test again." ) );
+}
+
 void AiSettingsWidget::testConnection()
 {
     if ( testPending_ ) {
@@ -392,7 +424,7 @@ void AiSettingsWidget::testConnection()
         run( typed );
         return;
     }
-    keyStore_->read( AiKeyStore::slotFor( settings.kind ),
+    keyStore_->read( AiKeyStore::slotFor( settings, settings.kind ),
                      [ this, alive, run, generation ]( auto key, AiKeyStore::Status status ) {
                          if ( !*alive ) {
                              return;
@@ -409,11 +441,14 @@ void AiSettingsWidget::testConnection()
 
 void AiSettingsWidget::forgetKey()
 {
-    const auto kind = current().kind;
+    const auto settings = current();
+    const auto kind = settings.kind;
     keyEditFor( kind )->clear();
     const auto alive = alive_;
-    keyStore_->remove( AiKeyStore::slotFor( kind ), [ this, alive ]( auto status ) {
+    keyStore_->remove( AiKeyStore::slotFor( settings, kind ), [ this, alive ]( auto status ) {
         if ( !*alive ) {
+            // The preferences closed first: a key that is still stored must not go unnoticed.
+            reportKeyStoreFailure( status, true );
             return;
         }
         testResultLabel_->setText( status.error.isEmpty() ? tr( "The stored key was removed." )
