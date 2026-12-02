@@ -159,24 +159,36 @@ bool sameElement( const QVariant& before, const QVariant& after )
 // one moved, stays as stored. An element changed in its place keeps the keys the form does not
 // know, but only when the list kept its length, nothing moved and it is still the same element
 // (sameElement), so that it is surely the one stored at its index; otherwise a changed or new
-// element is the form's alone, and never takes another element's keys (Codex review of #270). Only a stored list that matches the
-// form's (one element each) is merged; otherwise the form's list is written.
+// element is the form's alone, and never takes another element's keys (Codex review of #270).
+// Only a stored list that matches the form's (one element each) is merged; otherwise the form's
+// list is written.
 QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
                           const QVariantList& after )
 {
     if ( stored.size() != before.size() ) {
         return QJsonArray::fromVariantList( after );
     }
-    // The unchanged elements first: each takes the first equal stored one not taken yet.
+    // The unchanged elements first, each with the stored one at its own index when that one is
+    // equal (so of two equal elements each keeps its own keys), then with the first equal stored
+    // one not taken yet (a move).
     QVector<bool> used( before.size(), false );
     QVector<qsizetype> source( after.size(), -1 );
+    for ( qsizetype index = 0; index < after.size() && index < before.size(); ++index ) {
+        if ( before.at( index ) == after.at( index ) ) {
+            used[ index ] = true;
+            source[ index ] = index;
+        }
+    }
     bool inPlace = before.size() == after.size();
     for ( qsizetype index = 0; index < after.size(); ++index ) {
+        if ( source.at( index ) >= 0 ) {
+            continue;
+        }
         for ( qsizetype candidate = 0; candidate < before.size(); ++candidate ) {
             if ( !used.at( candidate ) && before.at( candidate ) == after.at( index ) ) {
                 used[ candidate ] = true;
                 source[ index ] = candidate;
-                inPlace = inPlace && candidate == index;
+                inPlace = false;
                 break;
             }
         }

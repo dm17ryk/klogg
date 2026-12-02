@@ -272,6 +272,28 @@ TEST_CASE( "A form's edit of a pack item writes only what changed", "[packitemfo
     CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "a" );
     CHECK( steps.at( 2 ).toObject().value( "x_extension" ).toString() == "b" );
 
+    // Of two equal steps, editing the first keeps each one's own keys.
+    const QJsonObject twins{
+        { "id", 3 },
+        { "response",
+          QJsonObject{ { "steps", QJsonArray{ QJsonObject{ { "action_id", 7 },
+                                                           { "delay_ms", 0 },
+                                                           { "x_extension", "first" } },
+                                              QJsonObject{ { "action_id", 7 },
+                                                           { "delay_ms", 0 },
+                                                           { "x_extension", "second" } } } } } } };
+    const QVariantMap twinsBefore{
+        { "id", 3 },
+        { "response", QVariantMap{ { "steps", QVariantList{ step( 7, 0 ), step( 7, 0 ) } } } } };
+    auto twinEdited = twinsBefore;
+    twinEdited[ "response" ]
+        = QVariantMap{ { "steps", QVariantList{ step( 7, 100 ), step( 7, 0 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( twins, twinsBefore, twinEdited ) );
+    REQUIRE( steps.size() == 2 );
+    CHECK( steps.at( 0 ).toObject().value( "x_extension" ).toString() == "first" );
+    CHECK( steps.at( 0 ).toObject().value( "delay_ms" ).toInt() == 100 );
+    CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "second" );
+
     // A step deleted and another added in its place (same length) takes none of its keys.
     auto replaced = stepsBefore;
     replaced[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 5, 0 ), step( 3, 0 ) } } };
