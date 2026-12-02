@@ -481,3 +481,71 @@ TEST_CASE( "Mutations from another thread are refused", "[terminal][UT02a][contr
     CHECK( advanced == Status::WrongThread );
     CHECK( fixture.controller.state().admittedBytes == 0 );
 }
+
+TEST_CASE( "Lifecycle edges are refused or recorded explicitly", "[terminal][UT02a][controller]" )
+{
+    SECTION( "deliveries before the attachment is acknowledged" )
+    {
+        TerminalController controller( epoch, attachment, { 20, 3 } );
+        auto delivery = QSharedPointer<RxDelivery>::create();
+        delivery->epoch = epoch;
+        delivery->attachmentId = attachment;
+        delivery->sequence = 1;
+        delivery->bytes = "early";
+        const auto refused = controller.accept( delivery );
+        CHECK( refused.status == Status::InvalidRequest );
+        CHECK( refused.reason == QStringLiteral( "not_attached" ) );
+        CHECK( controller.state().admittedBytes == 0 );
+    }
+    SECTION( "a close while attaching keeps a complete empty history" )
+    {
+        TerminalController controller( epoch, attachment, { 20, 3 } );
+        controller.close( epoch );
+        CHECK( controller.state().lifecycle == Lifecycle::Historical );
+        CHECK( controller.state().complete );
+        CHECK( controller.markAttached( epoch ).status == Status::InvalidRequest );
+        CHECK( controller.state().lifecycle == Lifecycle::Historical );
+    }
+    SECTION( "a failure while attaching" )
+    {
+        TerminalController controller( epoch, attachment, { 20, 3 } );
+        controller.fail( QStringLiteral( "resource_limit" ) );
+        CHECK( controller.state().lifecycle == Lifecycle::Failed );
+        CHECK_FALSE( controller.state().complete );
+        CHECK( controller.markAttached( epoch ).status == Status::InvalidRequest );
+    }
+    SECTION( "an invalid initial size reports no size" )
+    {
+        TerminalController controller( epoch, attachment, { 0, 3 } );
+        CHECK( controller.state().lifecycle == Lifecycle::Failed );
+        CHECK( controller.state().size.columns == 0 );
+        CHECK( controller.state().size.rows == 0 );
+        CHECK_FALSE( controller.state().reason.isEmpty() );
+    }
+}
+
+TEST_CASE( "Close and fail from another thread change nothing", "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    fixture.deliver( "kept" );
+    std::thread other( [ & ] {
+        fixture.controller.close( epoch );
+        fixture.controller.fail( QStringLiteral( "resource_limit" ) );
+    } );
+    other.join();
+    CHECK( fixture.controller.state().lifecycle == Lifecycle::Attached );
+    CHECK( fixture.controller.state().complete );
+}
+
+TEST_CASE( "A bounded reason never splits a surrogate pair", "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    // 63 ASCII characters, then a character outside the BMP across the 64-unit bound.
+    QString reason( TerminalController::MaxReasonLength - 1, QLatin1Char( 'a' ) );
+    reason += QString::fromUcs4( U"\U0001F600" );
+    reason += QStringLiteral( "tail" );
+    fixture.controller.fail( reason );
+    const auto kept = fixture.controller.state().reason;
+    CHECK( kept.size() == TerminalController::MaxReasonLength - 1 );
+    CHECK_FALSE( kept.back().isHighSurrogate() );
+}
