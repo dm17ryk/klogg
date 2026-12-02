@@ -345,6 +345,19 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                            ActionSendOrigin origin, const QVariantMap& parameters, int stepIndex,
                            QString* errorMessage )
 {
+    bool deferred = false;
+    return sendActionDefinition( session, requestedAction, origin, parameters, stepIndex,
+                                 errorMessage, &deferred, {} );
+}
+
+bool sendActionDefinition( StreamSession* session, const ActionDefinition& requestedAction,
+                           ActionSendOrigin origin, const QVariantMap& parameters, int stepIndex,
+                           QString* errorMessage, bool* lastSendDeferred,
+                           std::function<void()> afterLastSend )
+{
+    if ( lastSendDeferred != nullptr ) {
+        *lastSendDeferred = false;
+    }
     // Observers may edit the repository synchronously while an action is sent.
     const auto action = requestedAction;
     const bool automatic = origin == ActionSendOrigin::Automatic;
@@ -436,11 +449,17 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             continue;
         }
 
+        // The last send, when it is a timed one, runs `afterLastSend` once it went out.
+        const bool last = index == repeatCount - 1;
+        if ( last && lastSendDeferred != nullptr ) {
+            *lastSendDeferred = true;
+        }
         QTimer::singleShot(
             delayMs, safeSession.data(),
             [ safeSession, actionId = action.id, actionName = action.name, stepIndex,
               bytes = encoded.bytes, observableBytes, sensitive, repeatIndex = index, generation,
-              automatic, sessionName, parameterNames, packAction, packGeneration
+              automatic, sessionName, parameterNames, packAction, packGeneration,
+              after = last ? afterLastSend : std::function<void()>{}
 #ifdef KLOGG_SHARED_SERIAL_WRITER
               ,
               writeStamp
@@ -476,6 +495,9 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 safeSession->sendBytes( bytes, sensitive );
 #endif
                 journal( QStringLiteral( "sent" ) );
+                if ( after ) {
+                    after();
+                }
             } );
     }
 
@@ -490,6 +512,8 @@ struct ResponseRun {
     int responseId = -1;
     bool packResponse = false;
     std::function<bool()> packsUnchanged;
+    // A pack's response, or one that runs a pack action: the packs must stay as they were.
+    bool packWork = false;
     QVector<ActionDefinition> actions;
     QVector<int> delays;
     QVector<QVariantMap> parameters;
@@ -497,53 +521,68 @@ struct ResponseRun {
     std::function<void()> finalize;
 };
 
-// How long after it is started a saved action's last send goes out: its initial automatic delay
-// and its repeats. An inline step sends at once.
-int sendSpanMs( const ActionDefinition& action )
+bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage );
+
+// Starts step `index` after its own delay, counted from now: the moment the previous step's last
+// send went out.
+void continueResponseSteps( const std::shared_ptr<ResponseRun>& run, int index )
 {
-    return initialSendDelayMs( action, ActionSendOrigin::Automatic )
-           + ( effectiveRepeatCount( action ) - 1 ) * qMax( 0, action.parameters.repeatInterval );
+    const auto delay = index < run->actions.size() ? run->delays.at( index ) : 0;
+    if ( delay > 0 ) {
+        QTimer::singleShot( delay, run->session.data(),
+                            [ run, index ]() { runResponseSteps( run, index, nullptr ); } );
+        return;
+    }
+    runResponseSteps( run, index, nullptr );
 }
 
 // Runs the steps from `index` on (its own delay already waited), then the finalization. Each
-// step starts only once the previous one has run, after that one's own sends and the step's
-// delay: the steps are chained, not all scheduled up front, so they reach the device in their
-// order whatever their delays (Codex review of #277). A wait after a saved action's own sends is
-// one millisecond longer, so the next step follows that action's last (timed) send. Steps that
-// run now report a failed send in `errorMessage` (and stop); later ones log it.
+// step starts only once the previous one's last send went out, its own delay after it: a saved
+// action whose initial delay or repeats send later continues the run from that last send, so the
+// steps reach the device in their order with their delays whatever the event loop's timing
+// (Codex reviews of #277). The whole run, finalization included, stops when the tab's context
+// changes, and, when it runs a pack's response or a pack action, when the packs change, so it
+// never sends part of a sequence. Steps that run now report a failure in `errorMessage` (and
+// stop); later ones log it.
 bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage )
 {
     const auto count = static_cast<int>( run->actions.size() );
+    const auto stale = [ & ]() {
+        return !actionContextIsCurrent( run->session, run->generation, true )
+               || ( run->packWork && !run->packsUnchanged() );
+    };
     while ( index < count ) {
-        const auto& action = run->actions.at( index );
-        const bool packWork = run->packResponse || action.id >= PackItemIdBase;
-        if ( !actionContextIsCurrent( run->session, run->generation, true )
-             || ( packWork && !run->packsUnchanged() ) ) {
-            LOG_WARNING << "Response id=" << run->responseId
-                        << " skipped step index=" << index
+        if ( stale() ) {
+            LOG_WARNING << "Response id=" << run->responseId << " skipped step index=" << index
                         << " because its execution context changed";
             setError( errorMessage, QObject::tr( "Response cancelled after its session changed." ) );
             return false;
         }
         LOG_DEBUG << "Response id=" << run->responseId << " sending step index=" << index;
         QString sendError;
-        if ( !sendActionDefinition( run->session, action, ActionSendOrigin::Automatic,
-                                    run->parameters.at( index ), run->numbers.at( index ),
-                                    &sendError ) ) {
+        bool deferred = false;
+        const auto next = index + 1;
+        if ( !sendActionDefinition( run->session, run->actions.at( index ),
+                                    ActionSendOrigin::Automatic, run->parameters.at( index ),
+                                    run->numbers.at( index ), &sendError, &deferred,
+                                    [ run, next ]() { continueResponseSteps( run, next ); } ) ) {
             LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
                         << " failed: " << sendError.toStdString();
             setError( errorMessage, sendError );
             return false;
         }
-        const auto span = sendSpanMs( action );
-        ++index;
-        const auto wait = ( span > 0 ? span + 1 : 0 ) + ( index < count ? run->delays.at( index ) : 0 );
-        if ( wait > 0 ) {
-            QTimer::singleShot( wait, run->session.data(), [ run, index ]() {
-                runResponseSteps( run, index, nullptr );
-            } );
+        if ( deferred ) {
+            return true; // the step's last send continues the run
+        }
+        index = next;
+        if ( index < count && run->delays.at( index ) > 0 ) {
+            continueResponseSteps( run, index );
             return true;
         }
+    }
+    if ( stale() ) {
+        LOG_DEBUG << "Response id=" << run->responseId << " skipped stale finalization";
+        return true;
     }
     run->finalize();
     return true;
@@ -642,6 +681,11 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
     run->delays = std::move( linkedDelays );
     run->parameters = std::move( linkedParameters );
     run->numbers = std::move( linkedNumbers );
+    run->packWork = packResponse
+                    || std::any_of( run->actions.cbegin(), run->actions.cend(),
+                                    []( const ActionDefinition& action ) {
+                                        return action.id >= PackItemIdBase;
+                                    } );
     run->finalize = [ safeSession, response, captures, generation, packResponse,
                       packsUnchanged ]() {
         if ( !actionContextIsCurrent( safeSession, generation, true )

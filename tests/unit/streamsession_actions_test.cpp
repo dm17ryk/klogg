@@ -8,6 +8,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 
 #include "../streamsession_testaccess.h"
@@ -1101,6 +1102,67 @@ TEST_CASE( "A step waits for the previous saved action's own delay and repeats",
     CHECK( chained.at( 1 ).actionId == slow.id );
     CHECK( chained.at( 2 ).actionId == -1 );
     CHECK( delayedAt.msecsTo( chained.at( 2 ).time ) >= 64 );
+}
+
+TEST_CASE( "A step's delay counts from the previous action's actual last send",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // Local Codex review of #277: when the event loop stalls past a saved action's own delay,
+    // the next step still waits its whole delay after that action actually went out.
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto slow = testAction( 7421 );
+    slow.sequence.value = QStringLiteral( "SLOW" );
+    slow.parameters.delay = 20;
+    REQUIRE( manager.importFromDefinitions( { slow }, {} ).ok );
+    auto response = testResponse( 7422 );
+    response.response.steps = { { slow.id, 0 }, inlineResponseStep( QStringLiteral( "NEXT" ), 60 ) };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_STEP_STALL" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    cilogg::diagnostics::ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    QThread::msleep( 200 ); // the event loop stalls past both nominal deadlines
+    REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() >= 2; }, 5000 ) );
+    REQUIRE( waitForActionTimers() );
+    const auto sends = journaledSends();
+    REQUIRE( sends.size() == 2 );
+    CHECK( sends.at( 0 ).actionId == slow.id );
+    CHECK( sends.at( 1 ).actionId == -1 );
+    CHECK( sends.at( 0 ).time.msecsTo( sends.at( 1 ).time ) >= 59 );
+}
+
+TEST_CASE( "A pack change stops the inline steps after a pending pack action",
+           "[serial][session][actions][actionruntime][responses][E16]" )
+{
+    // Local Codex review of #277: a response that runs a pack action stops as a whole when the
+    // packs change, so it never sends the inline steps of a sequence whose pack action was
+    // cancelled.
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto packed = testAction( 1 );
+    packed.parameters.delay = 50;
+    manager.setPackItems( { { "a.pack", "Pack A", { packed }, {} } } );
+    REQUIRE( manager.packActions().size() == 1 );
+    const auto packActionId = manager.packActions().first().action.id;
+    auto response = testResponse( 7423 );
+    response.response.steps = { { packActionId, 0 }, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PACK_INLINE" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    cilogg::diagnostics::ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    manager.setPackItems( {} );
+    REQUIRE( waitForActionTimers() );
+    QTest::qWait( 100 );
+    for ( const auto& send : journaledSends() ) {
+        CHECK( send.actionId != -1 );
+    }
+    settings.remove( "PackActions" );
 }
 
 TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",

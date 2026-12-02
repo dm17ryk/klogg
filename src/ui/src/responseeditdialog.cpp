@@ -341,8 +341,10 @@ class ResponseActionStepDialog : public QDialog {
         formLayout->addRow( QString(), advancedPanel );
 
         buttons_ = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
+        // A kind change only shows the other kind's fields: the saved action's parameter editors
+        // keep what was typed in them (local Codex review of #277).
         connect( kindCombo_, qOverload<int>( &QComboBox::currentIndexChanged ), this,
-                 [ this ]( int ) { updateState(); } );
+                 [ this ]( int ) { updateKindVisibility(); } );
         connect( filterEdit_, &QLineEdit::textChanged, this, [this]() {
             reloadActionCombo( currentActionId() );
         } );
@@ -577,16 +579,23 @@ protected:
 
     void updateState()
     {
-        const bool inlineKind = isInlineKind();
-        actionPanel_->setVisible( !inlineKind );
-        inlinePanel_->setVisible( inlineKind );
-        noActionsLabel_->setVisible( actions_.isEmpty() );
         const bool hasActions = actionCombo_->count() > 0 && currentActionId() >= 0;
         actionCombo_->setEnabled( hasActions );
         rebuildChoiceEditors();
         rebuildBindingEditors();
         displayedActionId_ = currentActionId();
-        // An inline step needs no saved action; a saved-action step needs one to link.
+        updateKindVisibility();
+    }
+
+    // Shows the fields of the chosen kind; an inline step needs no saved action, a saved-action
+    // step needs one to link.
+    void updateKindVisibility()
+    {
+        const bool inlineKind = isInlineKind();
+        actionPanel_->setVisible( !inlineKind );
+        inlinePanel_->setVisible( inlineKind );
+        noActionsLabel_->setVisible( actions_.isEmpty() );
+        const bool hasActions = actionCombo_->count() > 0 && currentActionId() >= 0;
         if ( auto* okButton = buttons_->button( QDialogButtonBox::Ok ) ) {
             okButton->setEnabled( inlineKind || hasActions );
         }

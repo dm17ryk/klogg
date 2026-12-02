@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QByteArray>
 #include <QMap>
 #include <QString>
@@ -33,6 +35,14 @@ int initialSendDelayMs( const ActionDefinition& action, ActionSendOrigin origin 
 bool sendActionDefinition( StreamSession* session, const ActionDefinition& action,
                            ActionSendOrigin origin, const QVariantMap& parameters = {},
                            int stepIndex = -1, QString* errorMessage = nullptr );
+// The same, for a response's steps (#259): when the action's last send is a timed one (its
+// initial delay, its repeats), `lastSendDeferred` is set and `afterLastSend` runs right after that
+// send went out (not when it was cancelled or rejected); otherwise every send went out before it
+// returns and `afterLastSend` is not called.
+bool sendActionDefinition( StreamSession* session, const ActionDefinition& action,
+                           ActionSendOrigin origin, const QVariantMap& parameters, int stepIndex,
+                           QString* errorMessage, bool* lastSendDeferred,
+                           std::function<void()> afterLastSend );
 bool executeResponseDefinition( StreamSession* session,
                                 const ResponseDefinition& response,
                                 const QMap<QString, QString>& captures = {},
