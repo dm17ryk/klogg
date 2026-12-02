@@ -1,8 +1,10 @@
 #include <catch2/catch.hpp>
 
 #include <QJsonArray>
+#include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 
 #include "actionexpression.h"
 #include "actionsconfig.h"
@@ -606,4 +608,31 @@ TEST_CASE( "A hex inline step may hold capture placeholders", "[actionsconfig][r
     CHECK( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
     sequence.value = QStringLiteral( "0G" );
     CHECK_FALSE( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
+}
+
+TEST_CASE( "The public schema accepts capture placeholders in a response's hex payload",
+           "[actionsconfig][responses]" )
+{
+    // Local Codex review of #277: an inline step's hex may hold ${1}, ${name} or {name}, which
+    // CILogg accepts, so the schema accepts them too (only for responses: a saved action's hex
+    // is plain).
+    QFile file( QStringLiteral( CILOGG_ACTIONS_SCHEMA_PATH ) );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto defs = QJsonDocument::fromJson( file.readAll() ).object().value( "$defs" ).toObject();
+    const QRegularExpression responseHex(
+        defs.value( "responseHexString" ).toObject().value( "pattern" ).toString() );
+    REQUIRE( responseHex.isValid() );
+    CHECK( responseHex.match( "AA ${1} {name} BB" ).hasMatch() );
+    CHECK( responseHex.match( "AA BB" ).hasMatch() );
+    CHECK_FALSE( responseHex.match( "AA ZZ" ).hasMatch() );
+    const QRegularExpression plainHex(
+        defs.value( "hexString" ).toObject().value( "pattern" ).toString() );
+    CHECK_FALSE( plainHex.match( "AA ${1}" ).hasMatch() );
+    // Both a step's inline payload and the legacy inline action use the response form.
+    CHECK( defs.value( "responseStep" ).toObject().value( "properties" ).toObject().value( "action" )
+               .toObject().value( "$ref" ).toString()
+           == "#/$defs/responseSequence" );
+    CHECK( defs.value( "responseInstruction" ).toObject().value( "properties" ).toObject()
+               .value( "action" ).toObject().value( "$ref" ).toString()
+           == "#/$defs/responseSequence" );
 }

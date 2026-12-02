@@ -431,10 +431,24 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             return false;
         }
         if ( delayMs <= 0 ) {
+            // The response's run may be cancelled (packs changed), also by a send observer: it is
+            // checked before and after the observers run (local Codex review of #277).
+            const auto runCancelled = [ & ]() {
+                return ( stillWanted && !stillWanted() )
+                       || ( packAction
+                            && ActionsManager::instance().packGeneration() != packGeneration );
+            };
+            if ( runCancelled() ) {
+                journalActionSend( sessionName, action.id, action.name, automatic,
+                                   encoded.bytes.size(), QStringLiteral( "cancelled" ),
+                                   parameterNames );
+                setError( errorMessage, QObject::tr( "Action cancelled after the packs changed." ) );
+                return false;
+            }
             LOG_DEBUG << "Sending action id=" << action.id
                       << " immediately; repeat_index=" << index;
             safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
-            if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+            if ( !actionContextIsCurrent( safeSession, generation, automatic ) || runCancelled() ) {
                 journalActionSend( sessionName, action.id, action.name, automatic,
                                    encoded.bytes.size(), QStringLiteral( "cancelled" ),
                                    parameterNames );
@@ -501,7 +515,11 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 LOG_DEBUG << "Sending delayed action id=" << actionId
                           << "; repeat_index=" << repeatIndex;
                 safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
-                if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+                // A send observer may change the packs, cancelling the response's run.
+                if ( !actionContextIsCurrent( safeSession, generation, automatic )
+                     || ( stillWanted && !stillWanted() )
+                     || ( packAction
+                          && ActionsManager::instance().packGeneration() != packGeneration ) ) {
                     journal( QStringLiteral( "cancelled" ) );
                     return;
                 }

@@ -82,6 +82,48 @@
                 }
             ]
         },
+        "responseHexString": {
+            "type": "string",
+            "description": "Hex pairs as in hexString, where a response may also use the match's captures (${1}, ${name}, {name}), substituted when it is sent.",
+            "pattern": "^(?:[0-9A-Fa-f]{2}|\\$\\{[^}]+\\}|\\{[A-Za-z0-9_]+\\})(?:\\s*(?:[0-9A-Fa-f]{2}|\\$\\{[^}]+\\}|\\{[A-Za-z0-9_]+\\}))*$"
+        },
+        "responseSequence": {
+            "description": "A response's inline payload (string or hexString); hex may hold capture placeholders.",
+            "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "type",
+                        "value"
+                    ],
+                    "properties": {
+                        "type": {
+                            "const": "string"
+                        },
+                        "value": {
+                            "type": "string"
+                        }
+                    }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                        "type",
+                        "value"
+                    ],
+                    "properties": {
+                        "type": {
+                            "const": "hexString"
+                        },
+                        "value": {
+                            "$ref": "#/$defs/responseHexString"
+                        }
+                    }
+                }
+            ]
+        },
         "match": {
             "description": "A match pattern (string, hexString, or regex).",
             "oneOf": [
@@ -474,7 +516,7 @@
                     "description": "The saved action a step of kind \"action\" sends."
                 },
                 "action": {
-                    "$ref": "#/$defs/sequence",
+                    "$ref": "#/$defs/responseSequence",
                     "description": "The inline action payload a step of kind \"inline\" sends; captures substitute as in the response's inline action."
                 },
                 "pack_action": {
@@ -517,7 +559,7 @@
                     "description": "ID of an Action to send (meaning of special values is app-defined)."
                 },
                 "action": {
-                    "$ref": "#/$defs/sequence",
+                    "$ref": "#/$defs/responseSequence",
                     "description": "Inline action payload to send."
                 },
                 "steps": {

@@ -1231,6 +1231,44 @@ TEST_CASE( "A pack change stops a user action's own timed sends in a run with a 
     settings.remove( "PackActions" );
 }
 
+TEST_CASE( "A send observer that changes the packs cancels the run's current send",
+           "[serial][session][actions][actionruntime][responses][E16]" )
+{
+    // Local Codex review of #277: the run's cancellation is checked again after the send
+    // observers (actionSent) ran, so a pack change made there stops that very send.
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto mine = testAction( 7435 );
+    mine.sequence.value = QStringLiteral( "MINE" );
+    mine.parameters.delay = 30;
+    REQUIRE( manager.importFromDefinitions( { mine }, {} ).ok );
+    manager.setPackItems( { { "a.pack", "Pack A", { testAction( 1 ) }, {} } } );
+    REQUIRE( manager.packActions().size() == 1 );
+    const auto packActionId = manager.packActions().first().action.id;
+    auto response = testResponse( 7436 );
+    response.response.steps = { { packActionId, 0 }, { mine.id, 0 } };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PACK_OBSERVER" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    QObject::connect( &session, &StreamSession::actionSent, &session,
+                      [ &manager, id = mine.id ]( int actionId ) {
+                          if ( actionId == id ) {
+                              manager.setPackItems( {} );
+                          }
+                      } );
+    cilogg::diagnostics::ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( waitForActionTimers() );
+    QTest::qWait( 100 );
+    for ( const auto& send : journaledSends() ) {
+        CHECK( send.actionId != mine.id );
+    }
+    settings.remove( "PackActions" );
+}
+
 TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",
            "[serial][session][actions][actionruntime][responses]" )
 {
