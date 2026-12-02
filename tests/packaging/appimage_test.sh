@@ -201,22 +201,24 @@ run_case runtime-mismatch aarch64 runtime-checksum failure
 grep -q 'does not match type2-runtime' "$test_root/runtime-mismatch/output.log"
 
 # fetch_type2_runtime.sh: a verified cached runtime is kept, a missing one is downloaded once
-# from the pinned release, and a failed or mismatched download leaves no runtime behind.
+# from the pinned release, only the requested architectures are fetched, and a failed or
+# mismatched download leaves no runtime behind.
 fetch_case() {
-  local name="$1" setup="$2" failure="$3" expected="$4" downloads="$5"
-  local dir="$test_root/$name" status=0
+  local name="$1" setup="$2" failure="$3" expected="$4" downloads="$5" archs="$6"
+  local dir="$test_root/$name" status=0 arch
   mkdir -p "$dir/runtime"
-  if [[ "$setup" == cached ]]; then
-    printf 'runtime fixture x86_64\n' > "$dir/runtime/runtime-x86_64"
-    printf 'runtime fixture aarch64\n' > "$dir/runtime/runtime-aarch64"
-  elif [[ "$setup" == corrupt-cache ]]; then
-    printf 'tampered runtime\n' > "$dir/runtime/runtime-x86_64"
-    printf 'tampered runtime\n' > "$dir/runtime/runtime-aarch64"
-  fi
+  for arch in x86_64 aarch64; do
+    if [[ "$setup" == cached ]]; then
+      printf 'runtime fixture %s\n' "$arch" > "$dir/runtime/runtime-$arch"
+    elif [[ "$setup" == corrupt-cache ]]; then
+      printf 'tampered runtime\n' > "$dir/runtime/runtime-$arch"
+    fi
+  done
   (
     cd "$dir"
     export TEST_FAILURE="$failure"
-    bash "$repo_root/packaging/linux/appimage/fetch_type2_runtime.sh" "$dir/runtime"
+    # shellcheck disable=SC2086 # the architecture list is split on purpose
+    bash "$repo_root/packaging/linux/appimage/fetch_type2_runtime.sh" "$dir/runtime" $archs
   ) > "$dir/output.log" 2>&1 || status=$?
   if [[ "$expected" == success && "$status" != 0 ]] || [[ "$expected" == failure && "$status" == 0 ]]; then
     cat "$dir/output.log"
@@ -227,24 +229,34 @@ fetch_case() {
   [[ ! -f "$dir/curl.log" ]] || count="$(wc -l < "$dir/curl.log")"
   test "$count" -eq "$downloads"
   if [[ "$expected" == success ]]; then
-    test "$(cat "$dir/runtime/runtime-x86_64")" = 'runtime fixture x86_64'
-    test "$(cat "$dir/runtime/runtime-aarch64")" = 'runtime fixture aarch64'
-    if [[ "$downloads" -gt 0 ]]; then
-      # shellcheck source=/dev/null
-      source "$TEST_RUNTIME_ENV"
-      grep -q "type2-runtime/releases/download/$TYPE2_RUNTIME_RELEASE/runtime-aarch64" "$dir/curl.log"
-    fi
-  elif compgen -G "$dir/runtime/runtime-*" > /dev/null; then
+    # shellcheck source=/dev/null
+    source "$TEST_RUNTIME_ENV"
+    for arch in $archs; do
+      test "$(cat "$dir/runtime/runtime-$arch")" = "runtime fixture $arch"
+      if [[ "$downloads" -gt 0 ]]; then
+        grep -q "type2-runtime/releases/download/$TYPE2_RUNTIME_RELEASE/runtime-$arch" "$dir/curl.log"
+      fi
+    done
+    for arch in x86_64 aarch64; do
+      if [[ " $archs " != *" $arch "* && "$setup" == empty && -e "$dir/runtime/runtime-$arch" ]]; then
+        echo "FAIL: $name fetched runtime-$arch, which was not requested" >&2
+        exit 1
+      fi
+    done
+  elif compgen -G "$dir/runtime/runtime-*" > /dev/null && [[ "$setup" == empty ]]; then
     echo "FAIL: $name left a runtime file behind" >&2
     exit 1
   fi
   echo "PASS: $name"
 }
-fetch_case fetch-cached cached '' success 0
-fetch_case fetch-corrupt-cache corrupt-cache '' success 2
-fetch_case fetch-download empty '' success 2
-fetch_case fetch-download-failure empty runtime-download failure 1
-fetch_case fetch-checksum-mismatch empty runtime-checksum failure 1
+fetch_case fetch-cached cached '' success 0 'x86_64 aarch64'
+fetch_case fetch-corrupt-cache corrupt-cache '' success 2 'x86_64 aarch64'
+fetch_case fetch-download empty '' success 2 'x86_64 aarch64'
+# A job fetches only its own architecture; the other one's file is never requested.
+fetch_case fetch-one-arch empty '' success 1 'x86_64'
+fetch_case fetch-unknown-arch empty '' failure 0 'riscv64'
+fetch_case fetch-download-failure empty runtime-download failure 1 'x86_64 aarch64'
+fetch_case fetch-checksum-mismatch empty runtime-checksum failure 1 'x86_64 aarch64'
 
 cat > "$test_root/image-fixture" <<'EOF'
 #!/usr/bin/env bash

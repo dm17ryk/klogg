@@ -443,23 +443,25 @@ jobs:
       # The pinned AppImage type2 runtime (#252): restored from the cache, downloaded (with retries
       # and a checksum) only when the pin changes, and passed to appimagetool with --runtime-file.
       # Saved right after a successful fetch, not at the end of the job, so a later failure does
-      # not discard it and a re-run does not download it again.
+      # not discard it and a re-run does not download it again. Each job fetches and caches only
+      # its own architecture (the runner is native), so one architecture's download never fails
+      # the other job.
       - name: Restore AppImage runtime
         id: appimage-runtime-cache
         if: ${{ contains(matrix.config.artifacts_id, 'appimage') }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/appimage-runtime
-          key: appimage-type2-runtime-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
+          key: appimage-type2-runtime-${{ runner.arch }}-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
       - name: Fetch AppImage runtime
         if: ${{ contains(matrix.config.artifacts_id, 'appimage') }}
-        run: bash packaging/linux/appimage/fetch_type2_runtime.sh "${{ github.workspace }}/appimage-runtime"
+        run: bash packaging/linux/appimage/fetch_type2_runtime.sh "${{ github.workspace }}/appimage-runtime" "$(uname -m)"
       - name: Save AppImage runtime
         if: ${{ contains(matrix.config.artifacts_id, 'appimage') && steps.appimage-runtime-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ github.workspace }}/appimage-runtime
-          key: appimage-type2-runtime-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
+          key: appimage-type2-runtime-${{ runner.arch }}-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
       - uses: ./.github/actions/docker-package
 
 # Final upload of all packages

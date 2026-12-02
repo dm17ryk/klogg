@@ -1,6 +1,8 @@
 #!/bin/bash
 # Puts the pinned AppImage type2 runtimes (type2-runtime.env) into a directory (#252).
-#   fetch_type2_runtime.sh <directory>
+#   fetch_type2_runtime.sh <directory> [x86_64|aarch64 ...]
+# Only the listed architectures are fetched (default: this machine's), so a job never depends on
+# another architecture's download.
 # A runtime already there with the pinned SHA-256 (for example restored from the CI cache) is kept
 # and nothing is downloaded. Otherwise it is downloaded from the pinned release and verified; a
 # file that does not match is never left behind.
@@ -11,14 +13,26 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=type2-runtime.env
 source "$script_dir/type2-runtime.env"
 
-destination="${1:?usage: fetch_type2_runtime.sh <directory>}"
+destination="${1:?usage: fetch_type2_runtime.sh <directory> [x86_64|aarch64 ...]}"
+shift
+architectures=("$@")
+if [ "${#architectures[@]}" -eq 0 ]; then
+  architectures=("$(uname -m)")
+fi
+for arch in "${architectures[@]}"; do
+  case "$arch" in
+    x86_64 | aarch64) ;;
+    arm64) echo "ERROR: use aarch64, not arm64." >&2; exit 1 ;;
+    *) echo "ERROR: no pinned AppImage runtime for architecture: $arch" >&2; exit 1 ;;
+  esac
+done
 mkdir -p "$destination"
 
 sha256_of() {
   sha256sum "$1" | cut -d' ' -f1
 }
 
-for arch in x86_64 aarch64; do
+for arch in "${architectures[@]}"; do
   expected_var="TYPE2_RUNTIME_SHA256_${arch}"
   expected="${!expected_var}"
   target="$destination/runtime-$arch"
