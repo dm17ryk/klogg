@@ -55,6 +55,13 @@ public:
     // The proxy requests use: NoProxy for a loopback endpoint.
     QNetworkProxy proxy() const;
 
+    // A reply longer than this is aborted: a faulty endpoint must not fill the memory.
+    static constexpr qint64 DefaultMaxReplyBytes = 16 * 1024 * 1024;
+    void setMaxReplyBytes( qint64 bytes )
+    {
+        maxReplyBytes_ = bytes;
+    }
+
     const ResolvedEndpoint& endpoint() const
     {
         return endpoint_;
@@ -68,6 +75,7 @@ private:
     QByteArray apiKey_;
     int timeoutMs_;
     int maxOutputTokens_;
+    qint64 maxReplyBytes_ = DefaultMaxReplyBytes;
     std::unique_ptr<QNetworkAccessManager> network_;
 };
 
