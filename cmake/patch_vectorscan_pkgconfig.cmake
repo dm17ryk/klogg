@@ -12,57 +12,28 @@ set(updated "${content}")
 
 string(REPLACE "find_package(PkgConfig REQUIRED)" "find_package(PkgConfig QUIET)" updated "${updated}")
 
-set(_klogg_vs_arch_flags [=[if (NOT FAT_RUNTIME)
-    if (GNUCC_TUNE)
-        set(ARCH_C_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -${TUNE_FLAG}=${GNUCC_TUNE}")
-        set(ARCH_CXX_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -${TUNE_FLAG}=${GNUCC_TUNE}")
-    else()
-        set(ARCH_C_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -mtune=${TUNE_FLAG} ${ARCH_C_FLAGS}")
-        set(ARCH_CXX_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -mtune=${TUNE_FLAG} ${ARCH_CXX_FLAGS}")
-    endif()
-endif()]=])
-set(_klogg_vs_arch_flags_replacement [=[if (WIN32 AND MSVC AND ARCH_AARCH64)
+# Native Windows arm64 (MSVC): no GCC-style -march/-mtune or -O flags. Short anchors (the opening
+# lines of each block) so the patch survives upstream edits inside the blocks. The replacements
+# contain their anchors, so they are applied only once.
+string(FIND "${updated}" "WIN32 AND MSVC AND ARCH_AARCH64" _klogg_vs_cmake_patched)
+if(_klogg_vs_cmake_patched EQUAL -1)
+string(REPLACE [=[if (NOT FAT_RUNTIME)
+    if (GNUCC_TUNE)]=]
+               [=[if (WIN32 AND MSVC AND ARCH_AARCH64)
     set(ARCH_C_FLAGS "")
     set(ARCH_CXX_FLAGS "")
 elseif (NOT FAT_RUNTIME)
-    if (GNUCC_TUNE)
-        set(ARCH_C_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -${TUNE_FLAG}=${GNUCC_TUNE}")
-        set(ARCH_CXX_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -${TUNE_FLAG}=${GNUCC_TUNE}")
-    else()
-        set(ARCH_C_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -mtune=${TUNE_FLAG} ${ARCH_C_FLAGS}")
-        set(ARCH_CXX_FLAGS "-${ARCH_FLAG}=${GNUCC_ARCH} -mtune=${TUNE_FLAG} ${ARCH_CXX_FLAGS}")
-    endif()
-endif()]=])
-string(REPLACE "${_klogg_vs_arch_flags}" "${_klogg_vs_arch_flags_replacement}" updated "${updated}")
+    if (GNUCC_TUNE)]=]
+               updated "${updated}")
 
-set(_klogg_vs_opt_flags [=[if(RELEASE_BUILD)
-    if (NOT CMAKE_BUILD_TYPE MATCHES MINSIZEREL)
-        set(OPT_C_FLAG "-O3")
-        set(OPT_CXX_FLAG "-O3")
-    else ()
-        set(OPT_C_FLAG "-Os")
-        set(OPT_CXX_FLAG "-Os")
-    endif ()
-else()
-    set(OPT_C_FLAG "-O0")
-    set(OPT_CXX_FLAG "-O0")
-endif(RELEASE_BUILD)]=])
-set(_klogg_vs_opt_flags_replacement [=[if(WIN32 AND MSVC AND ARCH_AARCH64)
+string(REPLACE [=[if(RELEASE_BUILD)
+    if (NOT CMAKE_BUILD_TYPE MATCHES MINSIZEREL)]=]
+               [=[if(WIN32 AND MSVC AND ARCH_AARCH64)
     set(OPT_C_FLAG "")
     set(OPT_CXX_FLAG "")
 elseif(RELEASE_BUILD)
-    if (NOT CMAKE_BUILD_TYPE MATCHES MINSIZEREL)
-        set(OPT_C_FLAG "-O3")
-        set(OPT_CXX_FLAG "-O3")
-    else ()
-        set(OPT_C_FLAG "-Os")
-        set(OPT_CXX_FLAG "-Os")
-    endif ()
-else()
-    set(OPT_C_FLAG "-O0")
-    set(OPT_CXX_FLAG "-O0")
-endif(RELEASE_BUILD)]=])
-string(REPLACE "${_klogg_vs_opt_flags}" "${_klogg_vs_opt_flags_replacement}" updated "${updated}")
+    if (NOT CMAKE_BUILD_TYPE MATCHES MINSIZEREL)]=]
+               updated "${updated}")
 
 string(REPLACE [=[include (${CMAKE_MODULE_PATH}/cflags-generic.cmake)]=]
                [=[if(WIN32 AND MSVC AND ARCH_AARCH64)
@@ -73,6 +44,16 @@ else()
 endif()]=]
                updated
                "${updated}")
+endif()
+
+# All three guards must be in place: a moved anchor would otherwise leave the native Windows arm64
+# build with GCC flags (#260).
+string(REGEX MATCHALL "WIN32 AND MSVC AND ARCH_AARCH64" _klogg_vs_guards "${updated}")
+list(LENGTH _klogg_vs_guards _klogg_vs_guard_count)
+if(NOT _klogg_vs_guard_count EQUAL 3)
+  message(FATAL_ERROR "vectorscan patch: expected 3 Windows arm64 guards in CMakeLists.txt, "
+                      "found ${_klogg_vs_guard_count}; an upstream anchor moved")
+endif()
 
 if(NOT updated STREQUAL content)
   file(WRITE "${patch_file}" "${updated}")
@@ -197,59 +178,26 @@ if(EXISTS "${unaligned_file}")
   file(READ "${unaligned_file}" unaligned_content)
   set(unaligned_updated "${unaligned_content}")
 
-  string(REPLACE [=[#define PACKED__MAY_ALIAS __attribute__((packed, may_alias))
-
-/// Perform an unaligned 16-bit load
-static really_inline
-u16 unaligned_load_u16(const void *ptr) {
-    struct unaligned { u16 u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 32-bit load
-static really_inline
-u32 unaligned_load_u32(const void *ptr) {
-    struct unaligned { u32 u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 64-bit load
-static really_inline
-u64a unaligned_load_u64a(const void *ptr) {
-    struct unaligned { u64a u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 16-bit store
-static really_inline
-void unaligned_store_u16(void *ptr, u16 val) {
-    struct unaligned { u16 u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-/// Perform an unaligned 32-bit store
-static really_inline
-void unaligned_store_u32(void *ptr, u32 val) {
-    struct unaligned { u32 u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-/// Perform an unaligned 64-bit store
-static really_inline
-void unaligned_store_u64a(void *ptr, u64a val) {
-    struct unaligned { u64a u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-#undef PACKED__MAY_ALIAS
-]=]
-                 [=[#if defined(_MSC_VER)
+  # MSVC has no packed/may_alias attributes: wrap upstream's GCC section (from its
+  # "#define PACKED__MAY_ALIAS" to its "#undef PACKED__MAY_ALIAS") and add memcpy-based versions.
+  # Only the two delimiter lines are anchors, so edits inside the section do not matter (#260).
+  set(_klogg_vs_packed_begin "#define PACKED__MAY_ALIAS __attribute__((packed, may_alias))")
+  set(_klogg_vs_packed_end "#undef PACKED__MAY_ALIAS\n")
+  string(FIND "${unaligned_updated}" "KLOGG_MSVC_UNALIGNED" _klogg_vs_unaligned_patched)
+  string(FIND "${unaligned_updated}" "${_klogg_vs_packed_begin}" _klogg_vs_begin)
+  string(FIND "${unaligned_updated}" "${_klogg_vs_packed_end}" _klogg_vs_end)
+  if(_klogg_vs_unaligned_patched EQUAL -1)
+    if(_klogg_vs_begin EQUAL -1 OR _klogg_vs_end EQUAL -1 OR _klogg_vs_end LESS _klogg_vs_begin)
+      message(FATAL_ERROR "vectorscan patch: PACKED__MAY_ALIAS section not found in ${unaligned_file}")
+    endif()
+    string(LENGTH "${_klogg_vs_packed_end}" _klogg_vs_end_length)
+    math(EXPR _klogg_vs_after "${_klogg_vs_end} + ${_klogg_vs_end_length}")
+    string(SUBSTRING "${unaligned_updated}" 0 ${_klogg_vs_begin} _klogg_vs_head)
+    math(EXPR _klogg_vs_section_length "${_klogg_vs_after} - ${_klogg_vs_begin}")
+    string(SUBSTRING "${unaligned_updated}" ${_klogg_vs_begin} ${_klogg_vs_section_length}
+           _klogg_vs_section)
+    string(SUBSTRING "${unaligned_updated}" ${_klogg_vs_after} -1 _klogg_vs_tail)
+    set(_klogg_vs_msvc_unaligned [=[#if defined(_MSC_VER) /* KLOGG_MSVC_UNALIGNED */
 #include <string.h>
 
 /// Perform an unaligned 16-bit load
@@ -294,61 +242,10 @@ void unaligned_store_u64a(void *ptr, u64a val) {
     memcpy(ptr, &val, sizeof(val));
 }
 #else
-#define PACKED__MAY_ALIAS __attribute__((packed, may_alias))
-
-/// Perform an unaligned 16-bit load
-static really_inline
-u16 unaligned_load_u16(const void *ptr) {
-    struct unaligned { u16 u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 32-bit load
-static really_inline
-u32 unaligned_load_u32(const void *ptr) {
-    struct unaligned { u32 u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 64-bit load
-static really_inline
-u64a unaligned_load_u64a(const void *ptr) {
-    struct unaligned { u64a u; } PACKED__MAY_ALIAS;
-    const struct unaligned *uptr = (const struct unaligned *)ptr;
-    return uptr->u;
-}
-
-/// Perform an unaligned 16-bit store
-static really_inline
-void unaligned_store_u16(void *ptr, u16 val) {
-    struct unaligned { u16 u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-/// Perform an unaligned 32-bit store
-static really_inline
-void unaligned_store_u32(void *ptr, u32 val) {
-    struct unaligned { u32 u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-/// Perform an unaligned 64-bit store
-static really_inline
-void unaligned_store_u64a(void *ptr, u64a val) {
-    struct unaligned { u64a u; } PACKED__MAY_ALIAS;
-    struct unaligned *uptr = (struct unaligned *)ptr;
-    uptr->u = val;
-}
-
-#undef PACKED__MAY_ALIAS
-#endif
-]=]
-                 unaligned_updated
-                 "${unaligned_updated}")
+]=])
+    set(unaligned_updated
+        "${_klogg_vs_head}${_klogg_vs_msvc_unaligned}${_klogg_vs_section}#endif\n${_klogg_vs_tail}")
+  endif()
 
   if(NOT unaligned_updated STREQUAL unaligned_content)
     file(WRITE "${unaligned_file}" "${unaligned_updated}")
@@ -394,3 +291,19 @@ if(EXISTS "${alloc_file}")
     file(WRITE "${alloc_file}" "${alloc_updated}")
   endif()
 endif()
+
+# Every MSVC replacement must have landed (#260): string(REPLACE) does nothing when an upstream
+# anchor moved, which would only show up later as a broken native Windows arm64 build.
+function(_klogg_vs_require file marker what)
+  if(EXISTS "${file}")
+    file(READ "${file}" _klogg_vs_text)
+    string(FIND "${_klogg_vs_text}" "${marker}" _klogg_vs_found)
+    if(_klogg_vs_found EQUAL -1)
+      message(FATAL_ERROR "vectorscan patch: ${what} was not applied to ${file}; an upstream anchor moved")
+    endif()
+  endif()
+endfunction()
+_klogg_vs_require("${ue2common_file}" "__declspec(align(x))" "the MSVC alignment macro")
+_klogg_vs_require("${ue2common_file}" "#define really_inline __forceinline" "the MSVC inline macros")
+_klogg_vs_require("${unaligned_file}" "KLOGG_MSVC_UNALIGNED" "the MSVC unaligned access")
+_klogg_vs_require("${alloc_file}" "_aligned_free(ptr)" "the MSVC aligned free")
