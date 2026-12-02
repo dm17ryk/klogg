@@ -127,8 +127,14 @@ Result TerminalController::accept( RxDeliveryPtr delivery )
     }
     // Retain only owned, exact-size storage (at most 64 KiB): never a producer's larger buffer,
     // and never memory borrowed through QByteArray::fromRawData that the producer may release.
+    // The copy takes the controller's own identity strings, so no producer string (possibly with
+    // a large reserved buffer) is kept either.
     {
-        auto owned = QSharedPointer<RxDelivery>::create( *delivery );
+        auto owned = QSharedPointer<RxDelivery>::create();
+        owned->epoch = state_.epoch;
+        owned->attachmentId = state_.attachmentId;
+        owned->sequence = delivery->sequence;
+        owned->offset = delivery->offset;
         owned->bytes = QByteArray( delivery->bytes.constData(), delivery->bytes.size() );
         delivery = owned;
     }
@@ -208,14 +214,23 @@ void TerminalController::fail( const QString& reason )
 {
     if ( !onOwner() || state_.lifecycle == Lifecycle::Failed )
         return;
+    // Pages report this reason, so it is never empty. It is kept as an owned copy of at most
+    // MaxReasonLength characters, never as the caller's (possibly borrowed or oversized) string.
+    const auto stated
+        = reason.isEmpty()
+              ? QStringLiteral( "resource_limit" )
+              : QString( reason.constData(), std::min( int( reason.size() ), MaxReasonLength ) );
     if ( state_.lifecycle == Lifecycle::Historical ) {
         // A late notice about bytes lost before the close: the screen stays the closed
-        // connection's history, but it no longer claims to cover every received byte.
-        state_.complete = false;
-        state_.reason = reason;
+        // connection's history, but it no longer claims to cover every received byte. The first
+        // recorded loss keeps its reason.
+        if ( state_.complete ) {
+            state_.complete = false;
+            state_.reason = stated;
+        }
         return;
     }
-    freeze( Lifecycle::Failed, reason );
+    freeze( Lifecycle::Failed, stated );
 }
 
 Result TerminalController::resize( Size size )
