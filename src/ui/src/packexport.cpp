@@ -478,10 +478,16 @@ QString Builder::linkResponses()
         return ActionKey{ step.packAction.left( slash ), local };
     };
     // Per response: the action each step runs (none for an inline step, #259), and the legacy
-    // action id's when no step runs an action.
+    // action id's when no step runs an action. Plain values with flags, not std::optional: GCC
+    // 12 and 14 report a maybe-uninitialized ActionKey when copying the optionals (-Werror).
+    struct StepLink {
+        bool runsAction = false;
+        ActionKey key;
+    };
     struct Links {
-        QVector<std::optional<ActionKey>> steps;
-        std::optional<ActionKey> legacy;
+        QVector<StepLink> steps;
+        bool hasLegacy = false;
+        ActionKey legacy;
     };
     QVector<Links> links;
     for ( const auto& exported : responses_ ) {
@@ -490,7 +496,7 @@ QString Builder::linkResponses()
         QVector<ActionKey> keys;
         for ( const auto& step : definition.steps ) {
             if ( step.isInline() ) {
-                responseLinks.steps.append( std::nullopt );
+                responseLinks.steps.append( StepLink{} );
                 continue;
             }
             const auto key = keyOf( exported, step );
@@ -498,12 +504,13 @@ QString Builder::linkResponses()
                 return QStringLiteral( "The response '%1' runs an action that is not available: %2." )
                     .arg( exported.response.name.left( 128 ), step.packAction.left( 128 ) );
             }
-            responseLinks.steps.append( key );
+            responseLinks.steps.append( StepLink{ true, *key } );
             keys.append( *key );
         }
         if ( keys.isEmpty() && definition.hasActionId ) {
+            responseLinks.hasLegacy = true;
             responseLinks.legacy = ActionKey{ exported.pack, definition.actionId };
-            keys.append( *responseLinks.legacy );
+            keys.append( responseLinks.legacy );
         }
         for ( const auto& key : keys ) {
             if ( actionIndex( key ) >= 0 ) {
@@ -538,15 +545,15 @@ QString Builder::linkResponses()
         const auto& responseLinks = links.at( index );
         auto& definition = response.response;
         for ( int step = 0; step < static_cast<int>( definition.steps.size() ); ++step ) {
-            const auto& key = responseLinks.steps.at( step );
-            if ( !key ) {
+            const auto& link = responseLinks.steps.at( step );
+            if ( !link.runsAction ) {
                 continue;
             }
-            definition.steps[ step ].actionId = actionIndex( *key );
+            definition.steps[ step ].actionId = actionIndex( link.key );
             definition.steps[ step ].packAction.clear();
         }
-        if ( responseLinks.legacy ) {
-            definition.actionId = actionIndex( *responseLinks.legacy );
+        if ( responseLinks.hasLegacy ) {
+            definition.actionId = actionIndex( responseLinks.legacy );
         }
         else if ( definition.hasActionId ) {
             syncResponseActionId( &definition );
