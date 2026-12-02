@@ -952,9 +952,17 @@ TEST_CASE( "scroll_to_top_reaches_the_first_row_past_a_long_wrapped_record", "[u
     bar->triggerAction( QAbstractSlider::SliderToMinimum );
     visitor.render();
     // The first record is laid out in slices now; when they end, the stepping code moved the
-    // view to the record's last row. Nothing marks "nothing moved", so the test gives the
-    // slices time to end, then checks that the view is still at the first row.
-    QTest::qWait( 1500 );
+    // view to the record's last row. The scroll range grows with every slice, so the layout
+    // has ended once the range stays the same; only then is the view's position final.
+    int lastMaximum = -1;
+    int unchanged = 0;
+    const auto settled = waitUiState( [ & ] {
+        visitor.render();
+        unchanged = bar->maximum() == lastMaximum ? unchanged + 1 : 0;
+        lastMaximum = bar->maximum();
+        return unchanged >= 5;
+    } );
+    REQUIRE( settled );
     visitor.render();
     INFO( "after: value=" << bar->value() << " top=" << main->getTopLine().get() );
     CHECK( main->getTopLine().get() == 0u );
