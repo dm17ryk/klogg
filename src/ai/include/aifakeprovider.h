@@ -57,6 +57,8 @@ private:
     bool local_;
     bool synchronous_ = false;
     std::unique_ptr<QObject> context_ = std::make_unique<QObject>();
+    // Expires with the provider; a retained Cancel checks it.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>( true );
     std::deque<ChatResult> chatScript_;
     std::deque<DecideResult> decideScript_;
     std::vector<ChatRequest> chatRequests_;

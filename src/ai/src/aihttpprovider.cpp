@@ -216,6 +216,13 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
                 }
                 answer.probabilities.insert( option, value.toDouble() );
             }
+            // The choice is the most likely label; a reply that says otherwise is inconsistent.
+            const auto chosen = answer.probabilities.value( answer.choice );
+            for ( auto it = answer.probabilities.cbegin(); it != answer.probabilities.cend(); ++it ) {
+                if ( it.value() > chosen ) {
+                    return invalid();
+                }
+            }
             const auto confidence = entry.value( QStringLiteral( "confidence" ) );
             if ( !confidence.isUndefined() && !isProbability( confidence ) ) {
                 return invalid();

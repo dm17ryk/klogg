@@ -331,6 +331,7 @@ TEST_CASE( "ai System One decisions", "[ai]" )
             R"({"choice":"boot loop","probabilities":{"normal boot":-0.1,"boot loop":1.1}})",
             R"({"choice":"boot loop","probabilities":{"boot loop":1}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0,"boot loop":1,"x":0}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.7,"boot loop":0.3}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
                 "confidence":"high"})" } ) {
         CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
@@ -412,13 +413,15 @@ TEST_CASE( "ai fake provider answers asynchronously and can be cancelled", "[ai]
     waitUntil( [] { return false; }, 50 );
     CHECK( calls == 2 );
 
-    // A provider destroyed before it answers never calls back.
+    // A provider destroyed before it answers never calls back, not even through a kept Cancel.
+    Cancel kept;
     {
         FakeAiProvider shortLived;
-        shortLived.chat( oneQuestion( QStringLiteral( "c" ) ),
-                         [ & ]( const ChatResult& ) { ++calls; } );
+        kept = shortLived.chat( oneQuestion( QStringLiteral( "c" ) ),
+                                [ & ]( const ChatResult& ) { ++calls; } );
     }
     waitUntil( [] { return false; }, 50 );
+    kept();
     CHECK( calls == 2 );
 }
 

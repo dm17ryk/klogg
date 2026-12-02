@@ -29,8 +29,10 @@ Cancel FakeAiProvider::answer( Result result, Done done )
             done( result );
         }
     } );
-    return [ state, done ] {
-        if ( !state->finished ) {
+    // A Cancel kept past the provider's life does nothing: the provider is gone.
+    std::weak_ptr<bool> alive = alive_;
+    return [ state, done, alive ] {
+        if ( !state->finished && !alive.expired() ) {
             state->finished = true;
             Result cancelled;
             cancelled.error = QStringLiteral( "Cancelled." );
