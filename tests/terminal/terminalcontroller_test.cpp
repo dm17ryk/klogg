@@ -204,6 +204,28 @@ TEST_CASE( "Chunk size is bounded at 64 KiB and empty chunks are refused",
     CHECK( fixture.controller.state().retainedChunks == 1 );
 }
 
+TEST_CASE( "A small chunk in a large buffer does not keep the buffer alive",
+           "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    auto delivery = QSharedPointer<RxDelivery>::create();
+    delivery->epoch = epoch;
+    delivery->attachmentId = attachment;
+    delivery->sequence = 1;
+    delivery->bytes.reserve( 4 * 1024 * 1024 );
+    delivery->bytes.append( "tiny" );
+    REQUIRE( delivery->bytes.capacity() > TerminalController::MaxChunkBytes );
+    QWeakPointer<RxDelivery> watch = delivery;
+    REQUIRE( fixture.controller.accept( delivery ).status == Status::Ok );
+    delivery.reset();
+    // The controller kept its own exact-size copy, not the 4 MiB original.
+    CHECK( watch.isNull() );
+    CHECK( fixture.controller.state().retainedBytes == 4 );
+    while ( !fixture.controller.advance().acknowledgedSequence ) {
+    }
+    CHECK( fixture.row( 0 ).startsWith( "tiny" ) );
+}
+
 TEST_CASE( "Device queries never produce a write and are counted", "[terminal][UT02a][controller]" )
 {
     Fixture fixture;
