@@ -103,7 +103,12 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( R"({"password": "a b", "user": "bob"})" )
            == R"({"password": <SECRET>, "user": "bob"})" );
     CHECK( redact( R"({"token":"abc"})" ) == R"({"token":<SECRET>})" );
-    CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: Bearer <SECRET>" );
+    CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: <SECRET>" );
+    CHECK( redact( "Authorization: Basic dXNlcjpwYXNz next" ) == "Authorization: <SECRET> next" );
+    CHECK( redact( "auth=Basic dXNlcjpwYXNz next" ) == "auth=<SECRET> next" );
+    CHECK( redact( "header Bearer abc.def-ghi" ) == "header Bearer <SECRET>" );
+    CHECK( redact( "call +1 (555) 123-4567 now" ) == "call <PHONE> now" );
+    CHECK( redact( "call +44 20 7946 0958 now" ) == "call <PHONE> now" );
     // Ordinary log content stays.
     CHECK( redact( "22:58:01.123 RSSI -71 dBm len 1500" ) == "22:58:01.123 RSSI -71 dBm len 1500" );
     CHECK( redact( "version 1.2.3" ) == "version 1.2.3" );

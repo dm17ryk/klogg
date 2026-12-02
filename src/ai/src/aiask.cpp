@@ -58,11 +58,14 @@ std::vector<RedactionRule> defaultRedactionRules()
 {
     return {
         // A quoted value is one secret, spaces and escaped quotes included; the key may be quoted
-        // too ("password": "...").
+        // too ("password": "..."); an authorization scheme and its credentials are one secret
+        // (Authorization: Basic dXNlcjpwYXNz).
         { QStringLiteral( "secret" ),
-          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)"
+          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|"
+                          "(?:proxy-)?authorization|auth)"
                           "([\"']?\\s*[=:]\\s*)"
-                          "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;}]+)" ),
+                          "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|"
+                          "(?:basic|bearer|digest|negotiate|token)\\s+[^\\s,;}]+|[^\\s,;}]+)" ),
           QStringLiteral( "\\1\\2<SECRET>" ), true },
         { QStringLiteral( "bearer" ), QStringLiteral( "(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]+" ),
           QStringLiteral( "Bearer <SECRET>" ), true },
@@ -93,7 +96,9 @@ std::vector<RedactionRule> defaultRedactionRules()
           true },
         { QStringLiteral( "imei" ), QStringLiteral( "\\b\\d{15}\\b" ), QStringLiteral( "<IMEI>" ),
           true },
-        { QStringLiteral( "phone" ), QStringLiteral( "\\+\\d[\\d -]{6,16}\\d\\b" ),
+        // International numbers, with an optional parenthesized area code: +1 (555) 123-4567.
+        { QStringLiteral( "phone" ),
+          QStringLiteral( "\\+\\d{1,3}[ -]?(?:\\(\\d{1,5}\\)[ -]?)?\\d[\\d -]{3,14}\\d\\b" ),
           QStringLiteral( "<PHONE>" ), true },
     };
 }
