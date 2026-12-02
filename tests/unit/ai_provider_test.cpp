@@ -2,6 +2,7 @@
 // fake provider, settings and the preferences page).
 #include <catch2/catch.hpp>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
@@ -9,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QTcpServer>
@@ -329,6 +331,7 @@ TEST_CASE( "ai System One decisions", "[ai]" )
             R"({"choice":"boot loop","probabilities":{"normal boot":-0.1,"boot loop":1.1}})",
             R"({"choice":"boot loop","probabilities":{"boot loop":1}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0,"boot loop":1,"x":0}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.7,"boot loop":0.3}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
                 "confidence":"high"})" } ) {
         CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
@@ -410,13 +413,15 @@ TEST_CASE( "ai fake provider answers asynchronously and can be cancelled", "[ai]
     waitUntil( [] { return false; }, 50 );
     CHECK( calls == 2 );
 
-    // A provider destroyed before it answers never calls back.
+    // A provider destroyed before it answers never calls back, not even through a kept Cancel.
+    Cancel kept;
     {
         FakeAiProvider shortLived;
-        shortLived.chat( oneQuestion( QStringLiteral( "c" ) ),
-                         [ & ]( const ChatResult& ) { ++calls; } );
+        kept = shortLived.chat( oneQuestion( QStringLiteral( "c" ) ),
+                                [ & ]( const ChatResult& ) { ++calls; } );
     }
     waitUntil( [] { return false; }, 50 );
+    kept();
     CHECK( calls == 2 );
 }
 
@@ -582,4 +587,96 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     test->click();
     REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
     CHECK( usedKey == "stored" );
+
+    // A key kept only in memory is shown as such, not as stored in the credential store.
+    page.load( settings );
+    CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+               ->placeholderText()
+               .contains( QStringLiteral( "until CILogg exits" ) ) );
+}
+
+TEST_CASE( "ai key write failing after the preferences closed is still reported", "[ai][ui]" )
+{
+    // The store answers only after the page is gone, as after OK in the preferences.
+    struct SlowFailingStore final : AiKeyStore {
+        Done pending;
+        void read( const QString&, ReadDone done ) override
+        {
+            done( std::nullopt, {} );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            pending = std::move( done );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    auto store = std::make_shared<SlowFailingStore>();
+    // apply() saves the settings; the shared test configuration keeps AI off for other tests.
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    const auto saved = configuration.settings();
+    struct Restore {
+        AiConfiguration& configuration;
+        ProviderSettings settings;
+        ~Restore()
+        {
+            configuration.setSettings( settings );
+            configuration.save();
+        }
+    } restore{ configuration, saved };
+    {
+        AiSettingsWidget page( nullptr, store );
+        page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+        page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+            ->setText( QStringLiteral( "secret" ) );
+        page.apply();
+    }
+    REQUIRE( store->pending );
+    store->pending( { QStringLiteral( "The credential store did not accept the key." ), false } );
+    QMessageBox* shown = nullptr;
+    for ( auto* widget : QApplication::topLevelWidgets() ) {
+        if ( widget->objectName() == QStringLiteral( "aiKeyStoreFailure" ) ) {
+            shown = qobject_cast<QMessageBox*>( widget );
+        }
+    }
+    REQUIRE( shown );
+    CHECK( shown->text().contains( QStringLiteral( "did not accept" ) ) );
+    shown->close();
+}
+
+TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )
+{
+    struct FailingStore final : AiKeyStore {
+        void read( const QString&, ReadDone done ) override
+        {
+            done( std::nullopt, { QStringLiteral( "The credential store is locked." ), false } );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            done( {} );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    AiSettingsWidget page( nullptr, std::make_shared<FailingStore>() );
+    page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+    CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->placeholderText()
+           == QStringLiteral( "The credential store is locked." ) );
+    bool factoryCalled = false;
+    page.setProviderFactory( [ & ]( const ProviderSettings&, const QByteArray&, QString* ) {
+        factoryCalled = true;
+        return std::unique_ptr<AiProvider>( std::make_unique<FakeAiProvider>() );
+    } );
+    std::optional<bool> ok;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) { ok = value; } );
+    page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK_FALSE( *ok );
+    CHECK_FALSE( factoryCalled );
+    CHECK( page.testResultText().contains( QStringLiteral( "locked" ) ) );
 }
