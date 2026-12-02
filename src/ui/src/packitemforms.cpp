@@ -6,6 +6,7 @@
 #include "packeditors.h"
 #include "responseeditdialog.h"
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPushButton>
@@ -125,6 +126,56 @@ QVariantMap withoutOrder( QVariantMap map )
     map.remove( QStringLiteral( "order" ) );
     return map;
 }
+QJsonValue valueWithEdit( const QJsonValue& stored, const QVariant& before, const QVariant& after );
+
+// A list the form changed (steps, parameter fields, choices): an element it did not change, also
+// one moved, stays as stored, and one changed in its place keeps the keys the form does not know
+// (Codex review of #270). Only a stored list that matches the form's (one element each) is
+// merged; otherwise the form's list is written.
+QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
+                          const QVariantList& after )
+{
+    if ( stored.size() != before.size() ) {
+        return QJsonArray::fromVariantList( after );
+    }
+    QVector<bool> used( before.size(), false );
+    QJsonArray result;
+    for ( qsizetype index = 0; index < after.size(); ++index ) {
+        const auto& element = after.at( index );
+        qsizetype same = -1;
+        for ( qsizetype candidate = 0; candidate < before.size(); ++candidate ) {
+            if ( !used.at( candidate ) && before.at( candidate ) == element ) {
+                same = candidate;
+                break;
+            }
+        }
+        if ( same < 0 && index < before.size() && !used.at( index ) ) {
+            same = index; // changed in its place
+        }
+        if ( same < 0 ) {
+            result.append( QJsonValue::fromVariant( element ) );
+            continue;
+        }
+        used[ same ] = true;
+        result.append( valueWithEdit( stored.at( same ), before.at( same ), element ) );
+    }
+    return result;
+}
+
+QJsonValue valueWithEdit( const QJsonValue& stored, const QVariant& before, const QVariant& after )
+{
+    if ( before == after ) {
+        return stored;
+    }
+    if ( after.typeId() == QMetaType::QVariantMap && stored.isObject() ) {
+        return packItemWithEdit( stored.toObject(), before.toMap(), after.toMap() );
+    }
+    if ( after.typeId() == QMetaType::QVariantList && stored.isArray()
+         && before.typeId() == QMetaType::QVariantList ) {
+        return arrayWithEdit( stored.toArray(), before.toList(), after.toList() );
+    }
+    return QJsonValue::fromVariant( after );
+}
 } // namespace
 
 QJsonObject packItemWithEdit( const QJsonObject& stored, const QVariantMap& before,
@@ -142,13 +193,10 @@ QJsonObject packItemWithEdit( const QJsonObject& stored, const QVariantMap& befo
         if ( before.contains( key ) && before.value( key ) == value ) {
             continue;
         }
-        // Within an object (match, response, parameters) only what changed, too.
-        if ( value.typeId() == QMetaType::QVariantMap && result.value( key ).isObject() ) {
-            result.insert( key, packItemWithEdit( result.value( key ).toObject(),
-                                                  before.value( key ).toMap(), value.toMap() ) );
-            continue;
-        }
-        result.insert( key, QJsonValue::fromVariant( value ) );
+        // Within an object (match, response, parameters) or a list only what changed, too.
+        result.insert( key, result.contains( key ) && before.contains( key )
+                                ? valueWithEdit( result.value( key ), before.value( key ), value )
+                                : QJsonValue::fromVariant( value ) );
     }
     return result;
 }

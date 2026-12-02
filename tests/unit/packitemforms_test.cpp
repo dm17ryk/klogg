@@ -212,6 +212,44 @@ TEST_CASE( "A form's edit of a pack item writes only what changed", "[packitemfo
     CHECK_FALSE( edited.contains( "enabled" ) );
     CHECK_FALSE( edited.contains( "expression" ) );
     CHECK( pluginsui::packItemWithEdit( item, before, before ) == item );
+
+    // In a list, a step changed in its place keeps the keys the form does not know, a moved one
+    // stays as stored, and a new one is the form's (Codex review of #270).
+    const QJsonObject withSteps{
+        { "id", 3 },
+        { "response",
+          QJsonObject{ { "steps", QJsonArray{ QJsonObject{ { "action_id", 7 },
+                                                           { "delay_ms", 0 },
+                                                           { "x_extension", "a" } },
+                                              QJsonObject{ { "action_id", 3 },
+                                                           { "delay_ms", 0 },
+                                                           { "x_extension", "b" } } } } } } };
+    const auto step = []( int action, int delay ) {
+        return QVariantMap{ { "action_id", action }, { "delay_ms", delay } };
+    };
+    const QVariantMap stepsBefore{
+        { "id", 3 },
+        { "response", QVariantMap{ { "steps", QVariantList{ step( 7, 0 ), step( 3, 0 ) } } } } };
+    const auto stepsOf = []( const QJsonObject& object ) {
+        return object.value( "response" ).toObject().value( "steps" ).toArray();
+    };
+    auto delayed = stepsBefore;
+    delayed[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 7, 250 ), step( 3, 0 ) } } };
+    auto steps = stepsOf( pluginsui::packItemWithEdit( withSteps, stepsBefore, delayed ) );
+    REQUIRE( steps.size() == 2 );
+    CHECK( steps.at( 0 ).toObject().value( "delay_ms" ).toInt() == 250 );
+    CHECK( steps.at( 0 ).toObject().value( "x_extension" ).toString() == "a" );
+    CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "b" );
+
+    auto moved = stepsBefore;
+    moved[ "response" ]
+        = QVariantMap{ { "steps", QVariantList{ step( 3, 0 ), step( 7, 0 ), step( 3, 10 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( withSteps, stepsBefore, moved ) );
+    REQUIRE( steps.size() == 3 );
+    CHECK( steps.at( 0 ).toObject().value( "x_extension" ).toString() == "b" );
+    CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "a" );
+    CHECK_FALSE( steps.at( 2 ).toObject().contains( "x_extension" ) );
+    CHECK( steps.at( 2 ).toObject().value( "delay_ms" ).toInt() == 10 );
 }
 
 TEST_CASE( "A pack's response and action open in their form and save to the pack",
