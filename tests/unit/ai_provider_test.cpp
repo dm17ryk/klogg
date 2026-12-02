@@ -409,6 +409,15 @@ TEST_CASE( "ai fake provider answers asynchronously and can be cancelled", "[ai]
     cancel();
     waitUntil( [] { return false; }, 50 );
     CHECK( calls == 2 );
+
+    // A provider destroyed before it answers never calls back.
+    {
+        FakeAiProvider shortLived;
+        shortLived.chat( oneQuestion( QStringLiteral( "c" ) ),
+                         [ & ]( const ChatResult& ) { ++calls; } );
+    }
+    waitUntil( [] { return false; }, 50 );
+    CHECK( calls == 2 );
 }
 
 TEST_CASE( "ai local endpoint over HTTP, OpenAI protocol", "[ai]" )

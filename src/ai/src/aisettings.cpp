@@ -101,9 +101,36 @@ void MemoryAiKeyStore::remove( const QString& slot, Done done )
 }
 
 #ifndef CILOGG_HAVE_QTKEYCHAIN
+namespace {
+// Without QtKeychain every store of the process shares one in-memory store, so a key kept "until
+// CILogg exits" outlives the preferences dialog that stored it (Codex review of #275).
+class SessionAiKeyStore final : public AiKeyStore {
+public:
+    void read( const QString& slot, ReadDone done ) override
+    {
+        shared().read( slot, std::move( done ) );
+    }
+    void write( const QString& slot, const QByteArray& key, Done done ) override
+    {
+        shared().write( slot, key, std::move( done ) );
+    }
+    void remove( const QString& slot, Done done ) override
+    {
+        shared().remove( slot, std::move( done ) );
+    }
+
+private:
+    static MemoryAiKeyStore& shared()
+    {
+        static MemoryAiKeyStore store;
+        return store;
+    }
+};
+} // namespace
+
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {
-    return std::make_unique<MemoryAiKeyStore>();
+    return std::make_unique<SessionAiKeyStore>();
 }
 #endif
 

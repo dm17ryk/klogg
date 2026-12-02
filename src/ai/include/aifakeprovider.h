@@ -2,7 +2,10 @@
 
 #include "aiprovider.h"
 
+#include <QObject>
+
 #include <deque>
+#include <memory>
 
 namespace cilogg::ai {
 
@@ -53,6 +56,7 @@ private:
     Capabilities capabilities_;
     bool local_;
     bool synchronous_ = false;
+    std::unique_ptr<QObject> context_ = std::make_unique<QObject>();
     std::deque<ChatResult> chatScript_;
     std::deque<DecideResult> decideScript_;
     std::vector<ChatRequest> chatRequests_;

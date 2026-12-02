@@ -22,7 +22,8 @@ Cancel FakeAiProvider::answer( Result result, Done done )
         bool finished = false;
     };
     auto state = std::make_shared<State>();
-    QTimer::singleShot( 0, QCoreApplication::instance(), [ state, result, done ] {
+    // The context dies with the provider, which drops answers that are still queued.
+    QTimer::singleShot( 0, context_.get(), [ state, result, done ] {
         if ( !state->finished ) {
             state->finished = true;
             done( result );
