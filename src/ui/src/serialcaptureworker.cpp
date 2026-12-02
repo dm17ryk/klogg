@@ -473,6 +473,13 @@ void SerialCaptureWorker::onReadyRead()
         }
     }
 
+#if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
+    // Admit raw bytes for a terminal attachment before the legacy publication, which may let
+    // observers close or restart the session.
+    publishTerminalRx( data );
+    if ( !guard )
+        return;
+#endif
     Q_EMIT dataReceived( data );
 }
 
