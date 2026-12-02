@@ -125,6 +125,13 @@ Result TerminalController::accept( RxDeliveryPtr delivery )
         freeze( Lifecycle::Failed, QStringLiteral( "resource_limit" ) );
         return reject( Status::ResourceLimit, "counter_limit" );
     }
+    // Retain at most a chunk-sized allocation: a small chunk backed by a larger buffer is copied
+    // into exact-size storage instead of keeping the producer's whole allocation alive.
+    if ( delivery->bytes.capacity() > MaxChunkBytes ) {
+        auto owned = QSharedPointer<RxDelivery>::create( *delivery );
+        owned->bytes = QByteArray( delivery->bytes.constData(), delivery->bytes.size() );
+        delivery = owned;
+    }
     inFlight_ = std::move( delivery );
     inFlightPosition_ = 0;
     ++nextSequence_;
