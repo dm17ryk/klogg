@@ -1183,8 +1183,13 @@ void AbstractLogView::scrollContentsBy( int dx, int dy )
 
     if ( useTextWrap_ ) {
         const auto page = static_cast<int64_t>( getNbVisibleLines().get() );
+        // A small move steps through the visual rows. The ends of the range are places, not
+        // steps: the start is the first row of the first line (the scroll bar's "Scroll to
+        // top"), as the end is the bottom. Stepping there could stop short of the first line at
+        // a record still being laid out (#255).
         if ( dy && !wrappedAbsoluteJump_ && !verticalScrollBar()->isSliderDown()
              && verticalScrollBar()->value() != verticalScrollBar()->maximum()
+             && verticalScrollBar()->value() != verticalScrollBar()->minimum()
              && std::abs( static_cast<int64_t>( dy ) ) <= page * 3 ) {
             advanceWrappedRows( -dy );
             return;
