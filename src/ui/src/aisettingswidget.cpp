@@ -21,18 +21,27 @@ namespace {
 constexpr int MaxTokensLimit = 128000;
 const char* TestPrompt = "Reply with the single word OK.";
 
-// A key write that failed after the preferences closed: logged and shown on the active window.
-void reportKeyStoreFailure( const QString& error )
+// A key write that failed, or fell back to memory only, after the preferences closed: logged and
+// shown on the active window.
+void reportKeyStoreFailure( const AiKeyStore::Status& status )
 {
-    if ( error.isEmpty() ) {
+    QString text;
+    if ( !status.error.isEmpty() ) {
+        LOG_ERROR << "AI provider key was not stored: " << status.error;
+        text = AiSettingsWidget::tr( "The API key was not stored: %1\nOpen Preferences > AI and "
+                                     "enter it again." )
+                   .arg( status.error );
+    }
+    else if ( status.sessionOnly ) {
+        LOG_WARNING << "AI provider key is kept in memory only: no credential store";
+        text = AiSettingsWidget::tr( "No credential store is available: the API key is kept only "
+                                     "until CILogg exits." );
+    }
+    else {
         return;
     }
-    LOG_ERROR << "AI provider key was not stored: " << error;
     auto* box = new QMessageBox( QMessageBox::Warning, AiSettingsWidget::tr( "AI provider key" ),
-                                 AiSettingsWidget::tr( "The API key was not stored: %1\nOpen "
-                                                       "Preferences > AI and enter it again." )
-                                     .arg( error ),
-                                 QMessageBox::Ok, QApplication::activeWindow() );
+                                 text, QMessageBox::Ok, QApplication::activeWindow() );
     box->setObjectName( QStringLiteral( "aiKeyStoreFailure" ) );
     box->setAttribute( Qt::WA_DeleteOnClose );
     box->setModal( false );
@@ -238,7 +247,7 @@ void AiSettingsWidget::apply()
             if ( !*alive ) {
                 // OK closed the preferences before the store answered: a failure must still
                 // reach the user, so it is shown on whatever window is active now.
-                reportKeyStoreFailure( status.error );
+                reportKeyStoreFailure( status );
                 return;
             }
             if ( !status.error.isEmpty() ) {
