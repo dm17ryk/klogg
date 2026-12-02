@@ -255,6 +255,84 @@ TEST_CASE( "Closing with received bytes not yet on the screen keeps an incomplet
     CHECK( state.consumedBytes < quint64( 1024 * 1024 ) );
 }
 
+TEST_CASE( "Many deliveries are consumed in order through the acknowledgement loop",
+           "[terminal][UT02a][serial]" )
+{
+    OwnerFixture f;
+    f.session->start();
+    REQUIRE( f.ready() );
+    REQUIRE( f.session->attachTerminal().status == Status::Ok );
+    REQUIRE( waitAttached( *f.session ) );
+    // 4 reads of 50 KiB each: more than one 64 KiB delivery, so the reader must get every
+    // credit back to deliver the rest.
+    QByteArray total;
+    for ( int part = 0; part < 4; ++part ) {
+        QByteArray chunk;
+        for ( int line = 0; line < 640; ++line )
+            chunk += QByteArray( 78, char( 'a' + part ) ) + "\r\n";
+        receiveOnWorker( *f.session, chunk );
+        total += chunk;
+    }
+    receiveOnWorker( *f.session, "END-OF-STREAM" );
+    total += "END-OF-STREAM";
+    REQUIRE( waitConsumed( *f.session, quint64( total.size() ) ) );
+    const auto state = *attachment( *f.session );
+    CHECK( state.admittedBytes == quint64( total.size() ) );
+    CHECK( state.consumedBytes == quint64( total.size() ) );
+    CHECK( state.complete );
+    const auto rows = f.session->terminalScreen( 0, 1, 0 ).size.rows;
+    CHECK( screenRow( *f.session, rows - 1 ).startsWith( "END-OF-STREAM" ) );
+    CHECK( screenRow( *f.session, rows - 2 ).startsWith( QString( 78, QLatin1Char( 'd' ) ) ) );
+    f.session->closeConnection();
+    REQUIRE( f.stopped() );
+}
+
+TEST_CASE( "Deliveries and notices of an old connection or attachment are ignored",
+           "[terminal][UT02a][serial]" )
+{
+    OwnerFixture f;
+    f.session->start();
+    REQUIRE( f.ready() );
+    REQUIRE( f.session->attachTerminal().status == Status::Ok );
+    REQUIRE( waitAttached( *f.session ) );
+    const auto old = *attachment( *f.session );
+    REQUIRE( f.session->pauseConnection() );
+    REQUIRE( f.stopped() );
+    REQUIRE( f.session->resumeConnection() );
+    REQUIRE( f.ready() );
+    REQUIRE( waitAttached( *f.session ) );
+    const auto fresh = *attachment( *f.session );
+    REQUIRE( fresh.attachmentId != old.attachmentId );
+
+    auto stale = QSharedPointer<terminal::RxDelivery>::create();
+    stale->epoch = old.epoch;
+    stale->attachmentId = old.attachmentId;
+    stale->sequence = 1;
+    stale->bytes = "stale bytes";
+    StreamSessionTestAccess::terminalDelivery( *f.session, stale );
+    // The right connection but another attachment is not admitted either.
+    auto foreign = QSharedPointer<terminal::RxDelivery>::create( *stale );
+    foreign->epoch = fresh.epoch;
+    foreign->attachmentId = QStringLiteral( "someone-else" );
+    StreamSessionTestAccess::terminalDelivery( *f.session, foreign );
+    StreamSessionTestAccess::terminalOverflow( *f.session, old.epoch.generation, old.attachmentId );
+    StreamSessionTestAccess::terminalOverflow( *f.session, fresh.epoch.generation,
+                                               QStringLiteral( "someone-else" ) );
+    QTest::qWait( 50 );
+    const auto now = *attachment( *f.session );
+    CHECK( now.attachmentId == fresh.attachmentId );
+    CHECK( now.lifecycle == Lifecycle::Attached );
+    CHECK( now.complete );
+    CHECK( now.admittedBytes == 0 );
+    CHECK( screenRow( *f.session, 0 ).trimmed().isEmpty() );
+    // The current attachment still works afterwards.
+    receiveOnWorker( *f.session, "fresh" );
+    REQUIRE( waitConsumed( *f.session, 5 ) );
+    CHECK( screenRow( *f.session, 0 ).startsWith( "fresh" ) );
+    f.session->closeConnection();
+    REQUIRE( f.stopped() );
+}
+
 TEST_CASE( "An observer may delete the session while terminal work is queued",
            "[terminal][UT02a][serial]" )
 {

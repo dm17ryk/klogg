@@ -31,6 +31,9 @@ bool Admission::admit( const QByteArray& bytes )
             const int room = std::min( MaxChunkBytes - int( back.size() ), int( bytes.size() ) );
             if ( room > 0 ) {
                 back.append( bytes.constData(), room );
+                // Appending may grow the buffer past the chunk bound; keep it exact.
+                if ( back.capacity() > MaxChunkBytes )
+                    back.squeeze();
                 at = room;
             }
         }
@@ -103,6 +106,7 @@ void SerialCaptureWorker::attachTerminalRx( const terminal::Epoch& epoch,
          || !isCurrentEpoch( epoch.generation, false ) ) {
         qCDebug( serialTerminalRxLog, "decision=attach_rejected generation=%llu",
                  static_cast<unsigned long long>( epoch.generation ) );
+        Q_EMIT terminalRxRefused( epoch.generation, attachmentId );
         return;
     }
     terminalRx_ = std::make_unique<Admission>( epoch, attachmentId );

@@ -65,6 +65,8 @@ Q_SIGNALS:
     void terminalRxOverflowed( quint64 generation, const QString& attachmentId );
     // The connection stopped with received bytes still queued for the attachment.
     void terminalRxLost( quint64 generation, const QString& attachmentId );
+    // The worker could not start the attachment (stopping, or a newer connection).
+    void terminalRxRefused( quint64 generation, const QString& attachmentId );
 #endif
     void errorOccurred( const QString& message );
     void finished();

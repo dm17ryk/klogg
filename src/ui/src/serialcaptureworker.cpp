@@ -429,6 +429,12 @@ void SerialCaptureWorker::onReadyRead()
     if ( data.isEmpty() ) {
         return;
     }
+#if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
+    // Admit raw bytes for a terminal attachment as soon as they are read: before the capture
+    // write (which may fail and stop the worker) and before the legacy publication (whose
+    // observers may close or restart the session). Only queued signals are emitted here.
+    publishTerminalRx( data );
+#endif
 
     QByteArray toWrite;
     toWrite.reserve( data.size() + 64 );
@@ -473,13 +479,6 @@ void SerialCaptureWorker::onReadyRead()
         }
     }
 
-#if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
-    // Admit raw bytes for a terminal attachment before the legacy publication, which may let
-    // observers close or restart the session.
-    publishTerminalRx( data );
-    if ( !guard )
-        return;
-#endif
     Q_EMIT dataReceived( data );
 }
 
