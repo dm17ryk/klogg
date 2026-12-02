@@ -51,6 +51,7 @@ private:
     void updateState();
     void refreshStoredKeys();
     void testConnection();
+    void finishTest( quint64 generation, bool ok, const QString& text );
     void forgetKey();
     QLineEdit* keyEditFor( cilogg::ai::ProviderKind kind ) const;
 
@@ -58,6 +59,8 @@ private:
     ProviderFactory factory_;
     std::unique_ptr<cilogg::ai::AiProvider> testProvider_;
     cilogg::ai::Cancel cancelTest_;
+    bool testPending_ = false;
+    quint64 testGeneration_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>( true );
 
     QComboBox* providerBox_ = nullptr;

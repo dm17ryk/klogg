@@ -7,6 +7,7 @@
 #include <QNetworkRequest>
 
 #include <algorithm>
+#include <cmath>
 
 #include "klogg_version.h"
 
@@ -215,6 +216,15 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
                     return invalid();
                 }
                 answer.probabilities.insert( option, value.toDouble() );
+            }
+            // The probabilities are a distribution (colibri rounds each to 6 decimals).
+            constexpr double SumTolerance = 1e-3;
+            double sum = 0.0;
+            for ( const auto probability : std::as_const( answer.probabilities ) ) {
+                sum += probability;
+            }
+            if ( std::abs( sum - 1.0 ) > SumTolerance ) {
+                return invalid();
             }
             // The choice is the most likely label; a reply that says otherwise is inconsistent.
             const auto chosen = answer.probabilities.value( answer.choice );

@@ -332,6 +332,7 @@ TEST_CASE( "ai System One decisions", "[ai]" )
             R"({"choice":"boot loop","probabilities":{"boot loop":1}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0,"boot loop":1,"x":0}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.7,"boot loop":0.3}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.9,"boot loop":0.9}})",
             R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
                 "confidence":"high"})" } ) {
         CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
@@ -570,13 +571,26 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     } );
     page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->setText( QStringLiteral( "typed" ) );
     std::optional<bool> ok;
-    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) { ok = value; } );
+    int finished = 0;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) {
+        ok = value;
+        ++finished;
+    } );
+    test->click();
+    // While the test runs, an edit does not re-enable the button and a second test is not started.
+    CHECK_FALSE( test->isEnabled() );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3-b" );
+    CHECK_FALSE( test->isEnabled() );
     test->click();
     REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    waitUntil( [] { return false; }, 50 );
+    CHECK( finished == 1 );
     CHECK( *ok );
+    CHECK( test->isEnabled() );
     CHECK( usedKey == "typed" );
     REQUIRE( fake );
     CHECK( fake->chatRequests().size() == 1 );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3" );
     CHECK( page.testResultText().contains( QStringLiteral( "OK" ) ) );
 
     // Without a typed key the stored one is used.
