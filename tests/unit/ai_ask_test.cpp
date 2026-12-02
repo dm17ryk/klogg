@@ -217,7 +217,10 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
     }
 
     auto fake = std::make_shared<FakeAiProvider>();
-    fake->queueChat( { true, "Line [L2] shows it; see also [L4-L5] and [L99]." } );
+    ChatResult answer;
+    answer.ok = true;
+    answer.text = "Line [L2] shows it; see also [L4-L5] and [L99].";
+    fake->queueChat( answer );
     service.setProviderOverride( fake );
     REQUIRE( service.isEnabled() );
 
@@ -243,7 +246,9 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
     CHECK_FALSE( service.cancel( running ) );
 
     // A failure is stored with its reason.
-    fake->queueChat( { false, {}, "HTTP 500: overloaded" } );
+    ChatResult overloaded;
+    overloaded.error = "HTTP 500: overloaded";
+    fake->queueChat( overloaded );
     const auto failed = service.startAsk( preview, &error );
     REQUIRE( waitFor( [ & ] { return !service.isRunning( failed ); } ) );
     CHECK( service.history().find( failed )->state == "failed" );

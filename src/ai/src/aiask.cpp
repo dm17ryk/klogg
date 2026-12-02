@@ -362,8 +362,8 @@ HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
     entry.bytes = map.value( QStringLiteral( "bytes" ) ).toLongLong();
     entry.partial = map.value( QStringLiteral( "partial" ) ).toBool();
     entry.redactionRules = map.value( QStringLiteral( "redactionRules" ) ).toStringList();
-    const auto redactions = map.value( QStringLiteral( "redactions" ) ).toMap();
-    for ( auto it = redactions.begin(); it != redactions.end(); ++it ) {
+    const auto storedRedactions = map.value( QStringLiteral( "redactions" ) ).toMap();
+    for ( auto it = storedRedactions.begin(); it != storedRedactions.end(); ++it ) {
         entry.redactions.insert( it.key(), it.value().toInt() );
     }
     entry.provider = map.value( QStringLiteral( "provider" ) ).toString();
