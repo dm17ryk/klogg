@@ -98,8 +98,12 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( R"(password="correct horse battery staple" user=bob)" )
            == "password=<SECRET> user=bob" );
     CHECK( redact( "token: 'a b c' next" ) == "token: <SECRET> next" );
-    CHECK( redact( R"(password="correct \"horse\" battery" next)" ) == "password=<SECRET> next" );
-    CHECK( redact( R"(token='it\'s secret' next)" ) == "token=<SECRET> next" );
+    // Kept out of the CHECK macro: MSVC 2022 mis-tokenizes a raw string holding \" or \'
+    // inside a macro argument (C2017).
+    const QString escapedDouble = R"(password="correct \"horse\" battery" next)";
+    const QString escapedSingle = R"(token='it\'s secret' next)";
+    CHECK( redact( escapedDouble ) == "password=<SECRET> next" );
+    CHECK( redact( escapedSingle ) == "token=<SECRET> next" );
     CHECK( redact( R"({"password": "a b", "user": "bob"})" )
            == R"({"password": <SECRET>, "user": "bob"})" );
     CHECK( redact( R"({"token":"abc"})" ) == R"({"token":<SECRET>})" );
