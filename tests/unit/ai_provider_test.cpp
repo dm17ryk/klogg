@@ -797,18 +797,16 @@ TEST_CASE( "ai settings page keeps keys with their address", "[ai][ui]" )
     url->setText( QStringLiteral( "http://127.0.0.1:9000" ) );
     CHECK( key->text().isEmpty() );
 
-    // Out-of-order reads: only the answer for the address now entered is shown.
+    // Out-of-order reads, including an older read of the same address: only the latest read of
+    // the field counts.
     url->setText( QStringLiteral( "http://127.0.0.1:9100" ) );
-    const auto current = QStringLiteral( "local http://127.0.0.1:9100" );
-    for ( auto it = store->reads.rbegin(); it != store->reads.rend(); ++it ) {
-        if ( it->first == current ) {
-            it->second( std::nullopt, {} ); // the current address has no key
-        }
-    }
-    for ( auto& [ slot, done ] : store->reads ) {
-        if ( slot != current ) {
-            done( QByteArray( "old" ), {} ); // stale answers arrive last
-        }
+    url->setText( QStringLiteral( "http://127.0.0.1:9200" ) );
+    url->setText( QStringLiteral( "http://127.0.0.1:9100" ) );
+    const auto latest = store->reads.size() - 1; // the last read is for the local field
+    REQUIRE( store->reads[ latest ].first == QStringLiteral( "local http://127.0.0.1:9100" ) );
+    store->reads[ latest ].second( std::nullopt, {} ); // the current address has no key
+    for ( size_t i = 0; i < latest; ++i ) {
+        store->reads[ i ].second( QByteArray( "old" ), {} ); // stale answers arrive last
     }
     CHECK( key->placeholderText() == QStringLiteral( "not set" ) );
 }
@@ -828,6 +826,8 @@ TEST_CASE( "ai settings page drops a test when the key changes", "[ai][ui]" )
     page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->click();
     key->setText( QStringLiteral( "second" ) );
     CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
+    // The new key can be tested right away.
+    CHECK( page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->isEnabled() );
     waitUntil( [] { return false; }, 50 );
     CHECK( finished == 0 );
 }
