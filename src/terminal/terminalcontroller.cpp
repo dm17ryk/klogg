@@ -1,0 +1,226 @@
+// Copyright (C) 2026 CILogg contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "terminalcontroller.h"
+
+#include <QLoggingCategory>
+#include <algorithm>
+#include <limits>
+
+Q_LOGGING_CATEGORY( terminalControllerLog, "cilogg.terminal.controller", QtWarningMsg )
+
+namespace terminal {
+QString lifecycleName( Lifecycle lifecycle )
+{
+    switch ( lifecycle ) {
+    case Lifecycle::Detached:
+        return QStringLiteral( "detached" );
+    case Lifecycle::Attaching:
+        return QStringLiteral( "attaching" );
+    case Lifecycle::Attached:
+        return QStringLiteral( "attached" );
+    case Lifecycle::Historical:
+        return QStringLiteral( "historical" );
+    case Lifecycle::Failed:
+        return QStringLiteral( "failed" );
+    }
+    return QStringLiteral( "detached" );
+}
+
+TerminalController::TerminalController( Epoch epoch, QString attachmentId, Size size )
+    : model_( size )
+{
+    state_.epoch = std::move( epoch );
+    state_.attachmentId = std::move( attachmentId );
+    state_.lifecycle = Lifecycle::Attaching;
+    // An invalid initial size leaves the model unusable; report it instead of pretending.
+    const auto probe = model_.snapshot( 0, 1, 0 );
+    if ( probe.result.status != Status::Ok )
+        freeze( Lifecycle::Failed, probe.result.reason );
+    else {
+        state_.size = probe.size;
+        state_.revision = probe.revision;
+    }
+}
+
+bool TerminalController::onOwner() const
+{
+    return owner_ == std::this_thread::get_id();
+}
+
+Result TerminalController::reject( Status status, const char* reason ) const
+{
+    qCDebug( terminalControllerLog, "decision=rejected attachment=%s generation=%llu reason=%s",
+             qPrintable( state_.attachmentId ),
+             static_cast<unsigned long long>( state_.epoch.generation ), reason );
+    return { status, 0, QString::fromLatin1( reason ) };
+}
+
+void TerminalController::freeze( Lifecycle lifecycle, const QString& reason )
+{
+    state_.lifecycle = lifecycle;
+    if ( lifecycle == Lifecycle::Failed ) {
+        state_.complete = false;
+        state_.reason = reason;
+    }
+    inFlight_.reset();
+    inFlightPosition_ = 0;
+    state_.retainedBytes = 0;
+    state_.retainedChunks = 0;
+    qCDebug( terminalControllerLog,
+             "decision=frozen attachment=%s generation=%llu lifecycle=%s "
+             "reason=%s admitted=%llu consumed=%llu",
+             qPrintable( state_.attachmentId ),
+             static_cast<unsigned long long>( state_.epoch.generation ),
+             qPrintable( lifecycleName( lifecycle ) ), qPrintable( reason ),
+             static_cast<unsigned long long>( state_.admittedBytes ),
+             static_cast<unsigned long long>( state_.consumedBytes ) );
+}
+
+Result TerminalController::markAttached( const Epoch& epoch )
+{
+    if ( !onOwner() )
+        return reject( Status::WrongThread, "owner_thread_required" );
+    if ( epoch != state_.epoch )
+        return reject( Status::StaleGeneration, "stale_generation" );
+    if ( state_.lifecycle == Lifecycle::Attached )
+        return {};
+    if ( state_.lifecycle != Lifecycle::Attaching )
+        return reject( Status::InvalidRequest, "not_attaching" );
+    state_.lifecycle = Lifecycle::Attached;
+    return {};
+}
+
+Result TerminalController::accept( RxDeliveryPtr delivery )
+{
+    if ( !onOwner() )
+        return reject( Status::WrongThread, "owner_thread_required" );
+    if ( !delivery )
+        return reject( Status::InvalidRequest, "invalid_request" );
+    if ( delivery->epoch != state_.epoch || delivery->attachmentId != state_.attachmentId )
+        return reject( Status::StaleGeneration, "stale_generation" );
+    switch ( state_.lifecycle ) {
+    case Lifecycle::Attached:
+        break;
+    case Lifecycle::Failed:
+        return reject( Status::ResourceLimit, "resource_limit" );
+    case Lifecycle::Historical:
+        return reject( Status::StaleGeneration, "connection_closed" );
+    default:
+        return reject( Status::InvalidRequest, "not_attached" );
+    }
+    if ( inFlight_ )
+        return reject( Status::InvalidRequest, "credit_in_use" );
+    if ( delivery->bytes.isEmpty() )
+        return reject( Status::InvalidRequest, "empty_chunk" );
+    if ( delivery->bytes.size() > MaxChunkBytes )
+        return reject( Status::InvalidRequest, "chunk_limit" );
+    if ( delivery->sequence != nextSequence_ )
+        return reject( Status::InvalidRequest, "sequence_gap" );
+    if ( delivery->offset != state_.admittedBytes )
+        return reject( Status::InvalidRequest, "offset_gap" );
+    const auto size = quint64( delivery->bytes.size() );
+    if ( state_.admittedBytes > std::numeric_limits<quint64>::max() - size ) {
+        freeze( Lifecycle::Failed, QStringLiteral( "resource_limit" ) );
+        return reject( Status::ResourceLimit, "counter_limit" );
+    }
+    inFlight_ = std::move( delivery );
+    inFlightPosition_ = 0;
+    ++nextSequence_;
+    state_.admittedBytes += size;
+    state_.retainedBytes = size;
+    state_.retainedChunks = 1;
+    return {};
+}
+
+Advance TerminalController::advance()
+{
+    Advance step;
+    if ( !onOwner() ) {
+        step.result = reject( Status::WrongThread, "owner_thread_required" );
+        return step;
+    }
+    if ( !inFlight_ )
+        return step;
+    const auto& bytes = inFlight_->bytes;
+    const auto remaining = QByteArray::fromRawData( bytes.constData() + inFlightPosition_,
+                                                    bytes.size() - inFlightPosition_ );
+    const auto fed = model_.feed( remaining );
+    inFlightPosition_ += fed.consumedBytes;
+    state_.consumedBytes += quint64( fed.consumedBytes );
+    // Inspection never answers the device: discard and count what the model would reply.
+    step.discardedReplyBytes = quint64( model_.takeReplies().size() );
+    state_.suppressedReplyBytes += step.discardedReplyBytes;
+    step.result = fed;
+    const auto page = model_.snapshot( 0, 1, 0 );
+    state_.revision = page.revision;
+    if ( fed.status == Status::Ok || fed.status == Status::Yielded ) {
+        if ( inFlightPosition_ < bytes.size() ) {
+            step.needsContinuation = true;
+            return step;
+        }
+        step.result = {};
+        step.result.consumedBytes = fed.consumedBytes;
+        step.acknowledgedSequence = inFlight_->sequence;
+        inFlight_.reset();
+        inFlightPosition_ = 0;
+        state_.retainedBytes = 0;
+        state_.retainedChunks = 0;
+        return step;
+    }
+    // The model cannot continue exactly: the projection stops here and is marked incomplete.
+    step.acknowledgedSequence = inFlight_->sequence;
+    step.result.status = Status::ResourceLimit;
+    freeze( Lifecycle::Failed, QStringLiteral( "resource_limit" ) );
+    return step;
+}
+
+void TerminalController::close( const Epoch& epoch )
+{
+    if ( !onOwner() || epoch != state_.epoch )
+        return;
+    if ( state_.lifecycle == Lifecycle::Attached || state_.lifecycle == Lifecycle::Attaching )
+        freeze( Lifecycle::Historical, {} );
+}
+
+void TerminalController::fail( const QString& reason )
+{
+    if ( !onOwner() || state_.lifecycle == Lifecycle::Failed )
+        return;
+    freeze( Lifecycle::Failed, reason );
+}
+
+Result TerminalController::resize( Size size )
+{
+    if ( !onOwner() )
+        return reject( Status::WrongThread, "owner_thread_required" );
+    if ( state_.lifecycle != Lifecycle::Attached && state_.lifecycle != Lifecycle::Attaching )
+        return reject( Status::InvalidRequest, "projection_frozen" );
+    auto result = model_.resize( size );
+    if ( result.status != Status::Ok )
+        return result;
+    const auto page = model_.snapshot( 0, 1, 0 );
+    state_.size = page.size;
+    state_.revision = page.revision;
+    return result;
+}
+
+AttachmentState TerminalController::state() const
+{
+    return state_;
+}
+
+Snapshot TerminalController::snapshot( int firstCell, int count, quint64 expectedRevision ) const
+{
+    if ( !onOwner() ) {
+        Snapshot page;
+        page.result = reject( Status::WrongThread, "owner_thread_required" );
+        return page;
+    }
+    auto page = model_.snapshot( firstCell, count, expectedRevision );
+    // A frozen projection keeps its last valid screen readable; the model's own limit reason is
+    // carried by the attachment state instead.
+    if ( page.result.status == Status::ResourceLimit && !page.cells.isEmpty() )
+        page.result = {};
+    return page;
+}
+} // namespace terminal

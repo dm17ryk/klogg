@@ -127,7 +127,7 @@
       "applicationConsumer": false,
       "plannedApplicationConsumer": true,
       "state": "plan_merged",
-      "implementationStatus": "not_started",
+      "implementationStatus": "in_progress",
       "scope": "Plan bounded read-only emulator attachment to the existing checked serial owner with same-window GUI and Commander/CLI/native-MCP/Python parity; no input, new endpoint or canonical recorder/transcript acceptance.",
       "branch": "codex/terminal-owner-model",
       "baseline": "88cb3aaf3f3af37b18fc280f1ccbe0019fdfeece",
@@ -3034,14 +3034,36 @@
       "slices": [
         {
           "id": "UT02a",
-          "status": "planned",
+          "status": "in_progress",
           "integrationState": "plan_merged",
           "scope": "Read-only terminal attachment to the checked serial owner: bounded RX delivery, same-window inspection, shared public operations. Implementation not started.",
           "evidence": [
             "slices/UT02a-terminal-owner-attachment.md"
           ],
           "planPullRequest": "https://github.com/dm17ryk/klogg/pull/101",
-          "planMergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3"
+          "planMergeCommit": "dbeb3667e333d495310e0d303368a5b089d44ae3",
+          "implementationSlices": [
+            {
+              "id": "UT02a1",
+              "status": "in_review",
+              "issue": "https://github.com/dm17ryk/klogg/issues/273",
+              "scope": "Pure bounded attachment controller in src/terminal (terminal::TerminalController); no I/O, not linked into the application.",
+              "evidence": [
+                "../../tests/terminal/terminalcontroller_test.cpp"
+              ],
+              "localVerification": "MSVC v145 / Qt 6.10.1 RelWithDebInfo: 15 [UT02a] cases RED against a stub (15/15 failed on assertions), then cilogg_terminal_tests GREEN, 38 cases / 3275 assertions."
+            },
+            {
+              "id": "UT02a2",
+              "status": "planned",
+              "scope": "Attach to the checked serial owner (bounded RX bridge, StreamSession state/page/resize)."
+            },
+            {
+              "id": "UT02a3",
+              "status": "planned",
+              "scope": "Same-window read-only screen and the five terminal operations across GUI/CLI/native MCP/Python."
+            }
+          ]
         }
       ]
     },
