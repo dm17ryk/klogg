@@ -46,7 +46,9 @@ struct AttachmentState {
     quint64 revision = 0;
     Size size;
     Lifecycle lifecycle = Lifecycle::Detached;
-    // True while every byte received since the attachment started is on the screen model.
+    // True while every byte admitted since the attachment started is on the screen model and no
+    // loss was reported. False after a resource limit, a reported reader loss, or a close that
+    // dropped admitted bytes not yet consumed.
     bool complete = true;
     QString reason;
     quint64 admittedBytes = 0;

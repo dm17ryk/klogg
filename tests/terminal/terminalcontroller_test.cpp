@@ -275,6 +275,10 @@ TEST_CASE( "Close freezes the screen as history and refuses later bytes",
     fixture.controller.close( epoch );
     const auto state = fixture.controller.state();
     CHECK( state.lifecycle == Lifecycle::Historical );
+    // "pending" was admitted but never consumed: the history is not complete.
+    CHECK_FALSE( state.complete );
+    CHECK( state.reason == QStringLiteral( "closed_with_pending_bytes" ) );
+    CHECK( state.admittedBytes > state.consumedBytes );
     CHECK( state.retainedBytes == 0 );
     CHECK( state.retainedChunks == 0 );
     CHECK_FALSE( fixture.controller.advance().acknowledgedSequence );
@@ -297,6 +301,8 @@ TEST_CASE( "A reconnect starts a fresh controller with an empty screen",
     Fixture fixture;
     fixture.deliver( "old" );
     fixture.controller.close( epoch );
+    // Everything admitted was consumed before the close: the history stays complete.
+    CHECK( fixture.controller.state().complete );
     const Epoch next{ epoch.endpointId, epoch.generation + 1 };
     TerminalController fresh( next, QStringLiteral( "attachment-2" ), { 20, 3 } );
     REQUIRE( fresh.markAttached( next ).status == Status::Ok );

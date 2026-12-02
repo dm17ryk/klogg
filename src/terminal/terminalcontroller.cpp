@@ -178,8 +178,16 @@ void TerminalController::close( const Epoch& epoch )
 {
     if ( !onOwner() || epoch != state_.epoch )
         return;
-    if ( state_.lifecycle == Lifecycle::Attached || state_.lifecycle == Lifecycle::Attaching )
-        freeze( Lifecycle::Historical, {} );
+    if ( state_.lifecycle != Lifecycle::Attached && state_.lifecycle != Lifecycle::Attaching )
+        return;
+    // Bytes admitted but not yet on the screen are dropped with the connection: the frozen
+    // screen then no longer covers everything admitted.
+    const bool pending = inFlight_ && inFlightPosition_ < inFlight_->bytes.size();
+    freeze( Lifecycle::Historical, {} );
+    if ( pending ) {
+        state_.complete = false;
+        state_.reason = QStringLiteral( "closed_with_pending_bytes" );
+    }
 }
 
 void TerminalController::fail( const QString& reason )
