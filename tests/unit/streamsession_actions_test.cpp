@@ -1165,6 +1165,72 @@ TEST_CASE( "A pack change stops the inline steps after a pending pack action",
     settings.remove( "PackActions" );
 }
 
+TEST_CASE( "A step follows every repeat of the previous action across the 2 s timer boundary",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // Local Codex review of #277: the first repeat's timer is under 2 s and the second's over
+    // it (where Qt's default timer is a coarse one that may fire early); the next step still
+    // waits for both, and both go out.
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto repeated = testAction( 7431 );
+    repeated.sequence.value = QStringLiteral( "REP" );
+    repeated.parameters.delay = 1990;
+    repeated.parameters.repeat = true;
+    repeated.parameters.repeatCount = 2;
+    repeated.parameters.repeatInterval = 20;
+    REQUIRE( manager.importFromDefinitions( { repeated }, {} ).ok );
+    auto response = testResponse( 7432 );
+    response.response.steps = { { repeated.id, 0 }, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    response.response.stopCommunication = true;
+    StreamSession session( settingsFor( QStringLiteral( "TEST_STEP_BOUNDARY" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    QSignalSpy closed( &session, &StreamSession::connectionClosed );
+    cilogg::diagnostics::ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor( [ & ] { return !closed.isEmpty(); }, 10000 ) );
+    const auto sends = journaledSends();
+    REQUIRE( sends.size() == 3 );
+    CHECK( sends.at( 0 ).actionId == repeated.id );
+    CHECK( sends.at( 1 ).actionId == repeated.id );
+    CHECK( sends.at( 2 ).actionId == -1 );
+}
+
+TEST_CASE( "A pack change stops a user action's own timed sends in a run with a pack action",
+           "[serial][session][actions][actionruntime][responses][E16]" )
+{
+    // Local Codex review of #277: the run as a whole is cancelled, also inside a user action's
+    // initial delay and repeats.
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto mine = testAction( 7433 );
+    mine.sequence.value = QStringLiteral( "MINE" );
+    mine.parameters.delay = 50;
+    REQUIRE( manager.importFromDefinitions( { mine }, {} ).ok );
+    manager.setPackItems( { { "a.pack", "Pack A", { testAction( 1 ) }, {} } } );
+    REQUIRE( manager.packActions().size() == 1 );
+    const auto packActionId = manager.packActions().first().action.id;
+    auto response = testResponse( 7434 );
+    response.response.steps = { { packActionId, 0 }, { mine.id, 0 } };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PACK_USER_TIMED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    cilogg::diagnostics::ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    manager.setPackItems( {} );
+    REQUIRE( waitForActionTimers() );
+    QTest::qWait( 100 );
+    for ( const auto& send : journaledSends() ) {
+        CHECK( send.actionId != mine.id );
+    }
+    settings.remove( "PackActions" );
+}
+
 TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",
            "[serial][session][actions][actionruntime][responses]" )
 {

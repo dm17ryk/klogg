@@ -353,7 +353,8 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
 bool sendActionDefinition( StreamSession* session, const ActionDefinition& requestedAction,
                            ActionSendOrigin origin, const QVariantMap& parameters, int stepIndex,
                            QString* errorMessage, bool* lastSendDeferred,
-                           std::function<void()> afterLastSend )
+                           std::function<void()> afterLastSend,
+                           std::function<bool()> stillWanted )
 {
     if ( lastSendDeferred != nullptr ) {
         *lastSendDeferred = false;
@@ -411,6 +412,16 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
               << ", encoded_bytes=" << encoded.bytes.size() << ", automatic=" << automatic
               << ", generation=" << generation << ( sensitive ? ", sensitive payload" : "" );
 
+    // The timed sends still to run: `afterLastSend` runs once all of them have, whichever timer
+    // fires last (local Codex review of #277).
+    int timedSends = 0;
+    for ( int index = 0; index < repeatCount; ++index ) {
+        timedSends += firstDelay + ( index * repeatInterval ) > 0 ? 1 : 0;
+    }
+    const auto remaining = std::make_shared<int>( timedSends );
+    if ( timedSends > 0 && lastSendDeferred != nullptr ) {
+        *lastSendDeferred = true;
+    }
     for ( int index = 0; index < repeatCount; ++index ) {
         const auto delayMs = firstDelay + ( index * repeatInterval );
         if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
@@ -449,27 +460,37 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             continue;
         }
 
-        // The last send, when it is a timed one, runs `afterLastSend` once it went out.
-        const bool last = index == repeatCount - 1;
-        if ( last && lastSendDeferred != nullptr ) {
-            *lastSendDeferred = true;
-        }
+        // A precise timer: a coarse one (Qt's default from 2 s) may fire early, before an earlier
+        // repeat's (local Codex review of #277).
         QTimer::singleShot(
-            delayMs, safeSession.data(),
+            delayMs, Qt::PreciseTimer, safeSession.data(),
             [ safeSession, actionId = action.id, actionName = action.name, stepIndex,
               bytes = encoded.bytes, observableBytes, sensitive, repeatIndex = index, generation,
-              automatic, sessionName, parameterNames, packAction, packGeneration,
-              after = last ? afterLastSend : std::function<void()>{}
+              automatic, sessionName, parameterNames, packAction, packGeneration, remaining,
+              afterLastSend, stillWanted
 #ifdef KLOGG_SHARED_SERIAL_WRITER
               ,
               writeStamp
 #endif
         ]() {
+                // Whatever this send's outcome, the last of the action's timed sends to run
+                // continues the caller's sequence.
+                struct Done {
+                    std::shared_ptr<int> left;
+                    std::function<void()> after;
+                    ~Done()
+                    {
+                        if ( --*left == 0 && after ) {
+                            after();
+                        }
+                    }
+                } done{ remaining, afterLastSend };
                 const auto journal = [ & ]( const QString& outcome ) {
                     journalActionSend( sessionName, actionId, actionName, automatic, bytes.size(),
                                        outcome, parameterNames );
                 };
                 if ( !actionContextIsCurrent( safeSession, generation, automatic )
+                     || ( stillWanted && !stillWanted() )
                      || ( packAction
                           && ActionsManager::instance().packGeneration() != packGeneration ) ) {
                     LOG_WARNING << "Skipping delayed action id=" << actionId
@@ -495,9 +516,6 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 safeSession->sendBytes( bytes, sensitive );
 #endif
                 journal( QStringLiteral( "sent" ) );
-                if ( after ) {
-                    after();
-                }
             } );
     }
 
@@ -529,7 +547,7 @@ void continueResponseSteps( const std::shared_ptr<ResponseRun>& run, int index )
 {
     const auto delay = index < run->actions.size() ? run->delays.at( index ) : 0;
     if ( delay > 0 ) {
-        QTimer::singleShot( delay, run->session.data(),
+        QTimer::singleShot( delay, Qt::PreciseTimer, run->session.data(),
                             [ run, index ]() { runResponseSteps( run, index, nullptr ); } );
         return;
     }
@@ -565,7 +583,10 @@ bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QStri
         if ( !sendActionDefinition( run->session, run->actions.at( index ),
                                     ActionSendOrigin::Automatic, run->parameters.at( index ),
                                     run->numbers.at( index ), &sendError, &deferred,
-                                    [ run, next ]() { continueResponseSteps( run, next ); } ) ) {
+                                    [ run, next ]() { continueResponseSteps( run, next ); },
+                                    [ run ]() {
+                                        return !run->packWork || run->packsUnchanged();
+                                    } ) ) {
             LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
                         << " failed: " << sendError.toStdString();
             setError( errorMessage, sendError );
@@ -726,7 +747,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
     // finalization, follow one after the other.
     const auto firstWait = run->delays.isEmpty() ? 0 : run->delays.first();
     if ( firstWait > 0 ) {
-        QTimer::singleShot( firstWait, safeSession.data(),
+        QTimer::singleShot( firstWait, Qt::PreciseTimer, safeSession.data(),
                             [ run ]() { runResponseSteps( run, 0, nullptr ); } );
         return true;
     }
