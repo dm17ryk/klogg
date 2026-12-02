@@ -61,6 +61,17 @@ struct StreamSessionTestAccess {
     {
         s.driveWrites( true );
     }
+#ifdef KLOGG_ENABLE_TERMINAL
+    // Delivers what a (possibly stale) serial worker would send to the session's terminal.
+    static void terminalDelivery( StreamSession& s, terminal::RxDeliveryPtr delivery )
+    {
+        s.acceptTerminalRx( std::move( delivery ) );
+    }
+    static void terminalOverflow( StreamSession& s, quint64 generation, const QString& id )
+    {
+        s.acceptTerminalOverflow( generation, id );
+    }
+#endif
     static void postWorker( StreamSession& s,
                             std::function<void( SerialCaptureWorker& )> operation )
     {

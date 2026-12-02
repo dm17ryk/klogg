@@ -85,7 +85,10 @@ public:
     TerminalStatus terminalStatus() const;
     // The current connection's identity: endpoint id and generation (0 when never opened).
     terminal::Epoch terminalEpoch() const;
-    terminal::Snapshot terminalScreen( int firstCell, int count, quint64 expectedRevision ) const;
+    // A continuation page (expectedRevision != 0) must name the attachment it continues:
+    // revisions restart with every attachment, so a revision alone could match a new screen.
+    terminal::Snapshot terminalScreen( int firstCell, int count, quint64 expectedRevision,
+                                       const QString& expectedAttachmentId = {} ) const;
     // `automated` requests need the runtime automation permission of the current connection.
     terminal::Result resizeTerminal( const terminal::Epoch& epoch, terminal::Size size,
                                      bool automated );

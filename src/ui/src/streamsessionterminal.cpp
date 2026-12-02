@@ -33,6 +33,11 @@ void StreamSession::connectTerminalSignals( quint64 generation )
              &StreamSession::acceptTerminalRx );
     connect( worker_, &SerialCaptureWorker::terminalRxOverflowed, this,
              &StreamSession::acceptTerminalOverflow );
+    connect( worker_, &SerialCaptureWorker::terminalRxRefused, this,
+             [ this ]( quint64 refusedGeneration, const QString& attachmentId ) {
+                 acceptTerminalLoss( refusedGeneration, attachmentId,
+                                     QStringLiteral( "attach_refused" ) );
+             } );
     connect( worker_, &SerialCaptureWorker::terminalRxLost, this,
              [ this ]( quint64 lostGeneration, const QString& attachmentId ) {
                  acceptTerminalLoss( lostGeneration, attachmentId,
@@ -77,6 +82,10 @@ void StreamSession::startTerminalAttachment()
     if ( !terminalRequested_ || !connectionOpen_ || !worker_ || stopping_ )
         return;
     const auto epoch = terminalEpoch();
+    if ( terminal_ && terminal_->state().epoch == epoch
+         && ( terminal_->state().lifecycle == terminal::Lifecycle::Attaching
+              || terminal_->state().lifecycle == terminal::Lifecycle::Attached ) )
+        return; // already attached to this connection (for example by an observer)
     const auto attachmentId = QUuid::createUuid().toString( QUuid::WithoutBraces );
     terminal_
         = std::make_unique<terminal::TerminalController>( epoch, attachmentId, terminalSize_ );
@@ -227,11 +236,21 @@ void StreamSession::notifyTerminalChanged()
 }
 
 terminal::Snapshot StreamSession::terminalScreen( int firstCell, int count,
-                                                  quint64 expectedRevision ) const
+                                                  quint64 expectedRevision,
+                                                  const QString& expectedAttachmentId ) const
 {
+    terminal::Snapshot page;
     if ( !terminal_ ) {
-        terminal::Snapshot page;
         page.result = failure( Status::InvalidRequest, "not_attached" );
+        return page;
+    }
+    if ( expectedRevision != 0 && expectedAttachmentId.isEmpty() ) {
+        page.result = failure( Status::InvalidRequest, "attachment_required" );
+        return page;
+    }
+    if ( !expectedAttachmentId.isEmpty()
+         && expectedAttachmentId != terminal_->state().attachmentId ) {
+        page.result = failure( Status::StaleGeneration, "stale_generation" );
         return page;
     }
     return terminal_->snapshot( firstCell, count, expectedRevision );
