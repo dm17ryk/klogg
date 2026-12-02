@@ -188,9 +188,16 @@ void AiSettingsWidget::build()
     for ( auto* edit : { cloudUrlEdit_, cloudModelEdit_, localUrlEdit_, localModelEdit_ } ) {
         connect( edit, &QLineEdit::textChanged, this, changed );
     }
-    // Keys belong to an address: show whether the new address has one.
-    for ( auto* edit : { cloudUrlEdit_, localUrlEdit_ } ) {
-        connect( edit, &QLineEdit::textChanged, this, [ this ] { refreshStoredKeys(); } );
+    // Keys belong to an address: a key typed for the old address is not kept for the new one, and
+    // the field shows whether the new address has a stored key.
+    for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
+        auto* url = kind == ProviderKind::Cloud ? cloudUrlEdit_ : localUrlEdit_;
+        connect( url, &QLineEdit::textChanged, this, [ this, kind ] {
+            keyEditFor( kind )->clear();
+            refreshStoredKeys();
+        } );
+        // A test of another key says nothing about this one.
+        connect( keyEditFor( kind ), &QLineEdit::textChanged, this, [ this ] { invalidateTest(); } );
     }
     for ( auto* box : { privateModeBox_, localToolsBox_, localDecideBox_ } ) {
         connect( box, &QCheckBox::toggled, this, changed );
@@ -284,9 +291,10 @@ void AiSettingsWidget::refreshStoredKeys()
     const auto alive = alive_;
     const auto settings = current();
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
-        keyStore_->read( AiKeyStore::slotFor( settings, kind ),
-                         [ this, alive, kind ]( auto key, AiKeyStore::Status status ) {
-                             if ( !*alive ) {
+        const auto slot = AiKeyStore::slotFor( settings, kind );
+        keyStore_->read( slot, [ this, alive, kind, slot ]( auto key, AiKeyStore::Status status ) {
+                             // A read for an address that is no longer entered is stale.
+                             if ( !*alive || slot != AiKeyStore::slotFor( current(), kind ) ) {
                                  return;
                              }
                              QString text;
