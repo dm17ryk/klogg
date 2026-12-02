@@ -339,6 +339,18 @@ TEST_CASE( "A failure without a reason still reports one", "[terminal][UT02a][co
     CHECK( page.result.reason == QStringLiteral( "resource_limit" ) );
 }
 
+TEST_CASE( "A failure reason is bounded and owned", "[terminal][UT02a][controller]" )
+{
+    Fixture fixture;
+    QString storage( 1000, QLatin1Char( 'r' ) );
+    fixture.controller.fail( QString::fromRawData( storage.constData(), storage.size() ) );
+    storage.fill( QLatin1Char( 'x' ) );
+    const auto reason = fixture.controller.state().reason;
+    CHECK( reason.size() == TerminalController::MaxReasonLength );
+    CHECK( reason == QString( TerminalController::MaxReasonLength, QLatin1Char( 'r' ) ) );
+    CHECK( fixture.controller.snapshot( 0, 20, 0 ).result.reason == reason );
+}
+
 TEST_CASE( "A delivery dropped by fail or close still returns its credit once",
            "[terminal][UT02a][controller]" )
 {
