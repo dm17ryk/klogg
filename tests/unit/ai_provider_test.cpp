@@ -768,6 +768,70 @@ TEST_CASE( "ai key write failing after the preferences closed is still reported"
                .contains( QStringLiteral( "was not removed" ) ) );
 }
 
+TEST_CASE( "ai settings page keeps keys with their address", "[ai][ui]" )
+{
+    // Reads answer only when the test says so, in any order.
+    struct DeferredStore final : AiKeyStore {
+        std::vector<std::pair<QString, ReadDone>> reads;
+        void read( const QString& slot, ReadDone done ) override
+        {
+            reads.emplace_back( slot, std::move( done ) );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            done( {} );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    auto store = std::make_shared<DeferredStore>();
+    AiSettingsWidget page( nullptr, store );
+    page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+    auto* url = page.findChild<QLineEdit*>( QStringLiteral( "aiLocalUrlEdit" ) );
+    auto* key = page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) );
+
+    // A key typed for one address is not kept when the address changes.
+    key->setText( QStringLiteral( "for-8000" ) );
+    url->setText( QStringLiteral( "http://127.0.0.1:9000" ) );
+    CHECK( key->text().isEmpty() );
+
+    // Out-of-order reads: only the answer for the address now entered is shown.
+    url->setText( QStringLiteral( "http://127.0.0.1:9100" ) );
+    const auto current = QStringLiteral( "local http://127.0.0.1:9100" );
+    for ( auto it = store->reads.rbegin(); it != store->reads.rend(); ++it ) {
+        if ( it->first == current ) {
+            it->second( std::nullopt, {} ); // the current address has no key
+        }
+    }
+    for ( auto& [ slot, done ] : store->reads ) {
+        if ( slot != current ) {
+            done( QByteArray( "old" ), {} ); // stale answers arrive last
+        }
+    }
+    CHECK( key->placeholderText() == QStringLiteral( "not set" ) );
+}
+
+TEST_CASE( "ai settings page drops a test when the key changes", "[ai][ui]" )
+{
+    auto keys = std::make_shared<MemoryAiKeyStore>();
+    AiSettingsWidget page( nullptr, keys );
+    page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+    page.setProviderFactory( []( const ProviderSettings&, const QByteArray&, QString* ) {
+        return std::unique_ptr<AiProvider>( std::make_unique<FakeAiProvider>() );
+    } );
+    int finished = 0;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool ) { ++finished; } );
+    auto* key = page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) );
+    key->setText( QStringLiteral( "first" ) );
+    page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->click();
+    key->setText( QStringLiteral( "second" ) );
+    CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
+    waitUntil( [] { return false; }, 50 );
+    CHECK( finished == 0 );
+}
+
 TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )
 {
     struct FailingStore final : AiKeyStore {
