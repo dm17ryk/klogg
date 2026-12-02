@@ -1046,6 +1046,44 @@ QVector<JournaledSend> journaledSends()
 }
 } // namespace
 
+TEST_CASE( "A step waits for the previous saved action's own delay and repeats",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // Codex review of #277: a saved action with an initial delay of its own (automatic sends)
+    // and repeats goes out later than when it is started; the next step follows its last send.
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto slow = testAction( 7411 );
+    slow.sequence.value = QStringLiteral( "SLOW" );
+    slow.parameters.delay = 30;
+    slow.parameters.repeatCount = 2;
+    slow.parameters.repeat = true;
+    slow.parameters.repeatInterval = 20;
+    REQUIRE( manager.importFromDefinitions( { slow }, {} ).ok );
+    auto response = testResponse( 7412 );
+    response.response.steps = { { slow.id, 0 }, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_STEP_ORDER" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    cilogg::diagnostics::ActivityJournal::clear();
+    const auto startedAt = QDateTime::currentDateTimeUtc();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    // Nothing goes out before the saved action's own delay: not the inline step either.
+    CHECK( journaledSends().isEmpty() );
+    REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() >= 3; }, 5000 ) );
+    REQUIRE( waitForActionTimers() );
+    const auto sends = journaledSends();
+    REQUIRE( sends.size() == 3 );
+    // Both repeats of the saved action, then the inline step: never the inline step first.
+    CHECK( sends.at( 0 ).actionId == slow.id );
+    CHECK( sends.at( 1 ).actionId == slow.id );
+    CHECK( sends.at( 2 ).actionId == -1 );
+    CHECK( sends.at( 1 ).time <= sends.at( 2 ).time );
+    // The inline step waits for the second repeat: 30 + 20 ms (one allowed for rounding).
+    CHECK( startedAt.msecsTo( sends.at( 2 ).time ) >= 49 );
+}
+
 TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",
            "[serial][session][actions][actionruntime][responses]" )
 {

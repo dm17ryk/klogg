@@ -580,3 +580,23 @@ TEST_CASE( "Inline response steps are validated like the inline action (#259)",
     responseDefinitionFromVariantMap( map, &errorMessage );
     CHECK_FALSE( errorMessage.isEmpty() );
 }
+
+TEST_CASE( "A hex inline step may hold capture placeholders", "[actionsconfig][responses]" )
+{
+    // Codex review of #277: the captures are substituted when it is sent, so validation does not
+    // take ${1}, ${name} or {name} for bad hex; real bad hex is still refused.
+    ResponseDefinition response;
+    response.id = 1;
+    response.name = QStringLiteral( "Hex with captures" );
+    response.match.value = QStringLiteral( "boot" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Inline;
+    step.inlineAction.type = ActionSequenceType::HexString;
+    step.inlineAction.value = QStringLiteral( "AA ${1} {name} ${len} BB" );
+    response.response.steps = { step };
+    QString error;
+    CHECK( validateResponseDefinition( response, &error ) );
+    CHECK( error.isEmpty() );
+    response.response.steps[ 0 ].inlineAction.value = QStringLiteral( "AA ZZ ${1}" );
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+}

@@ -1185,6 +1185,14 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
             ActionDefinition inlineAction;
             inlineAction.name = response.name;
             inlineAction.sequence = step.inlineAction;
+            // The match's captures (${1}, ${name}, {name}) are substituted when it is sent: a hex
+            // payload is checked with each placeholder as one byte, so a placeholder is not taken
+            // for bad hex (Codex review of #277).
+            if ( inlineAction.sequence.type == ActionSequenceType::HexString ) {
+                static const QRegularExpression placeholder(
+                    QStringLiteral( R"(\$\{[^}]+\}|\{[A-Za-z0-9_]+\})" ) );
+                inlineAction.sequence.value.replace( placeholder, QStringLiteral( "00" ) );
+            }
             if ( !validateActionDefinition( inlineAction, errorMessage ) ) {
                 return false;
             }

@@ -560,7 +560,9 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
 
     // Sending starts only once every step can run: a response that cannot run all of it (a step
     // whose action is gone, or a pack action whose pack is disabled) sends nothing, its inline
-    // steps included. Each step's delay counts from the previous step.
+    // steps included. Each step's delay counts from the previous step's last send: a saved action
+    // with an initial delay or repeats of its own sends later than when it is started, and the next
+    // step waits for it, so the steps reach the device in their order (Codex review of #277).
     int cumulativeDelay = 0;
     for ( int index = 0; index < linkedActions.size(); ++index ) {
         if ( !actionContextIsCurrent( safeSession, generation, true ) ) {
@@ -571,6 +573,9 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         cumulativeDelay += linkedDelays.at( index );
         const auto action = linkedActions.at( index );
         const auto parameters = linkedParameters.at( index );
+        const auto sendSpan = initialSendDelayMs( action, ActionSendOrigin::Automatic )
+                              + ( effectiveRepeatCount( action ) - 1 )
+                                    * qMax( 0, action.parameters.repeatInterval );
         if ( cumulativeDelay <= 0 ) {
             LOG_DEBUG << "Response id=" << response.id << " sending linked action index=" << index
                       << " immediately";
@@ -578,6 +583,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
                                         parameters, linkedNumbers.at( index ), errorMessage ) ) {
                 return false;
             }
+            cumulativeDelay += sendSpan;
             continue;
         }
 
@@ -603,6 +609,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
                                 << " skipped delayed action because its execution context changed";
                 }
             } );
+        cumulativeDelay += sendSpan;
     }
 
     const auto finalizeResponse = [ safeSession, response, captures, generation, packResponse,
