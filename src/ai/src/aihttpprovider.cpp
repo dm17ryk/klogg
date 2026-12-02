@@ -191,18 +191,36 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
             answer.yes = yes.toDouble();
         }
         else {
-            answer.choice = entry.value( QStringLiteral( "choice" ) ).toString();
-            const auto probabilities
-                = entry.value( QStringLiteral( "probabilities" ) ).toObject();
-            for ( auto it = probabilities.begin(); it != probabilities.end(); ++it ) {
-                answer.probabilities.insert( it.key(), it.value().toDouble() );
-            }
-            answer.confidence = entry.value( QStringLiteral( "confidence" ) ).toDouble( -1.0 );
-            if ( !question.options.contains( answer.choice ) ) {
-                result.error = QStringLiteral( "The answer for \"%1\" is not one of its labels." )
+            const auto invalid = [ &result, &question ] {
+                result.error = QStringLiteral( "The answer for \"%1\" is not a valid choice." )
                                    .arg( question.id );
                 return result;
+            };
+            const auto isProbability = []( const QJsonValue& value ) {
+                return value.isDouble() && value.toDouble() >= 0.0 && value.toDouble() <= 1.0;
+            };
+            answer.choice = entry.value( QStringLiteral( "choice" ) ).toString();
+            if ( !question.options.contains( answer.choice ) ) {
+                return invalid();
             }
+            // Every label needs a probability in 0..1, and no other label may appear.
+            const auto probabilities = entry.value( QStringLiteral( "probabilities" ) );
+            if ( !probabilities.isObject()
+                 || probabilities.toObject().size() != question.options.size() ) {
+                return invalid();
+            }
+            for ( const auto& option : question.options ) {
+                const auto value = probabilities.toObject().value( option );
+                if ( !isProbability( value ) ) {
+                    return invalid();
+                }
+                answer.probabilities.insert( option, value.toDouble() );
+            }
+            const auto confidence = entry.value( QStringLiteral( "confidence" ) );
+            if ( !confidence.isUndefined() && !isProbability( confidence ) ) {
+                return invalid();
+            }
+            answer.confidence = confidence.isUndefined() ? -1.0 : confidence.toDouble();
         }
         result.answers.push_back( answer );
     }

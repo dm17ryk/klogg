@@ -311,15 +311,28 @@ TEST_CASE( "ai System One decisions", "[ai]" )
     CHECK_FALSE( wire::parseSystemOneReply(
                      request, R"({"answers":{"kind":{"choice":"other"},"new":{"noul":1}}})" )
                      .ok );
-    // A yes/no answer without a probability in 0..1 is an error, not a result.
-    const auto noProbability = R"({"answers":{"kind":{"choice":"boot loop"},"new":{"type":"noul"}}})";
-    CHECK_FALSE( wire::parseSystemOneReply( request, noProbability ).ok );
-    CHECK_FALSE( wire::parseSystemOneReply(
-                     request, R"({"answers":{"kind":{"choice":"boot loop"},"new":{"noul":"0.5"}}})" )
-                     .ok );
-    CHECK_FALSE( wire::parseSystemOneReply(
-                     request, R"({"answers":{"kind":{"choice":"boot loop"},"new":{"noul":1.5}}})" )
-                     .ok );
+    // Malformed answers are errors, not results: a yes/no answer needs a probability in 0..1,
+    // a choice needs a probability in 0..1 for each of its labels and nothing else.
+    const auto reply = []( const QString& kind, const QString& yes ) {
+        return QStringLiteral( R"({"answers":{"kind":%1,"new":%2}})" ).arg( kind, yes ).toUtf8();
+    };
+    const auto goodKind = QStringLiteral(
+        R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9}})" );
+    const auto goodYes = QStringLiteral( R"({"noul":0.5})" );
+    CHECK( wire::parseSystemOneReply( request, reply( goodKind, goodYes ) ).ok );
+    for ( const auto& yes : { R"({"type":"noul"})", R"({"noul":"0.5"})", R"({"noul":1.5})" } ) {
+        CHECK_FALSE( wire::parseSystemOneReply( request, reply( goodKind, yes ) ).ok );
+    }
+    for ( const auto& kind :
+          { R"({"choice":"boot loop"})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":"x","boot loop":0.9}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":-0.1,"boot loop":1.1}})",
+            R"({"choice":"boot loop","probabilities":{"boot loop":1}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0,"boot loop":1,"x":0}})",
+            R"({"choice":"boot loop","probabilities":{"normal boot":0.1,"boot loop":0.9},
+                "confidence":"high"})" } ) {
+        CHECK_FALSE( wire::parseSystemOneReply( request, reply( kind, goodYes ) ).ok );
+    }
 }
 
 TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[ai]" )
