@@ -222,6 +222,8 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     auto* otherCrawler = qobject_cast<CrawlerWidget*>( tabs->widget( 1 ) );
     REQUIRE( otherCrawler );
     REQUIRE( QTest::qWaitFor( [ & ] { return !otherCrawler->isLoadingInProgress(); }, 10000 ) );
+    // Opening made it current while it loaded; switch away and back now that it is ready.
+    tabs->setCurrentIndex( 0 );
     tabs->setCurrentIndex( 1 );
     REQUIRE( QTest::qWaitFor(
         [ & ] { return dock->state().value( "summary" ).toString().contains( "other.log" ); },
