@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // UT02a: read-only terminal inspection attached to the checked serial owner.
 #include "../streamsession_testaccess.h"
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <catch2/catch.hpp>
 #if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
 #include "../serial_owner_fixture.h"
@@ -33,14 +35,21 @@ bool waitAttached( const StreamSession& session )
         },
         5000 );
 }
-bool waitConsumed( const StreamSession& session, quint64 bytes )
+// The terminal feeds one model quantum (256 bytes) per event-loop pass, by design. QTest::qWaitFor
+// sleeps about 10 ms between passes, which would throttle it to ~25 KB/s; pump events without
+// sleeping, as the application's own event loop does.
+bool waitConsumed( const StreamSession& session, quint64 bytes, int timeoutMs = 20000 )
 {
-    return QTest::qWaitFor(
-        [ & ] {
-            const auto state = attachment( session );
-            return state && state->consumedBytes >= bytes && state->retainedBytes == 0;
-        },
-        5000 );
+    const auto done = [ & ] {
+        const auto state = attachment( session );
+        return state && state->consumedBytes >= bytes && state->retainedBytes == 0;
+    };
+    QElapsedTimer timer;
+    timer.start();
+    while ( !done() && timer.elapsed() < timeoutMs ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+    }
+    return done();
 }
 QByteArray captured( const StreamSession& session )
 {
@@ -275,8 +284,13 @@ TEST_CASE( "Many deliveries are consumed in order through the acknowledgement lo
     }
     receiveOnWorker( *f.session, "END-OF-STREAM" );
     total += "END-OF-STREAM";
-    REQUIRE( waitConsumed( *f.session, quint64( total.size() ) ) );
+    const bool consumed = waitConsumed( *f.session, quint64( total.size() ) );
     const auto state = *attachment( *f.session );
+    INFO( "lifecycle=" << terminal::lifecycleName( state.lifecycle ).toStdString()
+                       << " reason=" << state.reason.toStdString()
+                       << " admitted=" << state.admittedBytes << " consumed=" << state.consumedBytes
+                       << " retained=" << state.retainedBytes );
+    REQUIRE( consumed );
     CHECK( state.admittedBytes == quint64( total.size() ) );
     CHECK( state.consumedBytes == quint64( total.size() ) );
     CHECK( state.complete );
@@ -325,6 +339,14 @@ TEST_CASE( "Deliveries and notices of an old connection or attachment are ignore
     CHECK( now.complete );
     CHECK( now.admittedBytes == 0 );
     CHECK( screenRow( *f.session, 0 ).trimmed().isEmpty() );
+    // A page continuation of the old attachment is refused even if its revision matches the
+    // new screen (revisions restart with every attachment).
+    const auto continuation = f.session->terminalScreen( 20, 20, fresh.revision, old.attachmentId );
+    CHECK( continuation.result.status == Status::StaleGeneration );
+    CHECK( f.session->terminalScreen( 20, 20, fresh.revision ).result.reason
+           == QStringLiteral( "attachment_required" ) );
+    CHECK( f.session->terminalScreen( 20, 20, fresh.revision, fresh.attachmentId ).result.status
+           == Status::Ok );
     // The current attachment still works afterwards.
     receiveOnWorker( *f.session, "fresh" );
     REQUIRE( waitConsumed( *f.session, 5 ) );

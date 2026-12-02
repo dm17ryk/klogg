@@ -236,11 +236,21 @@ void StreamSession::notifyTerminalChanged()
 }
 
 terminal::Snapshot StreamSession::terminalScreen( int firstCell, int count,
-                                                  quint64 expectedRevision ) const
+                                                  quint64 expectedRevision,
+                                                  const QString& expectedAttachmentId ) const
 {
+    terminal::Snapshot page;
     if ( !terminal_ ) {
-        terminal::Snapshot page;
         page.result = failure( Status::InvalidRequest, "not_attached" );
+        return page;
+    }
+    if ( expectedRevision != 0 && expectedAttachmentId.isEmpty() ) {
+        page.result = failure( Status::InvalidRequest, "attachment_required" );
+        return page;
+    }
+    if ( !expectedAttachmentId.isEmpty()
+         && expectedAttachmentId != terminal_->state().attachmentId ) {
+        page.result = failure( Status::StaleGeneration, "stale_generation" );
         return page;
     }
     return terminal_->snapshot( firstCell, count, expectedRevision );
