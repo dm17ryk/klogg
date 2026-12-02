@@ -4,6 +4,7 @@
 #include "log.h"
 #include "mainwindow.h"
 #include "packeditors.h"
+#include "packitemforms.h"
 #include "packexportdialog.h"
 #include "pluginfeatures.h"
 #include "pluginicons.h"
@@ -497,6 +498,16 @@ void PluginUiController::editPackItem( QWidget* parent, const QString& packId,
         pluginsui::openPackItemEditor( parent, executor_, packId,
                                        manager_->manifest( packId ).value( "name" ).toString( packId ),
                                        path );
+    }
+}
+
+void PluginUiController::editPackHighlighterSet( QWidget* parent, const QString& packId,
+                                                 const QString& path )
+{
+    if ( manager_ ) {
+        pluginsui::editPackHighlighterSet(
+            parent, executor_, packId,
+            manager_->manifest( packId ).value( "name" ).toString( packId ), path );
     }
 }
 
