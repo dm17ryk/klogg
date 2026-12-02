@@ -224,8 +224,12 @@ DecideResult parseDecideAnswer( const DecideRequest& request, const QString& mod
                 result.error = QStringLiteral( "No answer for \"%1\"." ).arg( question.id );
                 return result;
             }
-            answer.yes = yes.isBool() ? ( yes.toBool() ? 1.0 : 0.0 )
-                                      : std::clamp( yes.toDouble(), 0.0, 1.0 );
+            if ( yes.isDouble() && ( yes.toDouble() < 0.0 || yes.toDouble() > 1.0 ) ) {
+                result.error = QStringLiteral( "The answer for \"%1\" is not a probability." )
+                                   .arg( question.id );
+                return result;
+            }
+            answer.yes = yes.isBool() ? ( yes.toBool() ? 1.0 : 0.0 ) : yes.toDouble();
         }
         else {
             const auto choice = entry.value( QStringLiteral( "choice" ) ).toString();
@@ -236,8 +240,15 @@ DecideResult parseDecideAnswer( const DecideRequest& request, const QString& mod
             }
             answer.choice = choice;
             const auto confidence = entry.value( QStringLiteral( "confidence" ) );
+            if ( !confidence.isUndefined()
+                 && ( !confidence.isDouble() || confidence.toDouble() < 0.0
+                      || confidence.toDouble() > 1.0 ) ) {
+                result.error = QStringLiteral( "The confidence for \"%1\" is not a probability." )
+                                   .arg( question.id );
+                return result;
+            }
             if ( confidence.isDouble() ) {
-                answer.confidence = std::clamp( confidence.toDouble(), 0.0, 1.0 );
+                answer.confidence = confidence.toDouble();
             }
         }
         result.answers.push_back( answer );

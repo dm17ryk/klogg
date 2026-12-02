@@ -105,12 +105,19 @@ public:
     }
 
 private:
-    // Shared with running jobs, which can finish after the store is gone.
+    // One state for every store of this process, shared with running jobs: a key kept in memory
+    // when no credential store can be used stays readable until CILogg exits, whichever
+    // preferences page or feature created the store (Codex review of #275).
     struct State {
         MemoryAiKeyStore session;
         bool unusable = false;
     };
-    std::shared_ptr<State> state_ = std::make_shared<State>();
+    static std::shared_ptr<State> processState()
+    {
+        static const auto state = std::make_shared<State>();
+        return state;
+    }
+    std::shared_ptr<State> state_ = processState();
 };
 } // namespace
 

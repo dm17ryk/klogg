@@ -365,6 +365,18 @@ TEST_CASE( "ai decide falls back to a prompt without the decide capability", "[a
     provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
     CHECK_FALSE( result.ok );
 
+    // Out-of-range values are errors, never clamped into certain answers.
+    for ( const auto* answer :
+          { R"({"kind": {"choice": "boot loop"}, "new": {"yes": -1}})",
+            R"({"kind": {"choice": "boot loop"}, "new": {"yes": 2}})",
+            R"({"kind": {"choice": "boot loop", "confidence": 1.5}, "new": {"yes": 0.5}})",
+            R"({"kind": {"choice": "boot loop", "confidence": "high"}, "new": {"yes": 0.5}})" } ) {
+        provider.queueChat( { true, QString::fromUtf8( answer ) } );
+        result = {};
+        provider.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
+        CHECK_FALSE( result.ok );
+    }
+
     FakeAiProvider native( { true, false, true } );
     native.setSynchronous( true );
     native.decide( request, [ &result ]( const DecideResult& r ) { result = r; } );
