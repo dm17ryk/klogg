@@ -88,6 +88,8 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( "tail 2001:db8:0:0:0:ffff:192.0.2.1 x" ) == "tail <IPV6> x" );
     CHECK( redact( "tail 2001:db8::192.0.2.1 x" ) == "tail <IPV6> x" );
     CHECK( redact( "at fe80::1." ) == "at <IPV6>." );
+    CHECK( redact( "net 2001:db8:1:2:3:4:5:: up" ) == "net <IPV6> up" );
+    CHECK( redact( "net 2001:db8:: up" ) == "net <IPV6> up" );
     CHECK( redact( "IMEI 356938035643809" ) == "IMEI <IMEI>" );
     CHECK( redact( "ICCID 8944501234567890123" ) == "ICCID <ICCID>" );
     CHECK( redact( "call +972 54-123-4567 now" ) == "call <PHONE> now" );
