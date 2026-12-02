@@ -1,0 +1,223 @@
+#include "aiservice.h"
+
+#include <QPointer>
+#include <QUuid>
+
+namespace cilogg::ai {
+namespace {
+const ProviderSettings& configured()
+{
+    return ( AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                              : AiConfiguration::getSynced() )
+        .settings();
+}
+} // namespace
+
+AiService& AiService::instance()
+{
+    static AiService* service = new AiService; // lives as long as the application
+    return *service;
+}
+
+AiService::AiService()
+    : keys_( createSystemAiKeyStore() )
+{
+}
+
+AiHistory& AiService::history()
+{
+    return AiHistory::isInitialized() ? AiHistory::get() : AiHistory::getSynced();
+}
+
+bool AiService::isEnabled() const
+{
+    return override_ != nullptr || configured().kind != ProviderKind::Off;
+}
+
+QString AiService::providerDescription() const
+{
+    if ( override_ ) {
+        return override_->displayName();
+    }
+    const auto validation = validate( configured() );
+    if ( !validation.endpoint ) {
+        return {};
+    }
+    const auto& endpoint = *validation.endpoint;
+    return endpoint.cloud ? QStringLiteral( "Anthropic API (%1)" ).arg( endpoint.model )
+                          : QStringLiteral( "%1 at %2" ).arg( endpoint.model,
+                                                              endpoint.baseUrl.toString() );
+}
+
+void AiService::setProviderOverride( std::shared_ptr<AiProvider> provider )
+{
+    const auto wasEnabled = isEnabled();
+    override_ = std::move( provider );
+    if ( wasEnabled != isEnabled() ) {
+        Q_EMIT enabledChanged( isEnabled() );
+    }
+}
+
+void AiService::setKeyStore( std::unique_ptr<AiKeyStore> store )
+{
+    keys_ = std::move( store );
+    cached_.reset();
+}
+
+void AiService::reloadSettings()
+{
+    cached_.reset();
+    ++generation_;
+    if ( AiConfiguration::isInitialized() ) {
+        AiConfiguration::getSynced();
+    }
+    Q_EMIT enabledChanged( isEnabled() );
+}
+
+void AiService::withProvider( ProviderDone done )
+{
+    if ( override_ ) {
+        done( override_, {} );
+        return;
+    }
+    if ( cached_ ) {
+        done( cached_, {} );
+        return;
+    }
+    const auto settings = configured();
+    if ( settings.kind == ProviderKind::Off ) {
+        done( nullptr, QStringLiteral( "No AI provider is configured." ) );
+        return;
+    }
+    const auto generation = generation_;
+    QPointer<AiService> self( this );
+    keys_->read( AiKeyStore::slotFor( settings.kind ),
+                 [ self, settings, generation, done ]( std::optional<QByteArray> key, auto ) {
+                     if ( !self ) {
+                         return;
+                     }
+                     QString error;
+                     auto bytes = key.value_or( QByteArray{} );
+                     std::shared_ptr<AiProvider> provider = makeProvider( settings, bytes, &error );
+                     bytes.fill( '\0' );
+                     if ( provider && generation == self->generation_ ) {
+                         self->cached_ = provider;
+                     }
+                     done( provider, error );
+                 } );
+}
+
+QString AiService::startAsk( const AskPreview& preview, QString* error )
+{
+    const auto fail = [ error ]( const QString& reason ) {
+        if ( error ) {
+            *error = reason;
+        }
+        return QString{};
+    };
+    if ( !isEnabled() ) {
+        return fail( QStringLiteral( "ai_disabled" ) );
+    }
+    if ( preview.question.isEmpty() ) {
+        return fail( QStringLiteral( "question_required" ) );
+    }
+    if ( preview.sentLines.empty() ) {
+        return fail( QStringLiteral( "empty_scope" ) );
+    }
+
+    HistoryEntry entry;
+    entry.id = QUuid::createUuid().toString( QUuid::WithoutBraces );
+    entry.createdUtc = QDateTime::currentDateTimeUtc();
+    entry.state = QStringLiteral( "running" );
+    entry.question = preview.question;
+    entry.scopeKind = preview.scopeKind;
+    entry.tabId = preview.tabId;
+    entry.tabName = preview.tabName;
+    entry.sentLineCount = preview.sentLines.size();
+    entry.totalLines = preview.totalLines;
+    entry.bytes = preview.bytes;
+    entry.partial = preview.partial;
+    entry.redactionRules = preview.redactionRules;
+    entry.redactions = preview.redactions;
+    entry.provider = providerDescription();
+    entry.sentLines = preview.sentLines;
+    const auto id = entry.id;
+    history().put( entry );
+    history().save();
+    Q_EMIT historyChanged( id );
+
+    const auto request = askRequest( preview );
+    running_.insert( id, [] {} );
+    QPointer<AiService> self( this );
+    withProvider( [ self, id, request ]( std::shared_ptr<AiProvider> provider, QString reason ) {
+        if ( !self || !self->running_.contains( id ) ) {
+            return;
+        }
+        if ( !provider ) {
+            ChatResult failed;
+            failed.error = reason;
+            self->finish( id, failed );
+            return;
+        }
+        if ( const auto* stored = self->history().find( id ) ) {
+            auto updated = *stored;
+            updated.local = provider->isLocal();
+            self->history().put( updated );
+        }
+        // The provider is kept alive by the callback until it answers.
+        auto cancel = provider->chat( request, [ self, id, provider ]( const ChatResult& result ) {
+            if ( self ) {
+                self->finish( id, result );
+            }
+        } );
+        if ( self->running_.contains( id ) ) {
+            self->running_[ id ] = cancel;
+        }
+    } );
+    return id;
+}
+
+bool AiService::cancel( const QString& id )
+{
+    const auto it = running_.find( id );
+    if ( it == running_.end() ) {
+        return false;
+    }
+    auto cancelCall = it.value();
+    cancelCall(); // reports "Cancelled." through finish() when the call was started
+    if ( running_.contains( id ) ) {
+        ChatResult cancelled;
+        cancelled.error = QStringLiteral( "Cancelled." );
+        finish( id, cancelled );
+    }
+    return true;
+}
+
+void AiService::finish( const QString& id, const ChatResult& result )
+{
+    if ( !running_.contains( id ) ) {
+        return;
+    }
+    running_.remove( id );
+    const auto* stored = history().find( id );
+    if ( !stored ) {
+        return;
+    }
+    auto entry = *stored;
+    if ( result.ok ) {
+        entry.state = QStringLiteral( "completed" );
+        entry.answer = result.text;
+        entry.model = result.model;
+        entry.citedLines = citedLines( result.text, entry.sentLines );
+    }
+    else {
+        entry.state = result.error == QLatin1String( "Cancelled." ) ? QStringLiteral( "cancelled" )
+                                                                     : QStringLiteral( "failed" );
+        entry.error = result.error;
+    }
+    history().put( entry );
+    history().save();
+    Q_EMIT historyChanged( id );
+}
+
+} // namespace cilogg::ai

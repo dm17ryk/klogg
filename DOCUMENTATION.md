@@ -164,6 +164,55 @@ of any window, a file, or all open tabs. See
 - [Scratchpad transformations](#scratchpad)
 - [Analysis commands and result paging](docs/analysis-commands.md)
 
+### Ask AI
+
+Ask an AI model about what you see: *"summarise this tab"*, *"why did the connection drop
+at 22:58?"*, *"what is this message?"*. Ask AI appears only after you choose a provider in
+[Settings > AI](#ai); with the provider *Off* there is no menu entry and nothing is ever sent.
+
+Right-click selected lines and choose **Ask AI about selected lines...**, or open
+**Tools > Ask AI**. Pick what the question is about:
+
+*   **Selected lines** of the main or a filtered view
+*   **Visible lines** of the main view
+*   **Whole tab**
+*   **Search results** (the lines that matched the current search)
+
+**Preview** shows exactly what would be sent before anything leaves CILogg: the tab, how many
+of the scope's lines are included, the size in bytes, what was redacted, the provider, and the
+full text with line numbers. **Send** is the only way to send it.
+
+Privacy:
+
+*   **Redaction runs first.** IPv4/IPv6 and MAC addresses, ICCID, IMEI, phone numbers,
+    e-mail addresses and secrets (`password=`, `token=`, `api_key=`, `Bearer ...`) are replaced
+    by placeholders such as `<IP>` or `<SECRET>`. Choose the rules and add your own regular
+    expressions in Settings > AI > What Ask AI sends.
+*   **Size cap.** A scope larger than the cap (default 200 KB) is cut at the cap; the preview
+    and the answer say *partial* and which lines were sent.
+*   **Never send this tab.** Tick it in the Ask AI panel and the tab is refused until you untick
+    it (kept with the session).
+*   With a local endpoint provider and private mode, requests never leave the PC.
+
+The answer cites the lines it relies on, e.g. `[L42]`; click a citation to jump to that line.
+Every question is kept in the panel's history with its scope, redaction profile, provider,
+model, answer and cited lines, so you can read it again later without another request. Ask AI
+never changes the log.
+
+The same operations are commands, so scripts and MCP clients do exactly what the panel does:
+
+| Command | JSON (`--analysis-json` / `--json-file`, MCP `analysis_json`) | Result |
+|---|---|---|
+| `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (default `false`) | Without `send`: the preview, including `text`. With `send`: the history `id` (state `running`). |
+| `ai_history` | optional `id`, or `limit` (1-200) | One `entry`, or `entries` newest first |
+| `ai_cancel` | `id` | Cancels a running ask |
+
+```
+cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab"}'
+cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true}'
+cilogg command --action ai_history --analysis-json '{"id":"<id>"}'
+```
+
 <a name="plugin-repositories-guide"></a>
 
 ## Plugins: packing, repositories and updates

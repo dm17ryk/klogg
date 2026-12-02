@@ -321,6 +321,8 @@ Q_SIGNALS:
     void replaceScratchpadWithSelection();
     void sendSelectionToPreview( const QString& previewNameOrAuto );
     void analyzeSelectionRequested();
+    // Ask AI (#261) about the selected lines.
+    void askAiRequested();
     void changeFontSize( bool increase );
 
     void addColorLabel( size_t label );
@@ -543,6 +545,7 @@ private:
     QAction* markAction_;
     QAction* sendToScratchpadAction_;
     QAction* replaceInScratchpadAction_;
+    QAction* askAiAction_ = nullptr;
     QMenu* sendToPreviewMenu_ = nullptr;
     QAction* saveToFileAction_;
     QAction* saveSelectedToFileAction_;

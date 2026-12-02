@@ -60,6 +60,7 @@
 #include <vector>
 
 #include <QApplication>
+#include "aiservice.h"
 #include <QClipboard>
 #include <QFileDialog>
 #include <QFontMetrics>
@@ -694,6 +695,7 @@ void AbstractLogView::mousePressEvent( QMouseEvent* mouseEvent )
                 pluginSelection( line ) );
         }
         // Display the popup (blocking)
+        askAiAction_->setVisible( cilogg::ai::AiService::instance().isEnabled() );
         popupMenu_->exec( QCursor::pos( activeScreen( this ) ) );
         if ( auto* pluginHost = dynamic_cast<PluginMenuHost*>( menuHostWindow.data() ) ) {
             pluginHost->removePluginLogEntries( *popupMenu_, pluginEntries );
@@ -2557,6 +2559,11 @@ void AbstractLogView::createMenu()
     analyze->setObjectName( "analyzeInRegexLabAction" );
     connect( analyze, &QAction::triggered, this,
              [ this ] { Q_EMIT analyzeSelectionRequested(); } );
+    // Shown only while an AI provider is configured (#261).
+    askAiAction_ = popupMenu_->addAction( tr( "Ask AI about selected lines..." ) );
+    askAiAction_->setObjectName( "askAiAction" );
+    askAiAction_->setVisible( false );
+    connect( askAiAction_, &QAction::triggered, this, [ this ] { Q_EMIT askAiRequested(); } );
     highlightersMenu_ = new HighlightersMenu( tr( "Highlighters" ), popupMenu_ );
     popupMenu_->addMenu( highlightersMenu_ );
     colorLabelsMenu_ = popupMenu_->addMenu( tr( "Color labels" ) );

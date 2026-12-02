@@ -1,0 +1,200 @@
+// #261 Ask AI in the main window with a fake provider: hidden without a provider, scope selection,
+// redaction before send (asserted on the captured request), size cap, cited lines that jump to the
+// right line, and the stored history.
+#include "aiaskdock.h"
+#include "aifakeprovider.h"
+#include "aiservice.h"
+#include "crawlerwidget.h"
+#include "logmainview.h"
+#include "mainwindow.h"
+#include "sessioninfo.h"
+#include "tabbedcrawlerwidget.h"
+
+#include <QAction>
+#include <QFile>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextBrowser>
+#include <catch2/catch.hpp>
+
+using namespace cilogg::ai;
+
+namespace {
+CommanderResult aiCommand( MainWindow& window, CommanderAction action, QVariantMap arguments,
+                           const QString& tabId = {} )
+{
+    CommanderRequest request;
+    request.action = action;
+    request.analysisArguments = std::move( arguments );
+    request.tabId = tabId;
+    return window.executeCommanderRequest( request );
+}
+
+struct ProviderReset {
+    AskSettings saved = ( AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced() )
+                            .askSettings();
+    ~ProviderReset()
+    {
+        AiService::instance().setProviderOverride( nullptr );
+        AiConfiguration::get().setAskSettings( saved );
+    }
+};
+} // namespace
+
+TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "[ui][ai]" )
+{
+    ProviderReset reset;
+    auto& service = AiService::instance();
+    service.setProviderOverride( nullptr );
+    REQUIRE_FALSE( service.isEnabled() ); // the test configuration has no provider
+
+    auto session = std::make_shared<Session>();
+    auto& settings = SessionInfo::getSynced();
+    const QString windowId = "AiAskIntegration";
+    settings.add( windowId );
+    settings.save();
+    MainWindow window( WindowSession{ session, windowId, 0 } );
+    window.show();
+
+    auto* toggle = window.findChild<QAction*>( "showAiAskAction" );
+    auto* dock = window.findChild<AiAskDock*>( "aiAskDock" );
+    REQUIRE( toggle );
+    REQUIRE( dock );
+    CHECK_FALSE( toggle->isVisible() );
+    CHECK_FALSE( dock->isVisible() );
+
+    QTemporaryDir directory;
+    const auto path = directory.filePath( "capture.log" );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "boot ok\n"
+                    "connect 192.168.7.20 failed password=hunter2\n"
+                    "modem reset imei 356938035643809\n"
+                    "boot ok\n" );
+        for ( int i = 0; i < 200; ++i )
+            file.write( "filler line that makes the tab larger than the size cap\n" );
+    }
+    CommanderRequest open;
+    open.action = CommanderAction::OpenFile;
+    open.filePath = path;
+    REQUIRE( window.executeCommanderRequest( open ).ok() );
+    auto* crawler = window.findChild<CrawlerWidget*>();
+    REQUIRE( crawler );
+    quint64 loadedLines = 0;
+    QString loadError;
+    const auto loaded = QTest::qWaitFor(
+        [ & ] {
+            if ( crawler->isLoadingInProgress() )
+                return false;
+            const auto request = crawler->analysisRequest( "whole_file", &loadError );
+            loadedLines = request ? request->snapshot.lineCount.get() : 0;
+            return loadedLines == 204;
+        },
+        10000 );
+    INFO( "lines=" << loadedLines << " error=" << loadError.toStdString() );
+    REQUIRE( loaded );
+    const auto tabId = window.findChild<TabbedCrawlerWidget*>()->tabIdAt( 0 );
+    auto* context = crawler->findChild<QAction*>( "askAiAction" );
+    REQUIRE( context );
+    CHECK_FALSE( context->isVisible() );
+
+    // No provider: nothing can be asked, nothing else changes.
+    auto refused = aiCommand( window, CommanderAction::AiAsk,
+                              { { "question", "why?" }, { "scope", "tab" } } );
+    CHECK_FALSE( refused.ok() );
+    CHECK( refused.payload.value( "reason" ) == "ai_disabled" );
+
+    auto fake = std::make_shared<FakeAiProvider>();
+    fake->queueChat( { true, "The connection failed at [L2]; the modem then reset [L3]." } );
+    service.setProviderOverride( fake );
+    CHECK( toggle->isVisible() );
+
+    // Preview of the whole tab: redacted, nothing sent.
+    auto preview = aiCommand( window, CommanderAction::AiAsk,
+                              { { "question", "What failed?" }, { "scope", "tab" } }, tabId );
+    REQUIRE( preview.ok() );
+    CHECK( preview.payload.value( "sentLines" ).toInt() == 204 );
+    CHECK( preview.payload.value( "totalLines" ).toInt() == 204 );
+    CHECK_FALSE( preview.payload.value( "partial" ).toBool() );
+    const auto text = preview.payload.value( "text" ).toString();
+    CHECK( text.contains( "L2: connect <IP> failed password=<SECRET>" ) );
+    CHECK( text.contains( "L3: modem reset imei <IMEI>" ) );
+    CHECK_FALSE( text.contains( "192.168.7.20" ) );
+    CHECK( fake->chatRequests().empty() );
+
+    // The selection scope covers the selected line only.
+    auto* view = crawler->findChild<LogMainView*>();
+    REQUIRE( view );
+    view->selectAndDisplayLine( LineNumber( 2 ) );
+    preview = aiCommand( window, CommanderAction::AiAsk,
+                         { { "question", "x" }, { "scope", "selection" } }, tabId );
+    REQUIRE( preview.ok() );
+    CHECK( preview.payload.value( "sentLines" ).toInt() == 1 );
+    CHECK( preview.payload.value( "firstLine" ).toInt() == 3 );
+
+    // A small size cap sends part of the scope and says so.
+    auto capped = reset.saved;
+    capped.maxSendBytes = AskSettings::MinMaxSendBytes;
+    AiConfiguration::get().setAskSettings( capped );
+    preview = aiCommand( window, CommanderAction::AiAsk,
+                         { { "question", "x" }, { "scope", "tab" } }, tabId );
+    REQUIRE( preview.ok() );
+    CHECK( preview.payload.value( "partial" ).toBool() );
+    CHECK( preview.payload.value( "bytes" ).toLongLong() <= AskSettings::MinMaxSendBytes );
+    CHECK( preview.payload.value( "totalLines" ).toInt() == 204 );
+    AiConfiguration::get().setAskSettings( reset.saved );
+
+    // Send from the dock: the captured request is the redacted text.
+    dock->prepare( "tab" );
+    CHECK( dock->isVisible() );
+    dock->findChild<QPlainTextEdit*>( "aiAskQuestion" )->setPlainText( "What failed?" );
+    auto* send = dock->findChild<QPushButton*>( "aiAskSend" );
+    REQUIRE( send );
+    REQUIRE( send->isEnabled() );
+    send->click();
+    REQUIRE( QTest::qWaitFor( [ & ] { return !fake->chatRequests().empty(); }, 5000 ) );
+    const auto sent = fake->chatRequests()[ 0 ].messages[ 0 ].text;
+    CHECK( sent.contains( "L2: connect <IP> failed password=<SECRET>" ) );
+    CHECK_FALSE( sent.contains( "192.168.7.20" ) );
+    CHECK_FALSE( sent.contains( "hunter2" ) );
+    CHECK_FALSE( sent.contains( "356938035643809" ) );
+
+    auto* answer = dock->findChild<QTextBrowser*>( "aiAskAnswer" );
+    REQUIRE( answer );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] { return answer->toHtml().contains( "cilogg-line:3" ); }, 5000 ) );
+
+    // The stored answer, through the history command.
+    const auto history = aiCommand( window, CommanderAction::AiHistory, {} );
+    REQUIRE( history.ok() );
+    const auto entry = history.payload.value( "entries" ).toList().value( 0 ).toMap();
+    CHECK( entry.value( "state" ) == "completed" );
+    CHECK( entry.value( "tabId" ) == tabId );
+    CHECK( entry.value( "citedLines" ).toList() == QVariantList{ 2, 3 } );
+
+    // A cited line jumps to that line of the tab.
+    view->selectAndDisplayLine( LineNumber( 0 ) );
+    Q_EMIT answer->anchorClicked( QUrl( "cilogg-line:3" ) );
+    CHECK( view->getSelectedText() == "modem reset imei 356938035643809" );
+
+    // A tab marked "never send" is refused.
+    auto* never = dock->findChild<QAbstractButton*>( "aiAskNeverSend" );
+    REQUIRE( never );
+    never->click();
+    refused = aiCommand( window, CommanderAction::AiAsk,
+                         { { "question", "x" }, { "scope", "tab" } }, tabId );
+    CHECK( refused.payload.value( "reason" ) == "never_send" );
+    never->click();
+    CHECK( aiCommand( window, CommanderAction::AiAsk, { { "question", "x" }, { "scope", "tab" } },
+                      tabId )
+               .ok() );
+
+    // Without the provider the feature is hidden again.
+    service.setProviderOverride( nullptr );
+    CHECK_FALSE( toggle->isVisible() );
+    CHECK_FALSE( dock->isVisible() );
+}

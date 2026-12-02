@@ -13,6 +13,7 @@ class QComboBox;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 
@@ -30,6 +31,9 @@ public:
 
     void load( const cilogg::ai::ProviderSettings& settings );
     cilogg::ai::ProviderSettings current() const;
+    // What Ask AI sends (#261): the size cap and the redaction rules.
+    void loadAsk( const cilogg::ai::AskSettings& settings );
+    cilogg::ai::AskSettings currentAsk() const;
 
     // Saves the settings to AiConfiguration and any typed key to the credential store.
     void apply();
@@ -79,4 +83,8 @@ private:
     QPushButton* testButton_ = nullptr;
     QPushButton* forgetKeyButton_ = nullptr;
     QLabel* testResultLabel_ = nullptr;
+    QSpinBox* maxSendSpin_ = nullptr;
+    std::vector<std::pair<cilogg::ai::RedactionRule, QCheckBox*>> builtInRules_;
+    QPlainTextEdit* customRulesEdit_ = nullptr;
+    QLabel* customRulesStatus_ = nullptr;
 };

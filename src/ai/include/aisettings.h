@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aiask.h"
 #include "aiprovider.h"
 #include "persistable.h"
 
@@ -18,6 +19,15 @@ public:
     {
         settings_ = settings;
     }
+    // Ask AI (#261): redaction rules and the size cap of what is sent.
+    const AskSettings& askSettings() const
+    {
+        return askSettings_;
+    }
+    void setAskSettings( const AskSettings& settings )
+    {
+        askSettings_ = settings;
+    }
 
     void saveToStorage( QSettings& settings ) const;
     void retrieveFromStorage( QSettings& settings );
@@ -29,6 +39,7 @@ public:
 
 private:
     ProviderSettings settings_;
+    AskSettings askSettings_;
 };
 
 // API keys in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service

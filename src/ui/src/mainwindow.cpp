@@ -61,6 +61,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include "aiaskdock.h"
 #include "regexlabdock.h"
 #include "valuecountdock.h"
 #include <QDateTime>
@@ -471,6 +472,7 @@ MainWindow::MainWindow( WindowSession session )
     setObjectName( QStringLiteral( "mainWindow" ) );
     createRegexLab();
     createValueCounts();
+    createAiAsk();
     createActions();
     createPaneActions();
     createMenus();
@@ -530,6 +532,7 @@ MainWindow::MainWindow( WindowSession session )
                         SLOT( sendPreparedToPreview( PreparedPreview, QString ) ) );
     signalMux_.connect( SIGNAL( openRegexLabRequested() ), this,
                        SLOT( showRegexLabForSelection() ) );
+    signalMux_.connect( SIGNAL( askAiRequested() ), this, SLOT( showAiAskForSelection() ) );
     signalMux_.connect( SIGNAL( searchAllTabsRequested( CommanderRequest ) ), this,
                         SLOT( searchAllOpenTabs( CommanderRequest ) ) );
     allTabsSearchTimer_.setInterval( 200 );
@@ -834,6 +837,10 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::SetRegexLab:
     case CommanderAction::ApplyRegexLabPattern:
         return commanderRegexLab( request );
+    case CommanderAction::AiAsk:
+    case CommanderAction::AiHistory:
+    case CommanderAction::AiCancel:
+        return commanderAi( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
                    ? commanderSuccess()
@@ -1947,6 +1954,10 @@ void MainWindow::createActions()
     showValueCountsAction = valueCountDock_->toggleViewAction();
     showValueCountsAction->setObjectName( "showValueCountsAction" );
     showValueCountsAction->setToolTip( tr( "Value Counts: exact capture frequencies and literal filters" ) );
+    showAiAskAction = aiAskDock_->toggleViewAction();
+    showAiAskAction->setObjectName( "showAiAskAction" );
+    showAiAskAction->setToolTip( tr( "Ask AI about the selected lines, a tab or the search results" ) );
+    updateAiAvailability();
     showRegexLabAction->setObjectName( "showRegexLabAction" );
     showRegexLabAction->setToolTip( tr( "Regex Lab: evaluate patterns and inspect captures" ) );
     showLabQueueAction->setObjectName( QStringLiteral( "showLabQueueAction" ) );
@@ -2192,6 +2203,7 @@ void MainWindow::createMenus()
     toolsMenu->addAction( showLabQueueAction );
     toolsMenu->addAction( showRegexLabAction );
     toolsMenu->addAction( showValueCountsAction );
+    toolsMenu->addAction( showAiAskAction );
     toolsMenu->addAction( showScratchPadAction );
 
     menuBar()->addMenu( EncodingMenu::generate( encodingGroup ) );

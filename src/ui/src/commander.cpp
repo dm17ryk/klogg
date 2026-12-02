@@ -209,6 +209,9 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::GetRegexLab: return QStringLiteral( "get_regex_lab" );
     case CommanderAction::SetRegexLab: return QStringLiteral( "set_regex_lab" );
     case CommanderAction::ApplyRegexLabPattern: return QStringLiteral( "apply_regex_lab_pattern" );
+    case CommanderAction::AiAsk: return QStringLiteral( "ai_ask" );
+    case CommanderAction::AiHistory: return QStringLiteral( "ai_history" );
+    case CommanderAction::AiCancel: return QStringLiteral( "ai_cancel" );
     case CommanderAction::ListReports: return QStringLiteral( "list_reports" );
     case CommanderAction::CreateReport: return QStringLiteral( "create_report" );
     case CommanderAction::SplitPane:
@@ -246,6 +249,9 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( lab == "get_regex_lab" ) return CommanderAction::GetRegexLab;
     if ( lab == "set_regex_lab" ) return CommanderAction::SetRegexLab;
     if ( lab == "apply_regex_lab_pattern" ) return CommanderAction::ApplyRegexLabPattern;
+    if ( lab == "ai_ask" ) return CommanderAction::AiAsk;
+    if ( lab == "ai_history" ) return CommanderAction::AiHistory;
+    if ( lab == "ai_cancel" ) return CommanderAction::AiCancel;
     const auto normalized = action.trimmed().toLower();
     if ( normalized == "regex_evaluate" ) return CommanderAction::RegexEvaluate;
     if ( normalized == "get_analysis_job" ) return CommanderAction::GetAnalysisJob;
@@ -533,7 +539,9 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::GetAnalysisResults || action == CommanderAction::CancelAnalysisJob
         || action == CommanderAction::ReleaseAnalysisJob
         || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
-        || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern;
+        || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
+        || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory
+        || action == CommanderAction::AiCancel;
 }
 
 std::optional<AnalysisSource> AnalysisSource::parse( const QString& text, QString* errorMessage )

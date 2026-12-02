@@ -1,0 +1,62 @@
+#pragma once
+
+#include "aiask.h"
+#include "aiprovider.h"
+#include "aisettings.h"
+
+#include <QMap>
+#include <QObject>
+
+#include <memory>
+
+namespace cilogg::ai {
+
+// The application's AI entry point (#261): whether AI is configured, the provider built from the
+// saved settings and key, and the asks that run and are kept in the history. With the provider Off
+// it never builds a provider and isEnabled() is false.
+class AiService final : public QObject {
+    Q_OBJECT
+public:
+    static AiService& instance();
+
+    bool isEnabled() const;
+    // "Anthropic API (model)", "<model> at <url> (...)", or empty when off.
+    QString providerDescription() const;
+
+    // Tests: use this provider instead of the configured one (nullptr restores the configuration).
+    void setProviderOverride( std::shared_ptr<AiProvider> provider );
+    // Tests: the key store used for the configured provider.
+    void setKeyStore( std::unique_ptr<AiKeyStore> store );
+
+    // The settings or key changed: the next ask builds a new provider.
+    void reloadSettings();
+
+    // Records a running entry for the preview and sends it. Fails (empty id) when AI is off or
+    // nothing is to be sent.
+    QString startAsk( const AskPreview& preview, QString* error );
+    bool cancel( const QString& id );
+    bool isRunning( const QString& id ) const
+    {
+        return running_.contains( id );
+    }
+
+    AiHistory& history();
+
+Q_SIGNALS:
+    void historyChanged( const QString& id );
+    void enabledChanged( bool enabled );
+
+private:
+    AiService();
+    using ProviderDone = std::function<void( std::shared_ptr<AiProvider> provider, QString error )>;
+    void withProvider( ProviderDone done );
+    void finish( const QString& id, const ChatResult& result );
+
+    std::shared_ptr<AiProvider> override_;
+    std::shared_ptr<AiProvider> cached_;
+    std::shared_ptr<AiKeyStore> keys_;
+    QMap<QString, Cancel> running_;
+    quint64 generation_ = 0;
+};
+
+} // namespace cilogg::ai

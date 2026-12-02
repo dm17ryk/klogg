@@ -1,0 +1,240 @@
+// #261 Ask AI: scope reading, redaction before send, size cap, citations, history and the service.
+#include <catch2/catch.hpp>
+
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include "aiask.h"
+#include "aifakeprovider.h"
+#include "aiservice.h"
+
+using namespace cilogg::ai;
+
+namespace {
+template <typename Predicate>
+bool waitFor( Predicate done, int timeoutMs = 5000 )
+{
+    QElapsedTimer timer;
+    timer.start();
+    while ( !done() && timer.elapsed() < timeoutMs ) {
+        QEventLoop loop;
+        QTimer::singleShot( 5, &loop, &QEventLoop::quit );
+        loop.exec();
+    }
+    return done();
+}
+
+std::vector<QString> fileLines( int count )
+{
+    std::vector<QString> lines;
+    for ( int i = 1; i <= count; ++i ) {
+        lines.push_back( QStringLiteral( "line %1 from 10.0.0.%1" ).arg( i ) );
+    }
+    return lines;
+}
+
+LineReader readerOf( const std::vector<QString>& lines )
+{
+    return [ lines ]( quint64 first, quint64 count ) {
+        std::vector<QString> result;
+        for ( auto i = first; i < first + count && i < lines.size(); ++i ) {
+            result.push_back( lines[ i ] );
+        }
+        return result;
+    };
+}
+
+QString redact( const QString& text )
+{
+    return Redactor( defaultRedactionRules() ).apply( text, nullptr );
+}
+} // namespace
+
+TEST_CASE( "ai ask reads the ranges of a scope up to a byte budget", "[ai]" )
+{
+    const auto lines = fileLines( 2000 );
+    auto scope = readScope( scope::Selection, { { 2, 4 }, { 9, 9 } }, readerOf( lines ), 1 << 20 );
+    REQUIRE( scope.lines.size() == 4 );
+    CHECK( scope.totalLines == 4 );
+    CHECK( scope.lines[ 0 ].lineNumber == 3 );
+    CHECK( scope.lines[ 0 ].text == lines[ 2 ] );
+    CHECK( scope.lines[ 3 ].lineNumber == 10 );
+
+    scope = readScope( scope::Tab, { { 0, 1999 } }, readerOf( lines ), 100 );
+    CHECK( scope.totalLines == 2000 );
+    CHECK( scope.lines.size() < 10 );
+    CHECK( scope.lines.front().lineNumber == 1 );
+
+    scope = readScope( scope::Tab, {}, readerOf( lines ), 100 );
+    CHECK( scope.lines.empty() );
+    CHECK( scope.totalLines == 0 );
+}
+
+TEST_CASE( "ai ask redaction rules", "[ai]" )
+{
+    CHECK( redact( "connect 192.168.1.20:5060 failed" ) == "connect <IP>:5060 failed" );
+    CHECK( redact( "mac 00:1A:2b:3C:4d:5E up" ) == "mac <MAC> up" );
+    CHECK( redact( "addr fe80::1ff:fe23:4567:890a" ) == "addr <IPV6>" );
+    CHECK( redact( "IMEI 356938035643809" ) == "IMEI <IMEI>" );
+    CHECK( redact( "ICCID 8944501234567890123" ) == "ICCID <ICCID>" );
+    CHECK( redact( "call +972 54-123-4567 now" ) == "call <PHONE> now" );
+    CHECK( redact( "mail john.doe@example.com" ) == "mail <EMAIL>" );
+    CHECK( redact( "password=hunter2, user=bob" ) == "password=<SECRET>, user=bob" );
+    CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: Bearer <SECRET>" );
+    // Ordinary log content stays.
+    CHECK( redact( "22:58:01.123 RSSI -71 dBm len 1500" ) == "22:58:01.123 RSSI -71 dBm len 1500" );
+    CHECK( redact( "version 1.2.3" ) == "version 1.2.3" );
+
+    QMap<QString, int> counts;
+    Redactor( defaultRedactionRules() ).apply( "1.1.1.1 and 2.2.2.2", &counts );
+    CHECK( counts.value( "ipv4" ) == 2 );
+
+    auto rules = defaultRedactionRules();
+    for ( auto& rule : rules ) {
+        rule.enabled = rule.name != "ipv4";
+    }
+    rules.push_back( { "custom 1", "(", "<X>", true } );
+    const Redactor partial( rules );
+    CHECK( partial.apply( "10.0.0.1", nullptr ) == "10.0.0.1" );
+    CHECK( partial.invalidRules() == QStringList{ "custom 1" } );
+}
+
+TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]" )
+{
+    const auto lines = fileLines( 50 );
+    const auto scope = readScope( scope::Tab, { { 0, 49 } }, readerOf( lines ), 1 << 20 );
+    AskSettings settings;
+    auto preview = buildPreview( scope, "  why?  ", settings );
+    CHECK( preview.question == "why?" );
+    CHECK_FALSE( preview.partial );
+    CHECK( preview.sentLines.size() == 50 );
+    CHECK( preview.text.startsWith( "L1: line 1 from <IP>\n" ) );
+    CHECK_FALSE( preview.text.contains( "10.0.0." ) );
+    CHECK( preview.redactions.value( "ipv4" ) == 50 );
+    CHECK( preview.bytes == preview.text.toUtf8().size() );
+
+    settings.maxSendBytes = AskSettings::MinMaxSendBytes;
+    preview = buildPreview( scope, "why?", settings );
+    CHECK( preview.partial );
+    CHECK( preview.bytes <= AskSettings::MinMaxSendBytes );
+    CHECK( preview.sentLines.size() < 50 );
+    CHECK( preview.partialNote.contains( "of 50" ) );
+
+    const auto request = askRequest( preview );
+    REQUIRE( request.messages.size() == 1 );
+    CHECK( request.messages[ 0 ].text.contains( preview.text ) );
+    CHECK( request.messages[ 0 ].text.contains( "(partial)" ) );
+    CHECK( request.messages[ 0 ].text.endsWith( "Question: why?" ) );
+    CHECK( request.system.contains( "[L42]" ) );
+
+    const auto map = previewToVariantMap( preview, false );
+    CHECK_FALSE( map.contains( "text" ) );
+    CHECK( map.value( "partial" ).toBool() );
+    CHECK( previewToVariantMap( preview, true ).value( "text" ).toString() == preview.text );
+}
+
+TEST_CASE( "ai ask finds cited lines and links them", "[ai]" )
+{
+    const std::vector<quint64> sent{ 3, 4, 5, 9 };
+    CHECK( citedLines( "See [L4] and [L3-L5], also [L9]; [L100] was not sent.", sent )
+           == std::vector<quint64>{ 3, 4, 5, 9 } );
+    CHECK( citedLines( "Range [L8 - L10]", sent ) == std::vector<quint64>{ 9 } );
+    CHECK( citedLines( "No citations, L4 alone does not count.", sent ).empty() );
+
+    const auto html = answerHtml( "<b>x</b> at [L4]\nnext [L100]", sent );
+    CHECK( html.contains( "&lt;b&gt;x&lt;/b&gt;" ) );
+    CHECK( html.contains( "<a href=\"cilogg-line:4\">[L4]</a>" ) );
+    CHECK( html.contains( "[L100]" ) );
+    CHECK_FALSE( html.contains( "cilogg-line:100" ) );
+    CHECK( html.contains( "<br>" ) );
+}
+
+TEST_CASE( "ai ask history persists and keeps never-send tabs", "[ai]" )
+{
+    QTemporaryDir dir;
+    QSettings storage( dir.filePath( "session.ini" ), QSettings::IniFormat );
+    AiHistory history;
+    for ( int i = 0; i < AiHistory::MaxEntries + 5; ++i ) {
+        HistoryEntry entry;
+        entry.id = QString::number( i );
+        entry.state = i == 0 ? "running" : "completed";
+        entry.question = "q";
+        entry.answer = QString( AiHistory::MaxAnswerChars + 10, QLatin1Char( 'a' ) );
+        entry.citedLines = { 1, 2 };
+        history.put( entry );
+    }
+    CHECK( history.entries().size() == AiHistory::MaxEntries );
+    CHECK( history.entries().front().id == QString::number( AiHistory::MaxEntries + 4 ) );
+    CHECK( history.entries().front().answer.size() == AiHistory::MaxAnswerChars );
+    history.setNeverSend( "C:/logs/private.log", true );
+    history.saveToStorage( storage );
+
+    AiHistory loaded;
+    loaded.retrieveFromStorage( storage );
+    REQUIRE( loaded.entries().size() == AiHistory::MaxEntries );
+    const auto* entry = loaded.find( "10" );
+    REQUIRE( entry );
+    CHECK( entry->citedLines == std::vector<quint64>{ 1, 2 } );
+    CHECK( loaded.isNeverSend( "C:/logs/private.log" ) );
+    CHECK_FALSE( loaded.isNeverSend( "C:/logs/other.log" ) );
+}
+
+TEST_CASE( "ai service sends only through a configured provider and records the answer",
+           "[ai]" )
+{
+    auto& service = AiService::instance();
+    service.setProviderOverride( nullptr );
+    const auto lines = fileLines( 5 );
+    const auto preview
+        = buildPreview( readScope( scope::Tab, { { 0, 4 } }, readerOf( lines ), 1 << 20 ),
+                        "What happened?", AskSettings{} );
+
+    if ( !service.isEnabled() ) {
+        QString error;
+        CHECK( service.startAsk( preview, &error ).isEmpty() );
+        CHECK( error == "ai_disabled" );
+    }
+
+    auto fake = std::make_shared<FakeAiProvider>();
+    fake->queueChat( { true, "Line [L2] shows it; see also [L4-L5] and [L99]." } );
+    service.setProviderOverride( fake );
+    REQUIRE( service.isEnabled() );
+
+    QString error;
+    const auto id = service.startAsk( preview, &error );
+    REQUIRE_FALSE( id.isEmpty() );
+    CHECK( service.history().find( id )->state == "running" );
+    REQUIRE( waitFor( [ & ] { return service.history().find( id )->state != "running"; } ) );
+    const auto* entry = service.history().find( id );
+    CHECK( entry->state == "completed" );
+    CHECK( entry->citedLines == std::vector<quint64>{ 2, 4, 5 } );
+    CHECK( entry->sentLineCount == 5 );
+    REQUIRE( fake->chatRequests().size() == 1 );
+    const auto sent = fake->chatRequests()[ 0 ].messages[ 0 ].text;
+    CHECK( sent.contains( "<IP>" ) );
+    CHECK_FALSE( sent.contains( "10.0.0.1" ) );
+
+    // Cancel while running.
+    const auto running = service.startAsk( preview, &error );
+    REQUIRE( service.isRunning( running ) );
+    CHECK( service.cancel( running ) );
+    CHECK( service.history().find( running )->state == "cancelled" );
+    CHECK_FALSE( service.cancel( running ) );
+
+    // A failure is stored with its reason.
+    fake->queueChat( { false, {}, "HTTP 500: overloaded" } );
+    const auto failed = service.startAsk( preview, &error );
+    REQUIRE( waitFor( [ & ] { return !service.isRunning( failed ); } ) );
+    CHECK( service.history().find( failed )->state == "failed" );
+    CHECK( service.history().find( failed )->error == "HTTP 500: overloaded" );
+
+    AskPreview empty = preview;
+    empty.sentLines.clear();
+    CHECK( service.startAsk( empty, &error ).isEmpty() );
+    CHECK( error == "empty_scope" );
+
+    service.setProviderOverride( nullptr );
+}
