@@ -492,54 +492,53 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
 #endif
         ]() {
                 // Whatever this send's outcome, the last of the action's timed sends to run
-                // continues the caller's sequence.
-                struct Done {
-                    std::shared_ptr<int> left;
-                    std::shared_ptr<bool> failed;
-                    std::function<void()> after;
-                    ~Done()
-                    {
-                        if ( --*left == 0 && after && !*failed ) {
-                            after();
-                        }
+                // continues the caller's sequence, after this send's own work (not from a
+                // destructor: the continuation runs the response's next steps and scripts).
+                const auto finish = [ remaining, refused, afterLastSend ]() {
+                    if ( --*remaining == 0 && afterLastSend && !*refused ) {
+                        afterLastSend();
                     }
-                } done{ remaining, refused, afterLastSend };
-                const auto journal = [ & ]( const QString& outcome ) {
-                    journalActionSend( sessionName, actionId, actionName, automatic, bytes.size(),
-                                       outcome, parameterNames );
                 };
-                if ( !actionContextIsCurrent( safeSession, generation, automatic )
-                     || ( stillWanted && !stillWanted() )
-                     || ( packAction
-                          && ActionsManager::instance().packGeneration() != packGeneration ) ) {
-                    LOG_WARNING << "Skipping delayed action id=" << actionId
-                                << " because its execution context changed";
-                    journal( QStringLiteral( "cancelled" ) );
-                    return;
-                }
-                LOG_DEBUG << "Sending delayed action id=" << actionId
-                          << "; repeat_index=" << repeatIndex;
-                safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
-                // A send observer may change the packs, cancelling the response's run.
-                if ( !actionContextIsCurrent( safeSession, generation, automatic )
-                     || ( stillWanted && !stillWanted() )
-                     || ( packAction
-                          && ActionsManager::instance().packGeneration() != packGeneration ) ) {
-                    journal( QStringLiteral( "cancelled" ) );
-                    return;
-                }
+                const auto send = [ & ]() {
+                    const auto journal = [ & ]( const QString& outcome ) {
+                        journalActionSend( sessionName, actionId, actionName, automatic, bytes.size(),
+                                           outcome, parameterNames );
+                    };
+                    if ( !actionContextIsCurrent( safeSession, generation, automatic )
+                         || ( stillWanted && !stillWanted() )
+                         || ( packAction
+                              && ActionsManager::instance().packGeneration() != packGeneration ) ) {
+                        LOG_WARNING << "Skipping delayed action id=" << actionId
+                                    << " because its execution context changed";
+                        journal( QStringLiteral( "cancelled" ) );
+                        return;
+                    }
+                    LOG_DEBUG << "Sending delayed action id=" << actionId
+                              << "; repeat_index=" << repeatIndex;
+                    safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
+                    // A send observer may change the packs, cancelling the response's run.
+                    if ( !actionContextIsCurrent( safeSession, generation, automatic )
+                         || ( stillWanted && !stillWanted() )
+                         || ( packAction
+                              && ActionsManager::instance().packGeneration() != packGeneration ) ) {
+                        journal( QStringLiteral( "cancelled" ) );
+                        return;
+                    }
 #ifdef KLOGG_SHARED_SERIAL_WRITER
-                const auto admitted = safeSession->submitActionWrite( bytes, sensitive, writeStamp );
-                if ( !admitted.value ) {
-                    LOG_WARNING << "Delayed serial Action rejected reason=" << admitted.error.code;
-                    *refused = true;
-                    journal( QStringLiteral( "rejected" ) );
-                    return;
-                }
+                    const auto admitted = safeSession->submitActionWrite( bytes, sensitive, writeStamp );
+                    if ( !admitted.value ) {
+                        LOG_WARNING << "Delayed serial Action rejected reason=" << admitted.error.code;
+                        *refused = true;
+                        journal( QStringLiteral( "rejected" ) );
+                        return;
+                    }
 #else
-                safeSession->sendBytes( bytes, sensitive );
+                    safeSession->sendBytes( bytes, sensitive );
 #endif
-                journal( QStringLiteral( "sent" ) );
+                    journal( QStringLiteral( "sent" ) );
+                };
+                send();
+                finish();
             } );
     }
 

@@ -1389,13 +1389,17 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     // written with each step's kind (an actions file of version 5).
     auto allSteps = effectiveResponseSteps( response.response );
     const bool withKinds = responseNeedsStepKinds( response );
-    std::optional<ActionSequence> legacyInline;
+    // A value with a flag, not std::optional: GCC 12 and 14 report maybe-uninitialized when such
+    // an optional of a struct is copied (-Werror).
+    bool hasLegacyInline = false;
+    ActionSequence legacyInline;
     if ( !withKinds && !allSteps.isEmpty() && allSteps.front().isInline() ) {
+        hasLegacyInline = true;
         legacyInline = allSteps.front().inlineAction;
         allSteps.removeFirst();
     }
     const bool hasInlineStep
-        = legacyInline.has_value()
+        = hasLegacyInline
           || std::any_of( allSteps.cbegin(), allSteps.cend(),
                           []( const ResponseActionStep& step ) { return step.isInline(); } );
 
@@ -1431,8 +1435,8 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     responseAction.insert( QStringLiteral( "snapshot" ), response.response.snapshot );
     responseAction.insert( QStringLiteral( "stop_communication" ),
                            response.response.stopCommunication );
-    if ( legacyInline ) {
-        responseAction.insert( QStringLiteral( "action" ), sequenceMap( *legacyInline ) );
+    if ( hasLegacyInline ) {
+        responseAction.insert( QStringLiteral( "action" ), sequenceMap( legacyInline ) );
     }
 
     QVariantMap map;
