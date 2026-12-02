@@ -452,7 +452,7 @@ void AiSettingsWidget::testConnection()
         }
         QString error;
         testProvider_ = factory_( settings, key, &error );
-        key.fill( ' ' );
+        key.fill( '\0' );
         if ( !testProvider_ ) {
             finishTest( generation, false, tr( "Not usable: %1" ).arg( error ) );
             return;
