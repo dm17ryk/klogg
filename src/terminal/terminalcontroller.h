@@ -106,5 +106,7 @@ private:
     RxDeliveryPtr inFlight_;
     int inFlightPosition_ = 0;
     quint64 nextSequence_ = 1;
+    // A delivery dropped by close()/fail() still owes its credit; advance() returns it once.
+    std::optional<quint64> droppedSequence_;
 };
 } // namespace terminal
