@@ -952,7 +952,7 @@ decoders and other items still apply, enabling or updating it is refused with th
 listed (a filter or set of the user's with a pack item's id replaces it), as the lists do.
 
 **As built (E16c3, actions with automatic responses).** A pack's `actions` file is the JSON file
-**Export** in the Actions window writes (`version` 1, 3 or 4, or none; an `actions` and a
+**Export** in the Actions window writes (`version` 1, 3, 4 or 5, or none; an `actions` and a
 `responses` list and nothing else); `packcanonical::fromActions` refuses one that is not exactly
 that (comments, another key, an item without a unique whole-number `id` or a name, a response
 that runs an action of another file, more than 4,096 actions or responses), so nothing in it is
@@ -960,8 +960,9 @@ lost on the way to the store. In the store each action is `actions/<id>.json` an
 `responses/<id>.json` (the item without its `order`), with the list orders in `actions/order.txt`
 and `responses/order.txt`; items merge field by field like filters (the `id` is the identity,
 compared as a number, so no edit or resolution changes it), the orders as text (edited, never
-deleted), and `toActions` writes the content folder's actions file back (version 4, `order` from
-the list order). An edit, a merge result or a reset must leave every item one CILogg reads back the
+deleted), and `toActions` writes the content folder's actions file back (version 4, or 5 when a
+response has an inline step, `order` from the list order). A response step of kind `inline` (an
+`action` object and no `action_id`, #259) runs no action, so it links to none. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action
 7"). Stores from before E16c3 kept the actions file under `files/<path>`: `fromLegacyDocuments`
@@ -989,7 +990,7 @@ those reach the range), and an update, delete or move of a pack's item is refuse
 (`pack_action`: `<pack-id>/<local-id>`), so the user's file, Actions exports and project
 snapshots keep that response and an import runs that pack's action under its run-time id there;
 while no enabled pack has it, the step keeps the name and the response can still be edited (the
-step editor leaves such a step as it is), but the response sends nothing, its inline action
+step editor leaves such a step as it is), but the response sends nothing, its inline steps
 included, as any response one of whose steps cannot run (an import says so). The packs' item
 state (`PackActions/`: run-time ids, which responses are on) is this PC's: no preferences export,
 project snapshot or project carries it, and applying a project keeps it. The

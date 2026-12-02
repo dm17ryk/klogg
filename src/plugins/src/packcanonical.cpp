@@ -34,8 +34,21 @@ constexpr char ResponsesDir[] = "responses/";
 constexpr char ResponseOrderFile[] = "responses/order.txt";
 constexpr char JsonSuffix[] = ".json";
 constexpr char SetSuffix[] = ".set";
-// The actions file's version this CILogg writes (ActionsRepository); it reads 1, 3 and 4.
+// The actions file's version this CILogg writes (ActionsRepository) when no response needs step
+// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline response steps, and a file is
+// written as 5 only when a response has one, so older CILogg keeps reading the others.
 constexpr int ActionsVersion = 4;
+constexpr int ActionsStepKindsVersion = 5;
+
+// Whether a response item (as the actions file holds it) has an inline step: only a file of
+// version 5 can hold it.
+bool hasInlineStep( const QJsonObject& response )
+{
+    const auto steps = response.value( "response" ).toObject().value( "steps" ).toArray();
+    return std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
+        return step.toObject().value( "kind" ).toString() == QLatin1String( "inline" );
+    } );
+}
 // The filters file's group and the newest version this CILogg writes (PredefinedFiltersCollection).
 constexpr char FiltersGroup[] = "PredefinedFiltersCollection";
 constexpr int FiltersVersion = 3;
@@ -247,8 +260,9 @@ std::optional<QVector<std::pair<int, QJsonObject>>> actionList( const QJsonArray
 
 // Why a response runs an action that is not in `actions`, or an empty string: its "action_id" (an
 // action of the file, or -1 for none) and the "action_id" of each step (an action of the file:
-// CILogg drops a step that runs none, so the pack would change). A pack's response runs its own
-// pack's actions, so no step names another's ("pack_action").
+// CILogg drops a step that runs none, so the pack would change), except an inline step ("kind":
+// "inline" with an "action" object), which runs none. A pack's response runs its own pack's
+// actions, so no step names another's ("pack_action").
 QString responseLinkError( int id, const QJsonObject& response, const QSet<int>& actions )
 {
     const auto run = response.value( "response" ).toObject();
@@ -263,6 +277,20 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
     }
     for ( const auto& step : run.value( "steps" ).toArray() ) {
         const auto object = step.toObject();
+        // An inline step sends its own sequence (#259): it runs no action, so it links to none.
+        if ( step.isObject() && object.contains( "kind" ) ) {
+            const auto kind = object.value( "kind" ).toString();
+            if ( kind == QLatin1String( "inline" ) ) {
+                if ( !object.value( "action" ).isObject() ) {
+                    return QStringLiteral( "response %1 has an inline step without an action." )
+                        .arg( id );
+                }
+                continue;
+            }
+            if ( kind != QLatin1String( "action" ) ) {
+                return QStringLiteral( "response %1 has a step of an unknown kind." ).arg( id );
+            }
+        }
         if ( !step.isObject() || !object.contains( "action_id" ) ) {
             return QStringLiteral( "response %1 has a step without an action_id." ).arg( id );
         }
@@ -876,8 +904,10 @@ PackFiles fromActions( const QByteArray& actionsJson, QString* error )
     }
     if ( root.contains( "version" ) ) {
         const auto version = wholeId( root.value( "version" ) );
-        if ( !version || ( *version != 1 && *version != 3 && *version != ActionsVersion ) ) {
-            return reject( QStringLiteral( "its version is not 1, 3 or 4." ) );
+        if ( !version
+             || ( *version != 1 && *version != 3 && *version != ActionsVersion
+                  && *version != ActionsStepKindsVersion ) ) {
+            return reject( QStringLiteral( "its version is not 1, 3, 4 or 5." ) );
         }
     }
     if ( !root.value( "actions" ).isArray() || !root.value( "responses" ).isArray() ) {
@@ -980,6 +1010,9 @@ QByteArray toActions( const PackFiles& files, QString* error )
             auto item = ordered.at( index ).second;
             item[ "id" ] = ordered.at( index ).first;
             item[ "order" ] = static_cast<int>( index );
+            if ( list.kind == QLatin1String( "response" ) && hasInlineStep( item ) ) {
+                root[ "version" ] = ActionsStepKindsVersion;
+            }
             array.append( item );
         }
         root[ list.list ] = array;

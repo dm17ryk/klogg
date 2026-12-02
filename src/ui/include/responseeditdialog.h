@@ -54,9 +54,6 @@ class ResponseEditDialog : public QDialog {
     QPushButton* deleteStepButton_ = nullptr;
     QPushButton* moveStepUpButton_ = nullptr;
     QPushButton* moveStepDownButton_ = nullptr;
-    QCheckBox* inlineActionCheck_ = nullptr;
-    QComboBox* inlineTypeCombo_ = nullptr;
-    QPlainTextEdit* inlineValueEdit_ = nullptr;
     QPlainTextEdit* commentEdit_ = nullptr;
     QCheckBox* linebreakCheck_ = nullptr;
     QCheckBox* timestampCheck_ = nullptr;

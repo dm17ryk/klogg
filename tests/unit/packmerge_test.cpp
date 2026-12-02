@@ -781,7 +781,7 @@ TEST_CASE( "Pack actions and responses have a canonical one-item-per-file form",
     CHECK( none
            == PackFiles{ { "actions/order.txt", QByteArray{} },
                          { "responses/order.txt", QByteArray{} } } );
-    for ( const auto version : { 1, 3, 4 } ) {
+    for ( const auto version : { 1, 3, 4, 5 } ) {
         CHECK( !packcanonical::fromActions( actionsJson( [ version ]( QJsonObject& root ) {
                     root[ "version" ] = version;
                 } ) )
@@ -920,6 +920,67 @@ TEST_CASE( "Pack actions and responses have a canonical one-item-per-file form",
     write( "serial/actions.json", R"({ "actions": [ { "name": "No id" } ], "responses": [] })" );
     CHECK( packcanonical::fromPackFolder( manifest, pack.path(), &error ).isEmpty() );
     CHECK( error.startsWith( "The pack's actions file is not valid" ) );
+}
+
+TEST_CASE( "Pack actions files take inline response steps and version 5", "[packmerge][E16]" )
+{
+    // #259: an inline step sends its own sequence, so it runs no action of the file.
+    const auto withSteps = []( const QJsonArray& steps, int version ) {
+        return actionsJson( [ &steps, version ]( QJsonObject& root ) {
+            root[ "version" ] = version;
+            auto responses = root[ "responses" ].toArray();
+            auto item = responses.first().toObject();
+            item[ "response" ] = QJsonObject{ { "steps", steps } };
+            responses[ 0 ] = item;
+            root[ "responses" ] = responses;
+        } );
+    };
+    const QJsonObject inlineStep{ { "kind", "inline" },
+                                  { "action", QJsonObject{ { "type", "string" },
+                                                           { "value", "ping\r\n" } } },
+                                  { "delay_ms", 20 } };
+    const QJsonArray mixed{ QJsonObject{ { "kind", "action" }, { "action_id", 3 } }, inlineStep,
+                            QJsonObject{ { "action_id", 7 }, { "delay_ms", 5 } } };
+    QString error;
+    const auto files = packcanonical::fromActions( withSteps( mixed, 5 ), &error );
+    INFO( error.toStdString() );
+    REQUIRE( error.isEmpty() );
+    REQUIRE( files.contains( "responses/3.json" ) );
+
+    // Written back as version 5, the steps as they were.
+    const auto json = packcanonical::toActions( files, &error );
+    REQUIRE( error.isEmpty() );
+    const auto back = QJsonDocument::fromJson( json ).object();
+    CHECK( back.value( "version" ) == 5 );
+    CHECK( listed( back, "responses", 3 ).value( "response" ).toObject().value( "steps" )
+           == QJsonValue( mixed ) );
+    CHECK( packcanonical::fromActions( json ) == files );
+
+    // Without an inline step the file stays version 4, which older CILogg reads.
+    const auto plain
+        = packcanonical::fromActions( withSteps( { QJsonObject{ { "action_id", 3 } } }, 5 ) );
+    REQUIRE( !plain.isEmpty() );
+    CHECK( QJsonDocument::fromJson( packcanonical::toActions( plain ) ).object().value( "version" )
+           == 4 );
+
+    // An action step still runs an action of the file; an inline step needs its action, and a
+    // step of another kind is refused.
+    const QVector<std::pair<const char*, QJsonArray>> bad{
+        { "an action step outside the file",
+          { inlineStep, QJsonObject{ { "kind", "action" }, { "action_id", 9 } } } },
+        { "an inline step without an action",
+          { QJsonObject{ { "kind", "inline" }, { "delay_ms", 1 } } } },
+        { "a step of an unknown kind", { QJsonObject{ { "kind", "script" }, { "action_id", 3 } } } },
+    };
+    for ( const auto& [ why, steps ] : bad ) {
+        INFO( why );
+        QString refused;
+        CHECK( packcanonical::fromActions( withSteps( steps, 5 ), &refused ).isEmpty() );
+        CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
+    }
+    QString refused;
+    CHECK( packcanonical::fromActions( withSteps( mixed, 6 ), &refused ).isEmpty() );
+    CHECK( refused.contains( "version" ) );
 }
 
 TEST_CASE( "Pack items merge item by item and field by field", "[packmerge][E16]" )

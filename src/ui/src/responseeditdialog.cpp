@@ -211,22 +211,65 @@ QVariant responseLiteralValue( const QString& text, const ActionParameterDefinit
     }
 }
 
+// How a step's inline sequence type is shown: "String" or "Hex".
+QString inlineTypeLabel( ActionSequenceType type )
+{
+    return type == ActionSequenceType::HexString ? QObject::tr( "Hex" ) : QObject::tr( "String" );
+}
+
+// One step of a response (#259): a saved action with its parameter bindings, or an inline
+// sequence of its own; either with its delay from the previous step.
 class ResponseActionStepDialog : public QDialog {
   public:
     explicit ResponseActionStepDialog( const QVector<ActionDefinition>& actions, QWidget* parent = nullptr )
         : QDialog( parent )
         , actions_( actions )
     {
-        setWindowTitle( tr( "Linked Action Step" ) );
+        setWindowTitle( tr( "Response Step" ) );
+        setObjectName( QStringLiteral( "responseStepDialog" ) );
+
+        kindCombo_ = new QComboBox( this );
+        kindCombo_->setObjectName( QStringLiteral( "responseStepKindCombo" ) );
+        kindCombo_->addItem( tr( "Saved action" ),
+                             responseStepKindToString( ResponseStepKind::Action ) );
+        kindCombo_->addItem( tr( "Inline action" ),
+                             responseStepKindToString( ResponseStepKind::Inline ) );
 
         filterEdit_ = new QLineEdit( this );
+        filterEdit_->setObjectName( QStringLiteral( "responseStepFilterEdit" ) );
         filterEdit_->setPlaceholderText( tr( "Filter actions" ) );
 
         actionCombo_ = new QComboBox( this );
+        actionCombo_->setObjectName( QStringLiteral( "responseStepActionCombo" ) );
+
+        noActionsLabel_ = new QLabel(
+            tr( "There are no saved actions yet: create one to link it, or send an inline action." ),
+            this );
+        noActionsLabel_->setObjectName( QStringLiteral( "responseStepNoActionsLabel" ) );
+        noActionsLabel_->setWordWrap( true );
+
+        inlineTypeCombo_ = new QComboBox( this );
+        inlineTypeCombo_->setObjectName( QStringLiteral( "responseStepInlineTypeCombo" ) );
+        inlineTypeCombo_->addItem( tr( "String" ),
+                                   actionSequenceTypeToString( ActionSequenceType::String ) );
+        inlineTypeCombo_->addItem( tr( "Hex String" ),
+                                   actionSequenceTypeToString( ActionSequenceType::HexString ) );
+
+        inlineValueEdit_ = new QPlainTextEdit( this );
+        inlineValueEdit_->setObjectName( QStringLiteral( "responseStepInlineValueEdit" ) );
+        inlineValueEdit_->setAccessibleName( tr( "Inline action value" ) );
+        inlineValueEdit_->setToolTip(
+            tr( "The sequence this step sends. ${name} and ${1} are replaced with the match's "
+                "captures." ) );
+        inlineValueEdit_->setTabChangesFocus( true );
+        inlineValueEdit_->setMinimumHeight( 80 );
 
         delaySpin_ = new QSpinBox( this );
+        delaySpin_->setObjectName( QStringLiteral( "responseStepDelaySpin" ) );
         delaySpin_->setRange( 0, 3600000 );
         delaySpin_->setSuffix( tr( " ms" ) );
+        delaySpin_->setToolTip( tr( "Waited after the previous step (or after the match for the "
+                                    "first step)." ) );
 
         parametersEdit_ = new QPlainTextEdit( this );
         parametersEdit_->setObjectName( QStringLiteral( "responseActionStepParametersEdit" ) );
@@ -254,12 +297,30 @@ class ResponseActionStepDialog : public QDialog {
         choiceParametersLayout_ = new QFormLayout( choiceParametersPanel_ );
         choiceParametersLayout_->setContentsMargins( 0, 0, 0, 0 );
 
-        auto* formLayout = new QFormLayout;
+        auto* kindLayout = new QFormLayout;
+        kindLayout->addRow( tr( "Step" ), kindCombo_ );
+
+        // What a saved-action step uses; hidden for an inline step.
+        actionPanel_ = new QWidget( this );
+        actionPanel_->setObjectName( QStringLiteral( "responseStepActionPanel" ) );
+        auto* formLayout = new QFormLayout( actionPanel_ );
+        formLayout->setContentsMargins( 0, 0, 0, 0 );
+        formLayout->addRow( QString(), noActionsLabel_ );
         formLayout->addRow( tr( "Filter" ), filterEdit_ );
         formLayout->addRow( tr( "Action" ), actionCombo_ );
-        formLayout->addRow( tr( "Delay" ), delaySpin_ );
         formLayout->addRow( tr( "Parameter bindings" ), bindingTable_ );
         formLayout->addRow( tr( "Choice parameters" ), choiceParametersPanel_ );
+
+        // What an inline step sends; hidden for a saved-action step.
+        inlinePanel_ = new QWidget( this );
+        inlinePanel_->setObjectName( QStringLiteral( "responseStepInlinePanel" ) );
+        auto* inlineLayout = new QFormLayout( inlinePanel_ );
+        inlineLayout->setContentsMargins( 0, 0, 0, 0 );
+        inlineLayout->addRow( tr( "Inline action type" ), inlineTypeCombo_ );
+        inlineLayout->addRow( tr( "Inline action" ), inlineValueEdit_ );
+
+        auto* delayLayout = new QFormLayout;
+        delayLayout->addRow( tr( "Delay" ), delaySpin_ );
 
         auto* advancedToggle = new QToolButton( this );
         advancedToggle->setText( tr( "Advanced parameter JSON" ) );
@@ -280,6 +341,8 @@ class ResponseActionStepDialog : public QDialog {
         formLayout->addRow( QString(), advancedPanel );
 
         buttons_ = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
+        connect( kindCombo_, qOverload<int>( &QComboBox::currentIndexChanged ), this,
+                 [ this ]( int ) { updateState(); } );
         connect( filterEdit_, &QLineEdit::textChanged, this, [this]() {
             reloadActionCombo( currentActionId() );
         } );
@@ -305,7 +368,7 @@ class ResponseActionStepDialog : public QDialog {
             const auto document
                 = QJsonDocument::fromJson( parametersEdit_->toPlainText().toUtf8(), &parseError );
             if ( parseError.error != QJsonParseError::NoError || !document.isObject() ) {
-                QMessageBox::warning( this, tr( "Linked Action Step" ),
+                QMessageBox::warning( this, tr( "Response Step" ),
                                       tr( "Parameter bindings must be a valid JSON object: %1" )
                                           .arg( parseError.errorString() ) );
                 return;
@@ -316,9 +379,18 @@ class ResponseActionStepDialog : public QDialog {
         connect( buttons_, &QDialogButtonBox::rejected, this, &QDialog::reject );
 
         auto* layout = new QVBoxLayout( this );
-        layout->addLayout( formLayout );
+        layout->addLayout( kindLayout );
+        layout->addWidget( actionPanel_ );
+        layout->addWidget( inlinePanel_ );
+        layout->addLayout( delayLayout );
+        layout->addStretch( 1 );
         layout->addWidget( buttons_ );
 
+        // With no saved action to link, a new step can only be inline.
+        if ( actions_.isEmpty() ) {
+            kindCombo_->setCurrentIndex( kindCombo_->findData(
+                responseStepKindToString( ResponseStepKind::Inline ) ) );
+        }
         reloadActionCombo();
         setSizeGripEnabled( true );
         setMinimumSize( 720, 620 );
@@ -327,16 +399,34 @@ class ResponseActionStepDialog : public QDialog {
 
     void setStep( const ResponseActionStep& step )
     {
-        filterEdit_->clear();
-        parametersEdit_->setPlainText( QString::fromUtf8(
-            QJsonDocument::fromVariant( step.parameters ).toJson( QJsonDocument::Indented ) ) );
-        displayedActionId_ = step.actionId;
-        reloadActionCombo( step.actionId );
+        kindCombo_->setCurrentIndex(
+            kindCombo_->findData( responseStepKindToString( step.kind ) ) );
+        if ( step.isInline() ) {
+            const auto typeIndex = inlineTypeCombo_->findData(
+                actionSequenceTypeToString( step.inlineAction.type ) );
+            inlineTypeCombo_->setCurrentIndex( typeIndex >= 0 ? typeIndex : 0 );
+            inlineValueEdit_->setPlainText( step.inlineAction.value );
+        }
+        else {
+            filterEdit_->clear();
+            parametersEdit_->setPlainText( QString::fromUtf8(
+                QJsonDocument::fromVariant( step.parameters ).toJson( QJsonDocument::Indented ) ) );
+            displayedActionId_ = step.actionId;
+            reloadActionCombo( step.actionId );
+        }
         delaySpin_->setValue( step.delayMs );
+        updateState();
     }
 
     ResponseActionStep step() const
     {
+        if ( isInlineKind() ) {
+            ResponseActionStep result;
+            result.kind = ResponseStepKind::Inline;
+            result.delayMs = delaySpin_->value();
+            result.inlineAction = inlineSequence();
+            return result;
+        }
         ResponseActionStep result{ actionCombo_->currentData().toInt(), delaySpin_->value() };
         result.parameters = QJsonDocument::fromJson( parametersEdit_->toPlainText().toUtf8() )
                                 .object()
@@ -373,11 +463,24 @@ class ResponseActionStepDialog : public QDialog {
 protected:
     void accept() override
     {
+        if ( isInlineKind() ) {
+            // Checked as a response's inline action always was: an action of its own.
+            ActionDefinition inlineAction;
+            inlineAction.name = tr( "Inline action" );
+            inlineAction.sequence = inlineSequence();
+            QString errorMessage;
+            if ( !validateActionDefinition( inlineAction, &errorMessage ) ) {
+                QMessageBox::warning( this, tr( "Response Step" ), errorMessage );
+                return;
+            }
+            QDialog::accept();
+            return;
+        }
         QJsonParseError parseError;
         const auto document
             = QJsonDocument::fromJson( parametersEdit_->toPlainText().toUtf8(), &parseError );
         if ( parseError.error != QJsonParseError::NoError || !document.isObject() ) {
-            QMessageBox::warning( this, tr( "Linked Action Step" ),
+            QMessageBox::warning( this, tr( "Response Step" ),
                                   tr( "Parameter bindings must be a valid JSON object: %1" )
                                       .arg( parseError.errorString() ) );
             return;
@@ -393,7 +496,7 @@ protected:
             responseLiteralValue( row.value->text(), row.field, &conversionOk );
             if ( !conversionOk ) {
                 QMessageBox::warning(
-                    this, tr( "Linked Action Step" ),
+                    this, tr( "Response Step" ),
                     tr( "Literal value for parameter '%1' is invalid for type %2." )
                         .arg( row.field.name, actionParameterTypeToString( row.field.type ) ) );
                 return;
@@ -415,7 +518,7 @@ protected:
                 if ( !selected.isValid()
                      || ( row.field.type == ActionParameterType::MultiChoice
                           && selected.toList().isEmpty() ) ) {
-                    QMessageBox::warning( this, tr( "Linked Action Step" ),
+                    QMessageBox::warning( this, tr( "Response Step" ),
                                           tr( "Required choice parameter '%1' must be selected." )
                                               .arg( row.field.name ) );
                     return;
@@ -454,15 +557,39 @@ protected:
         return actionCombo_->currentData().isValid() ? actionCombo_->currentData().toInt() : -1;
     }
 
+    bool isInlineKind() const
+    {
+        return responseStepKindFromString( kindCombo_->currentData().toString() )
+               == ResponseStepKind::Inline;
+    }
+
+    ActionSequence inlineSequence() const
+    {
+        ActionSequence sequence;
+        bool typeOk = false;
+        sequence.type
+            = actionSequenceTypeFromString( inlineTypeCombo_->currentData().toString(), &typeOk );
+        if ( !typeOk ) {
+            sequence.type = ActionSequenceType::String;
+        }
+        sequence.value = inlineValueEdit_->toPlainText();
+        return sequence;
+    }
+
     void updateState()
     {
+        const bool inlineKind = isInlineKind();
+        actionPanel_->setVisible( !inlineKind );
+        inlinePanel_->setVisible( inlineKind );
+        noActionsLabel_->setVisible( actions_.isEmpty() );
         const bool hasActions = actionCombo_->count() > 0 && currentActionId() >= 0;
         actionCombo_->setEnabled( hasActions );
         rebuildChoiceEditors();
         rebuildBindingEditors();
         displayedActionId_ = currentActionId();
+        // An inline step needs no saved action; a saved-action step needs one to link.
         if ( auto* okButton = buttons_->button( QDialogButtonBox::Ok ) ) {
-            okButton->setEnabled( hasActions );
+            okButton->setEnabled( inlineKind || hasActions );
         }
     }
 
@@ -701,6 +828,12 @@ protected:
     }
 
     QVector<ActionDefinition> actions_;
+    QComboBox* kindCombo_ = nullptr;
+    QWidget* actionPanel_ = nullptr;
+    QWidget* inlinePanel_ = nullptr;
+    QLabel* noActionsLabel_ = nullptr;
+    QComboBox* inlineTypeCombo_ = nullptr;
+    QPlainTextEdit* inlineValueEdit_ = nullptr;
     QLineEdit* filterEdit_ = nullptr;
     QComboBox* actionCombo_ = nullptr;
     QSpinBox* delaySpin_ = nullptr;
@@ -768,9 +901,11 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     matchEditorStack_->addWidget( literalPage );
     matchEditorStack_->addWidget( expressionPage );
 
+    // Every step, saved action or inline (#259), each with its delay from the previous step.
     stepsTable_ = new QTableWidget( this );
+    stepsTable_->setObjectName( QStringLiteral( "responseStepsTable" ) );
     stepsTable_->setColumnCount( 2 );
-    stepsTable_->setHorizontalHeaderLabels( { tr( "Action" ), tr( "Delay (ms)" ) } );
+    stepsTable_->setHorizontalHeaderLabels( { tr( "Step" ), tr( "Delay (ms)" ) } );
     stepsTable_->horizontalHeader()->setStretchLastSection( false );
     stepsTable_->horizontalHeader()->setSectionResizeMode( 0, QHeaderView::Stretch );
     stepsTable_->horizontalHeader()->setSectionResizeMode( 1, QHeaderView::ResizeToContents );
@@ -785,6 +920,11 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     deleteStepButton_ = new QPushButton( tr( "Delete" ), this );
     moveStepUpButton_ = new QPushButton( tr( "Move Up" ), this );
     moveStepDownButton_ = new QPushButton( tr( "Move Down" ), this );
+    addStepButton_->setObjectName( QStringLiteral( "responseAddStepButton" ) );
+    editStepButton_->setObjectName( QStringLiteral( "responseEditStepButton" ) );
+    deleteStepButton_->setObjectName( QStringLiteral( "responseDeleteStepButton" ) );
+    moveStepUpButton_->setObjectName( QStringLiteral( "responseMoveStepUpButton" ) );
+    moveStepDownButton_->setObjectName( QStringLiteral( "responseMoveStepDownButton" ) );
 
     auto* stepButtonsLayout = new QVBoxLayout;
     stepButtonsLayout->addWidget( addStepButton_ );
@@ -798,16 +938,6 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     auto* stepsLayout = new QHBoxLayout;
     stepsLayout->addWidget( stepsTable_, 1 );
     stepsLayout->addLayout( stepButtonsLayout );
-
-    inlineActionCheck_ = new QCheckBox( tr( "Use inline action" ), this );
-
-    inlineTypeCombo_ = new QComboBox( this );
-    inlineTypeCombo_->addItem( tr( "String" ), actionSequenceTypeToString( ActionSequenceType::String ) );
-    inlineTypeCombo_->addItem( tr( "Hex String" ), actionSequenceTypeToString( ActionSequenceType::HexString ) );
-
-    inlineValueEdit_ = new QPlainTextEdit( this );
-    inlineValueEdit_->setTabChangesFocus( true );
-    inlineValueEdit_->setMinimumHeight( 80 );
 
     commentEdit_ = new QPlainTextEdit( this );
     commentEdit_->setTabChangesFocus( true );
@@ -824,10 +954,7 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     formLayout->addRow( tr( "Match type" ), matchTypeCombo_ );
     formLayout->addRow( tr( "Enter inserts" ), lineEndingCombo_ );
     formLayout->addRow( tr( "Match value" ), matchEditorStack_ );
-    formLayout->addRow( tr( "Linked actions" ), stepsLayout );
-    formLayout->addRow( QString(), inlineActionCheck_ );
-    formLayout->addRow( tr( "Inline action type" ), inlineTypeCombo_ );
-    formLayout->addRow( tr( "Inline action" ), inlineValueEdit_ );
+    formLayout->addRow( tr( "Steps" ), stepsLayout );
     formLayout->addRow( tr( "Comment" ), commentEdit_ );
     formLayout->addRow( QString(), linebreakCheck_ );
     formLayout->addRow( QString(), timestampCheck_ );
@@ -927,26 +1054,16 @@ void ResponseEditDialog::accept()
         }
     }
 
+    // The steps hold every inline action, a legacy one included (#259).
     response_.response.steps = steps_;
-    response_.response.hasActionId = !steps_.isEmpty();
-    response_.response.actionId = response_.response.hasActionId ? steps_.front().actionId : -1;
-    response_.response.hasInlineAction = inlineActionCheck_->isChecked();
-    bool inlineOk = false;
-    response_.response.inlineAction.type = actionSequenceTypeFromString(
-        inlineTypeCombo_->currentData().toString(), &inlineOk );
-    if ( !inlineOk ) {
-        response_.response.inlineAction.type = ActionSequenceType::String;
-    }
-    response_.response.inlineAction.value = inlineValueEdit_->toPlainText();
+    response_.response.hasInlineAction = false;
+    response_.response.inlineAction = {};
+    syncResponseActionId( &response_.response );
     response_.response.comment = commentEdit_->toPlainText().trimmed();
     response_.response.linebreak = linebreakCheck_->isChecked();
     response_.response.timestamp = timestampCheck_->isChecked();
     response_.response.snapshot = snapshotCheck_->isChecked();
     response_.response.stopCommunication = stopCommunicationCheck_->isChecked();
-
-    if ( !response_.response.hasInlineAction ) {
-        response_.response.inlineAction = {};
-    }
 
     QString errorMessage;
     if ( !validateResponseDefinition( response_, &errorMessage ) ) {
@@ -967,14 +1084,10 @@ void ResponseEditDialog::populateFromResponse( const ResponseDefinition& respons
     setLiteralEditors( response.match );
     expressionValueEdit_->setPlainText( response.match.value );
 
-    steps_ = response.response.steps;
+    // A legacy inline action shows as the first step (#259).
+    steps_ = effectiveResponseSteps( response.response );
     refreshStepTable();
 
-    inlineActionCheck_->setChecked( response.response.hasInlineAction );
-    const auto inlineIndex = inlineTypeCombo_->findData(
-        actionSequenceTypeToString( response.response.inlineAction.type ) );
-    inlineTypeCombo_->setCurrentIndex( inlineIndex >= 0 ? inlineIndex : 0 );
-    inlineValueEdit_->setPlainText( response.response.inlineAction.value );
     commentEdit_->setPlainText( response.response.comment );
     linebreakCheck_->setChecked( response.response.linebreak );
     timestampCheck_->setChecked( response.response.timestamp );
@@ -1074,14 +1187,29 @@ void ResponseEditDialog::refreshStepTable()
     stepsTable_->setRowCount( stepCount );
     for ( int row = 0; row < stepCount; ++row ) {
         const auto& step = steps_.at( row );
-        // A pack action no enabled pack has is shown by its name (E16c3).
-        const bool listed = std::any_of(
-            actions_.cbegin(), actions_.cend(),
-            [ &step ]( const ActionDefinition& action ) { return action.id == step.actionId; } );
-        auto* actionItem = new QTableWidgetItem(
-            !listed && !step.packAction.isEmpty()
-                ? tr( "%1 (its pack is not enabled)" ).arg( step.packAction )
-                : actionLabel( actions_, step.actionId ) );
+        QString label;
+        if ( step.isInline() ) {
+            // An inline step shows what it sends, shortened to one line.
+            constexpr int MaxShownInlineChars = 48;
+            auto value = step.inlineAction.value.simplified();
+            if ( value.size() > MaxShownInlineChars ) {
+                value = value.left( MaxShownInlineChars ) + QStringLiteral( "..." );
+            }
+            label = tr( "Inline (%1): %2" ).arg( inlineTypeLabel( step.inlineAction.type ), value );
+        }
+        else {
+            // A pack action no enabled pack has is shown by its name (E16c3).
+            const bool listed = std::any_of(
+                actions_.cbegin(), actions_.cend(),
+                [ &step ]( const ActionDefinition& action ) { return action.id == step.actionId; } );
+            label = !listed && !step.packAction.isEmpty()
+                        ? tr( "%1 (its pack is not enabled)" ).arg( step.packAction )
+                        : actionLabel( actions_, step.actionId );
+        }
+        auto* actionItem = new QTableWidgetItem( label );
+        if ( step.isInline() ) {
+            actionItem->setToolTip( step.inlineAction.value );
+        }
         actionItem->setData( Qt::UserRole, step.actionId );
         auto* delayItem = new QTableWidgetItem( QString::number( step.delayMs ) );
         delayItem->setData( Qt::UserRole, step.delayMs );
@@ -1108,12 +1236,8 @@ int ResponseEditDialog::selectedStepRow() const
 
 void ResponseEditDialog::addStep()
 {
-    if ( actions_.isEmpty() ) {
-        QMessageBox::warning( this, tr( "Edit Response" ),
-                              tr( "Create at least one action before linking response steps." ) );
-        return;
-    }
-
+    // Without saved actions the step dialog offers an inline step only: a saved-action step
+    // cannot be accepted until an action exists to link.
     ResponseActionStepDialog dialog( actions_, this );
     if ( dialog.exec() != QDialog::Accepted ) {
         return;
@@ -1136,7 +1260,7 @@ void ResponseEditDialog::editSelectedStep()
     const bool listed = std::any_of(
         actions_.cbegin(), actions_.cend(),
         [ &current ]( const ActionDefinition& action ) { return action.id == current.actionId; } );
-    if ( !current.packAction.isEmpty() && !listed ) {
+    if ( !current.isInline() && !current.packAction.isEmpty() && !listed ) {
         QMessageBox::information(
             this, tr( "Edit Response" ),
             tr( "This step runs the pack action %1, which no enabled pack has. Enable that pack to "

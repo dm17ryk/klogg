@@ -216,17 +216,28 @@ QString ResponsesTableModel::tooltipForResponse( const ResponseDefinition& respo
     tooltip.append( tr( "Match: %1 (%2)" )
                         .arg( response.match.value,
                               responseMatchTypeToString( response.match.type ) ) );
-    if ( !response.response.steps.isEmpty() ) {
-        tooltip.append( '\n' );
-        tooltip.append( tr( "Linked actions: %1" ).arg( response.response.steps.size() ) );
+    // Saved-action steps are counted; inline steps (#259) are listed with what they send.
+    const auto steps = effectiveResponseSteps( response.response );
+    QStringList inlineSteps;
+    qsizetype linkedActions = 0;
+    for ( const auto& step : steps ) {
+        if ( step.isInline() ) {
+            inlineSteps.append( tr( "Inline: %1" ).arg( truncateText( step.inlineAction.value, 64 ) ) );
+        }
+        else {
+            ++linkedActions;
+        }
     }
-    else if ( response.response.hasActionId ) {
-        tooltip.append( '\n' );
-        tooltip.append( tr( "Linked actions: 1" ) );
+    if ( linkedActions == 0 && response.response.hasActionId ) {
+        linkedActions = 1;
     }
-    if ( response.response.hasInlineAction ) {
+    if ( linkedActions > 0 ) {
         tooltip.append( '\n' );
-        tooltip.append( tr( "Inline action: %1" ).arg( response.response.inlineAction.value ) );
+        tooltip.append( tr( "Linked actions: %1" ).arg( linkedActions ) );
+    }
+    for ( const auto& inlineStep : inlineSteps ) {
+        tooltip.append( '\n' );
+        tooltip.append( inlineStep );
     }
     if ( !response.response.comment.isEmpty() ) {
         tooltip.append( '\n' );

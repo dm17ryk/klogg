@@ -511,13 +511,34 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         { { QStringLiteral( "responseId" ), response.id },
           { QStringLiteral( "captureNames" ), QStringList( captures.keys() ) } } );
 
+    // Every step, saved action or inline (#259), in order; a legacy inline action not yet
+    // normalized into the steps is the first.
+    const auto steps = effectiveResponseSteps( response.response );
     QVector<ActionDefinition> linkedActions;
     QVector<int> linkedDelays;
     QVector<QVariantMap> linkedParameters;
-    linkedActions.reserve( response.response.steps.size() );
-    linkedDelays.reserve( response.response.steps.size() );
-    linkedParameters.reserve( response.response.steps.size() );
-    for ( const auto& step : response.response.steps ) {
+    // The step number scripts see (the action's send event): a saved action's place among the
+    // saved actions, as before steps had kinds, and -1 for an inline step, as for the inline
+    // action, so scripts keep seeing the same numbers for the same responses (#259).
+    QVector<int> linkedNumbers;
+    int savedActions = 0;
+    linkedNumbers.reserve( steps.size() );
+    linkedActions.reserve( steps.size() );
+    linkedDelays.reserve( steps.size() );
+    linkedParameters.reserve( steps.size() );
+    for ( const auto& step : steps ) {
+        if ( step.isInline() ) {
+            // Sent as the inline action always was: an action of the response's name, with the
+            // match's captures substituted.
+            ActionDefinition inlineAction;
+            inlineAction.name = response.name;
+            inlineAction.sequence = step.inlineAction;
+            linkedActions.push_back( inlineAction );
+            linkedDelays.push_back( qMax( 0, step.delayMs ) );
+            linkedParameters.push_back( capturesToParameters( captures ) );
+            linkedNumbers.push_back( -1 );
+            continue;
+        }
         const auto* action = ActionsManager::instance().findActionById( step.actionId );
         if ( action == nullptr ) {
             LOG_WARNING << "Response id=" << response.id
@@ -534,21 +555,12 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             return false;
         }
         linkedParameters.push_back( *parameters );
+        linkedNumbers.push_back( savedActions++ );
     }
 
-    // Only once every step can run: a response that cannot run all of it (a step whose action is
-    // gone, or a pack action whose pack is disabled) sends nothing, its inline action included.
-    if ( response.response.hasInlineAction ) {
-        ActionDefinition inlineAction;
-        inlineAction.name = response.name;
-        inlineAction.sequence = response.response.inlineAction;
-        LOG_DEBUG << "Response id=" << response.id << " executing inline action";
-        if ( !sendActionDefinition( session, inlineAction, ActionSendOrigin::Automatic,
-                                    capturesToParameters( captures ), -1, errorMessage ) ) {
-            return false;
-        }
-    }
-
+    // Sending starts only once every step can run: a response that cannot run all of it (a step
+    // whose action is gone, or a pack action whose pack is disabled) sends nothing, its inline
+    // steps included. Each step's delay counts from the previous step.
     int cumulativeDelay = 0;
     for ( int index = 0; index < linkedActions.size(); ++index ) {
         if ( !actionContextIsCurrent( safeSession, generation, true ) ) {
@@ -563,7 +575,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             LOG_DEBUG << "Response id=" << response.id << " sending linked action index=" << index
                       << " immediately";
             if ( !sendActionDefinition( safeSession, action, ActionSendOrigin::Automatic,
-                                        parameters, index, errorMessage ) ) {
+                                        parameters, linkedNumbers.at( index ), errorMessage ) ) {
                 return false;
             }
             continue;
@@ -572,7 +584,8 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         const bool packWork = packResponse || action.id >= PackItemIdBase;
         QTimer::singleShot(
             cumulativeDelay, safeSession.data(),
-            [ safeSession, action, parameters, stepIndex = index, responseId = response.id,
+            [ safeSession, action, parameters, stepIndex = linkedNumbers.at( index ),
+              responseId = response.id,
               generation, packWork, packsUnchanged ]() {
                 if ( actionContextIsCurrent( safeSession, generation, true )
                      && ( !packWork || packsUnchanged() ) ) {

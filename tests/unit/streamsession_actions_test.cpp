@@ -1011,3 +1011,158 @@ TEST_CASE( "A manual send ignores the action's initial delay; automatic sends ke
     CHECK( written.back().atMs >= 15 );
     CHECK( written.back().atMs < 3600 );
 }
+
+namespace {
+ResponseActionStep inlineResponseStep( const QString& value, int delayMs )
+{
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Inline;
+    step.inlineAction.value = value;
+    step.delayMs = delayMs;
+    return step;
+}
+
+struct JournaledSend {
+    int actionId = -1;
+    QDateTime time;
+};
+
+// The sends the diagnostic journal recorded, in order. An inline step sends an action without an
+// id (-1), which actionSent does not announce (as for the legacy inline action), so the journal is
+// where every step's send shows. The checked serial owner may reject a write on these logical
+// test sessions; either way the send happened.
+QVector<JournaledSend> journaledSends()
+{
+    QVector<JournaledSend> sends;
+    for ( const auto& entry : cilogg::diagnostics::ActivityJournal::entries() ) {
+        const auto outcome = entry.data.value( "outcome" ).toString();
+        if ( entry.category == "action" && ( outcome == "sent" || outcome == "rejected" ) ) {
+            for ( int repeat = 0; repeat < entry.repeats; ++repeat ) {
+                sends.push_back( { entry.data.value( "actionId" ).toInt(), entry.time } );
+            }
+        }
+    }
+    return sends;
+}
+} // namespace
+
+TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // #259: each step's delay counts from the previous one, whatever its kind.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto first = testAction( 7401 );
+    first.sequence.value = QStringLiteral( "SAVED1" );
+    auto second = testAction( 7402 );
+    second.sequence.value = QStringLiteral( "SAVED2" );
+    REQUIRE( manager.importFromDefinitions( { first, second }, {} ).ok );
+    auto response = testResponse( 7403 );
+    response.response.steps = { inlineResponseStep( QStringLiteral( "A${1}" ), 0 ),
+                                { first.id, 10 },
+                                inlineResponseStep( QStringLiteral( "B" ), 10 ),
+                                { second.id, 5 } };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_INLINE_STEPS" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    QSignalSpy dispatched( &session, &StreamSession::actionSent );
+    ActivityJournal::clear();
+    const auto matchedAt = QDateTime::currentDateTimeUtc();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response,
+                                        { { QStringLiteral( "1" ), QStringLiteral( "7" ) } },
+                                        &error ) );
+    REQUIRE( error.isEmpty() );
+    // The first step has no delay: it goes out at once.
+    REQUIRE( journaledSends().size() == 1 );
+    REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() >= 4; }, 5000 ) );
+    REQUIRE( waitForActionTimers() );
+    const auto sends = journaledSends();
+    REQUIRE( sends.size() == 4 );
+
+    const QVector<int> ids{ -1, first.id, -1, second.id };
+    // Cumulative: 0, 10, 20 and 25 ms after the match (timers never fire early; the journal keeps
+    // milliseconds, so one is allowed for rounding).
+    const QVector<qint64> earliest{ 0, 9, 19, 24 };
+    for ( int index = 0; index < 4; ++index ) {
+        CAPTURE( index );
+        CHECK( sends.at( index ).actionId == ids.at( index ) );
+        CHECK( matchedAt.msecsTo( sends.at( index ).time ) >= earliest.at( index ) );
+        if ( index > 0 ) {
+            CHECK( sends.at( index - 1 ).time <= sends.at( index ).time );
+        }
+    }
+    // The saved actions are announced with their place among the saved actions (the numbers
+    // scripts saw before steps had kinds) and their bytes.
+    REQUIRE( dispatched.size() == 2 );
+    CHECK( dispatched.at( 0 ).at( 0 ).toInt() == first.id );
+    CHECK( dispatched.at( 0 ).at( 2 ).toInt() == 0 );
+    CHECK( dispatched.at( 0 ).at( 3 ).toByteArray() == QByteArrayLiteral( "SAVED1" ) );
+    CHECK( dispatched.at( 1 ).at( 0 ).toInt() == second.id );
+    CHECK( dispatched.at( 1 ).at( 2 ).toInt() == 1 );
+    CHECK( dispatched.at( 1 ).at( 3 ).toByteArray() == QByteArrayLiteral( "SAVED2" ) );
+}
+
+TEST_CASE( "A response with an unresolvable action step sends none of its inline steps",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // #259: every saved action is resolved before anything is sent.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto response = testResponse( 7404 );
+    response.response.steps = { inlineResponseStep( QStringLiteral( "BEFORE" ), 0 ),
+                                { -2, 0, {}, QStringLiteral( "a.pack/1" ) },
+                                inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_INLINE_UNRESOLVED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    QSignalSpy dispatched( &session, &StreamSession::actionSent );
+    ActivityJournal::clear();
+    QString error;
+    CHECK_FALSE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( error.contains( "Unknown action id" ) );
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().isEmpty() );
+    CHECK( dispatched.isEmpty() );
+}
+
+TEST_CASE( "Delayed inline response steps stop when the tab or automatic responses change",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    const auto change = GENERATE( 0, 1, 2, 3, 4 );
+    CAPTURE( change );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto response = testResponse( 7405 );
+    response.response.steps = { inlineResponseStep( QStringLiteral( "LATE" ), 10 ) };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_INLINE_DELAYED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( journaledSends().isEmpty() );
+    if ( change == 1 ) {
+        session.setActionsEnabled( false );
+        session.setActionsEnabled( true );
+    }
+    else if ( change == 2 ) {
+        session.closeConnection();
+        StreamSessionTestAccess::openConnection( session );
+    }
+    else if ( change == 3 ) {
+        manager.setAutoResponsesEnabled( false );
+    }
+    else if ( change == 4 ) {
+        session.setAutoResponsesEnabled( false );
+        session.setAutoResponsesEnabled( true );
+    }
+    if ( change == 0 ) {
+        REQUIRE( QTest::qWaitFor( [] { return !journaledSends().isEmpty(); }, 5000 ) );
+    }
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().size() == ( change == 0 ? 1 : 0 ) );
+}

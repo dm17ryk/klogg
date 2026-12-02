@@ -11,6 +11,7 @@ add_executable(cilogg_tests
     analysissource_test.cpp
     analysisruns_test.cpp
     actionparametersdialog_test.cpp
+    responseeditdialog_test.cpp
     actionparameterseditorwidget_test.cpp
     commander_test.cpp
     crashdumps_test.cpp

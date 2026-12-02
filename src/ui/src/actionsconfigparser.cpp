@@ -521,6 +521,46 @@ bool parseResponse( const QJsonObject& object,
 
                 const auto stepObj = stepValue.toObject();
                 ResponseActionStep step;
+                step.delayMs = stepObj.value( "delay_ms" ).toInt( 0 );
+                // A step without a kind runs a saved action, as before step kinds (#259).
+                if ( stepObj.contains( "kind" ) ) {
+                    bool kindOk = false;
+                    if ( stepObj.value( "kind" ).isString() ) {
+                        step.kind
+                            = responseStepKindFromString( stepObj.value( "kind" ).toString(), &kindOk );
+                    }
+                    if ( !kindOk ) {
+                        if ( warnings ) {
+                            warnings->push_back(
+                                QString( "Unknown kind in response step %1 for '%2'." )
+                                    .arg( stepIndex )
+                                    .arg( out->name ) );
+                        }
+                        continue;
+                    }
+                }
+                if ( step.isInline() ) {
+                    const auto actionValue = stepObj.value( "action" );
+                    ActionSequence actionSequence;
+                    if ( !actionValue.isObject() ) {
+                        if ( warnings ) {
+                            warnings->push_back(
+                                QString( "Invalid action in inline response step %1 for '%2'." )
+                                    .arg( stepIndex )
+                                    .arg( out->name ) );
+                        }
+                        continue;
+                    }
+                    if ( !parseSequence( actionValue.toObject(), &actionSequence, errors, warnings,
+                                         QString( "response '%1' step %2 action" )
+                                             .arg( out->name )
+                                             .arg( stepIndex ) ) ) {
+                        continue;
+                    }
+                    step.inlineAction = std::move( actionSequence );
+                    out->response.steps.push_back( step );
+                    continue;
+                }
                 if ( stepObj.value( "action_id" ).isDouble() ) {
                     step.actionId = stepObj.value( "action_id" ).toInt();
                 }
@@ -531,7 +571,6 @@ bool parseResponse( const QJsonObject& object,
                             .arg( out->name ) );
                     continue;
                 }
-                step.delayMs = stepObj.value( "delay_ms" ).toInt( 0 );
                 step.packAction = stepObj.value( "pack_action" ).toString();
                 if ( stepObj.value( "parameters" ).isObject() ) {
                     step.parameters = stepObj.value( "parameters" ).toObject().toVariantMap();
@@ -593,11 +632,8 @@ bool parseResponse( const QJsonObject& object,
             = responseObj.value( "stop_communication" ).toBool( false );
     }
 
-    if ( out->response.steps.isEmpty() && out->response.hasActionId
-         && out->response.actionId >= 0 ) {
-        out->response.steps.push_back( { out->response.actionId, 0 } );
-    }
-
+    // normalizeResponseDefinitions (at the end of parseJson) turns a legacy "action_id" without
+    // action steps into a step, and the legacy inline "action" into the first step (#259).
     return true;
 }
 } // namespace
@@ -640,9 +676,10 @@ ActionsParseResult ActionsConfigParser::parseJson( const QByteArray& jsonBytes )
             return result;
         }
         const auto version = static_cast<int>( versionNumber );
-        if ( version != 1 && version != 3 && version != 4 ) {
+        // Version 5 adds response step kinds (#259); a file without them is written as 4.
+        if ( version != 1 && version != 3 && version != 4 && version != 5 ) {
             result.errors.push_back( QString( "Unsupported actions configuration version %1; "
-                                              "supported versions are 1, 3, and 4." )
+                                              "supported versions are 1, 3, 4, and 5." )
                                          .arg( version ) );
             return result;
         }

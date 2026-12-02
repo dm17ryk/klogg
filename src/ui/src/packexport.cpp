@@ -477,20 +477,33 @@ QString Builder::linkResponses()
         }
         return ActionKey{ step.packAction.left( slash ), local };
     };
-    QVector<QVector<ActionKey>> links;
+    // Per response: the action each step runs (none for an inline step, #259), and the legacy
+    // action id's when no step runs an action.
+    struct Links {
+        QVector<std::optional<ActionKey>> steps;
+        std::optional<ActionKey> legacy;
+    };
+    QVector<Links> links;
     for ( const auto& exported : responses_ ) {
         const auto& definition = exported.response.response;
+        Links responseLinks;
         QVector<ActionKey> keys;
         for ( const auto& step : definition.steps ) {
+            if ( step.isInline() ) {
+                responseLinks.steps.append( std::nullopt );
+                continue;
+            }
             const auto key = keyOf( exported, step );
             if ( !key ) {
                 return QStringLiteral( "The response '%1' runs an action that is not available: %2." )
                     .arg( exported.response.name.left( 128 ), step.packAction.left( 128 ) );
             }
+            responseLinks.steps.append( key );
             keys.append( *key );
         }
-        if ( definition.steps.isEmpty() && definition.hasActionId ) {
-            keys.append( { exported.pack, definition.actionId } );
+        if ( keys.isEmpty() && definition.hasActionId ) {
+            responseLinks.legacy = ActionKey{ exported.pack, definition.actionId };
+            keys.append( *responseLinks.legacy );
         }
         for ( const auto& key : keys ) {
             if ( actionIndex( key ) >= 0 ) {
@@ -508,7 +521,7 @@ QString Builder::linkResponses()
             actions_.append( { key, *action } );
             includedActions_.append( action->name );
         }
-        links.append( keys );
+        links.append( responseLinks );
     }
     // Numbered from 0 in the pack, in the order chosen; the responses run those numbers.
     for ( int index = 0; index < static_cast<int>( actions_.size() ); ++index ) {
@@ -522,15 +535,21 @@ QString Builder::linkResponses()
         // Every pack response arrives switched off; written off, it is off also where the file
         // is imported as the user's own actions.
         response.enabled = false;
-        const auto& keys = links.at( index );
+        const auto& responseLinks = links.at( index );
         auto& definition = response.response;
         for ( int step = 0; step < static_cast<int>( definition.steps.size() ); ++step ) {
-            definition.steps[ step ].actionId = actionIndex( keys.at( step ) );
+            const auto& key = responseLinks.steps.at( step );
+            if ( !key ) {
+                continue;
+            }
+            definition.steps[ step ].actionId = actionIndex( *key );
             definition.steps[ step ].packAction.clear();
         }
-        if ( definition.hasActionId ) {
-            definition.actionId = definition.steps.isEmpty() ? actionIndex( keys.first() )
-                                                             : definition.steps.first().actionId;
+        if ( responseLinks.legacy ) {
+            definition.actionId = actionIndex( *responseLinks.legacy );
+        }
+        else if ( definition.hasActionId ) {
+            syncResponseActionId( &definition );
         }
     }
     return {};

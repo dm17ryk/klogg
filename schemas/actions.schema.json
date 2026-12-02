@@ -19,9 +19,10 @@
             "enum": [
                 1,
                 3,
-                4
+                4,
+                5
             ],
-            "description": "Config format version. Versions 1 and 3 are read-compatible; version 4 is written by current builds."
+            "description": "Config format version. Versions 1 and 3 are read-compatible; current builds write version 4, or version 5 when a response has response steps of kind \"inline\" that the version 4 form cannot hold."
         },
         "actions": {
             "type": "array",
@@ -406,13 +407,80 @@
         "responseStep": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-                "action_id"
+            "description": "One step of a response, run in order. delay_ms counts from the previous step (or from the match for the first step). A step of kind \"action\" (the default when kind is absent) sends a saved action; a step of kind \"inline\" sends its own inline action.",
+            "oneOf": [
+                {
+                    "required": [
+                        "action_id"
+                    ],
+                    "properties": {
+                        "kind": {
+                            "const": "action"
+                        }
+                    },
+                    "not": {
+                        "required": [
+                            "action"
+                        ]
+                    }
+                },
+                {
+                    "required": [
+                        "kind",
+                        "action"
+                    ],
+                    "properties": {
+                        "kind": {
+                            "const": "inline"
+                        }
+                    },
+                    "allOf": [
+                        {
+                            "not": {
+                                "required": [
+                                    "action_id"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "pack_action"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "parameters"
+                                ]
+                            }
+                        }
+                    ]
+                }
             ],
             "properties": {
+                "kind": {
+                    "enum": [
+                        "action",
+                        "inline"
+                    ],
+                    "default": "action",
+                    "description": "What the step sends: a saved action (action_id) or an inline action (action). Steps of kind \"inline\" need version 5."
+                },
                 "action_id": {
                     "type": "integer",
-                    "minimum": 0
+                    "minimum": 0,
+                    "description": "The saved action a step of kind \"action\" sends."
+                },
+                "action": {
+                    "$ref": "#/$defs/sequence",
+                    "description": "The inline action payload a step of kind \"inline\" sends; captures substitute as in the response's inline action."
+                },
+                "pack_action": {
+                    "type": "string",
+                    "pattern": "^.+/[0-9]+$",
+                    "description": "The configuration pack action a step runs, as \"<pack-id>/<local-id>\"; action_id is its run-time id here."
                 },
                 "delay_ms": {
                     "type": "integer",

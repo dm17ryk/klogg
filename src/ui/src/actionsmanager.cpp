@@ -114,7 +114,13 @@ bool ActionsManager::validateResponseLinks( const ResponseDefinition& response,
     // The user's actions and the listed packs' (a response of the user's may run a pack action).
     // A step that names a pack action no enabled pack has stays as it is (it runs nothing until
     // that pack is enabled, as after an import), so the response can still be edited.
+    // An inline step sends its own sequence, so it links to nothing (#259).
+    bool hasActionStep = false;
     for ( const auto& step : response.response.steps ) {
+        if ( step.isInline() ) {
+            continue;
+        }
+        hasActionStep = true;
         if ( !step.packAction.isEmpty() && step.actionId == UnresolvedPackAction ) {
             continue;
         }
@@ -125,8 +131,7 @@ bool ActionsManager::validateResponseLinks( const ResponseDefinition& response,
         }
     }
 
-    if ( response.response.hasActionId && response.response.actionId >= 0
-         && response.response.steps.isEmpty()
+    if ( response.response.hasActionId && response.response.actionId >= 0 && !hasActionStep
          && findActionById( response.response.actionId ) == nullptr ) {
         setError( errorMessage,
                   QObject::tr( "Response linked action id %1 was not found." )
@@ -159,6 +164,9 @@ QStringList ActionsManager::linkPackSteps( ResponseDefinition* response ) const
     QStringList missing;
     auto& run = response->response;
     for ( auto& step : run.steps ) {
+        if ( step.isInline() ) {
+            continue;
+        }
         if ( !step.packAction.isEmpty() ) {
             const auto id = resolvePackAction( step.packAction );
             step.actionId = id.value_or( UnresolvedPackAction );
@@ -170,8 +178,9 @@ QStringList ActionsManager::linkPackSteps( ResponseDefinition* response ) const
             step.packAction = namespacedItemId( listed->packId, listed->localId );
         }
     }
-    if ( !run.steps.isEmpty() ) {
-        run.actionId = run.steps.front().actionId;
+    if ( std::any_of( run.steps.cbegin(), run.steps.cend(),
+                      []( const ResponseActionStep& step ) { return !step.isInline(); } ) ) {
+        syncResponseActionId( &run );
     }
     return missing;
 }
@@ -465,12 +474,10 @@ bool ActionsManager::deleteAction( int id, QString* errorMessage )
         response.response.steps.erase(
             std::remove_if( response.response.steps.begin(), response.response.steps.end(),
                             [ id ]( const ResponseActionStep& step ) {
-                                return step.actionId == id;
+                                return !step.isInline() && step.actionId == id;
                             } ),
             response.response.steps.end() );
-        response.response.hasActionId = !response.response.steps.isEmpty();
-        response.response.actionId = response.response.hasActionId ? response.response.steps.front().actionId
-                                                                  : -1;
+        syncResponseActionId( &response.response );
     }
 
     normalizeActionDefinitions( &updatedActions );
@@ -747,6 +754,9 @@ void ActionsManager::applyPackItems()
                 run.actionId = relink( run.actionId );
             }
             for ( auto& step : run.steps ) {
+                if ( step.isInline() ) {
+                    continue;
+                }
                 step.actionId = relink( step.actionId );
                 step.packAction.clear();
             }
@@ -932,6 +942,9 @@ std::optional<int> ActionsManager::copyPackResponse( int id, QString* errorMessa
         run.actionId = copyLink( run.actionId );
     }
     for ( auto& step : run.steps ) {
+        if ( step.isInline() ) {
+            continue;
+        }
         step.actionId = copyLink( step.actionId );
         step.packAction.clear();
     }
