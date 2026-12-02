@@ -62,6 +62,8 @@ void TerminalController::freeze( Lifecycle lifecycle, const QString& reason )
         state_.complete = false;
         state_.reason = reason;
     }
+    if ( inFlight_ )
+        droppedSequence_ = inFlight_->sequence;
     inFlight_.reset();
     inFlightPosition_ = 0;
     state_.retainedBytes = 0;
@@ -139,8 +141,12 @@ Advance TerminalController::advance()
         step.result = reject( Status::WrongThread, "owner_thread_required" );
         return step;
     }
-    if ( !inFlight_ )
+    if ( !inFlight_ ) {
+        // Return the credit of a delivery that close()/fail() dropped, exactly once.
+        step.acknowledgedSequence = droppedSequence_;
+        droppedSequence_.reset();
         return step;
+    }
     const auto& bytes = inFlight_->bytes;
     const auto remaining = QByteArray::fromRawData( bytes.constData() + inFlightPosition_,
                                                     bytes.size() - inFlightPosition_ );
@@ -171,6 +177,7 @@ Advance TerminalController::advance()
     step.acknowledgedSequence = inFlight_->sequence;
     step.result.status = Status::ResourceLimit;
     freeze( Lifecycle::Failed, QStringLiteral( "resource_limit" ) );
+    droppedSequence_.reset(); // acknowledged right here
     return step;
 }
 
@@ -233,6 +240,11 @@ Snapshot TerminalController::snapshot( int firstCell, int count, quint64 expecte
     }
     // After a model limit the page keeps its cells readable and still reports ResourceLimit
     // with the model's reason, so a page alone never passes for a complete screen.
-    return model_.snapshot( firstCell, count, expectedRevision );
+    auto page = model_.snapshot( firstCell, count, expectedRevision );
+    // A projection failed from outside the model (for example a reader overflow) is reported on
+    // every page too; its cells stay readable.
+    if ( page.result.status == Status::Ok && state_.lifecycle == Lifecycle::Failed )
+        page.result = { Status::ResourceLimit, 0, state_.reason };
+    return page;
 }
 } // namespace terminal

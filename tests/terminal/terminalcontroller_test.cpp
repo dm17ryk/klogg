@@ -265,6 +265,33 @@ TEST_CASE( "Reader overflow marks the projection incomplete", "[terminal][UT02a]
     CHECK( state.reason == QStringLiteral( "resource_limit" ) );
     CHECK( fixture.controller.accept( fixture.make( "late" ) ).status == Status::ResourceLimit );
     CHECK( fixture.row( 0 ).startsWith( "kept" ) );
+    // Pages report the failure too, with the cells still readable.
+    const auto page = fixture.controller.snapshot( 0, 60, 0 );
+    CHECK( page.result.status == Status::ResourceLimit );
+    CHECK( page.result.reason == QStringLiteral( "resource_limit" ) );
+    CHECK_FALSE( page.cells.isEmpty() );
+}
+
+TEST_CASE( "A delivery dropped by fail or close still returns its credit once",
+           "[terminal][UT02a][controller]" )
+{
+    for ( const bool viaClose : { false, true } ) {
+        Fixture fixture;
+        REQUIRE( fixture.controller.accept( fixture.make( QByteArray( 1000, 'x' ) ) ).status
+                 == Status::Ok );
+        // One quantum consumed, the rest still held between continuation turns.
+        REQUIRE( fixture.controller.advance().needsContinuation );
+        if ( viaClose )
+            fixture.controller.close( epoch );
+        else
+            fixture.controller.fail( QStringLiteral( "resource_limit" ) );
+        const auto step = fixture.controller.advance();
+        REQUIRE( step.acknowledgedSequence );
+        CHECK( *step.acknowledgedSequence == 1 );
+        CHECK_FALSE( step.needsContinuation );
+        CHECK_FALSE( fixture.controller.advance().acknowledgedSequence );
+        CHECK_FALSE( fixture.controller.state().complete );
+    }
 }
 
 TEST_CASE( "Close freezes the screen as history and refuses later bytes",
