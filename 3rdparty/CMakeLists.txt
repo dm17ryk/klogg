@@ -224,7 +224,8 @@ elseif(KLOGG_REGEX_BACKEND STREQUAL "vectorscan")
     GITHUB_REPOSITORY
     VectorCamp/vectorscan
     GIT_TAG
-    d29730e1cb9daaa66bda63426cdce83505d2c809
+    # vectorscan/5.4.14 (2026-11-09)
+    57b313cfe740395ccfeb902951d3805592be115f
     PATCH_COMMAND
     ${CMAKE_COMMAND}
     -DPATCH_ROOT=.
