@@ -162,6 +162,10 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
                         []( const RedactionRule& rule ) { return rule.name == "ipv4"; } ),
         noIpRule.redactionRules.end() );
     CHECK( buildPreview( scope, "why?", noIpRule ).digest != preview.digest );
+    // The tab context the request carries is part of the digest too.
+    auto renamed = scope;
+    renamed.tabName = "renamed";
+    CHECK( buildPreview( renamed, "why?", settings ).digest != preview.digest );
     // A preview approved for one destination is not valid for another.
     CHECK( buildPreview( scope, "why?", settings, "local|http://127.0.0.1:8000|openai|qwen3" ).digest
            != buildPreview( scope, "why?", settings, "cloud|https://api.anthropic.com|anthropic|m" )
@@ -356,6 +360,37 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
         service.endKeyUpdate( AiKeyStore::slotFor( elsewhere, ProviderKind::LocalEndpoint ) );
         REQUIRE( waitFor( [ & ] { return !service.isRunning( moved ); } ) );
         CHECK( service.history().find( moved )->error.contains( "changed after the preview" ) );
+
+        // A key read that finishes after a key rotation started is not used: the ask waits for
+        // the write and reads the new key.
+        struct DeferredReads final : AiKeyStore {
+            std::vector<ReadDone> reads;
+            void read( const QString&, ReadDone done ) override
+            {
+                reads.push_back( std::move( done ) );
+            }
+            void write( const QString&, const QByteArray&, Done done ) override
+            {
+                done( {} );
+            }
+            void remove( const QString&, Done done ) override
+            {
+                done( {} );
+            }
+        };
+        configuration.setSettings( local );
+        auto deferred = std::make_unique<DeferredReads>();
+        auto* pending = deferred.get();
+        service.setKeyStore( std::move( deferred ) );
+        const auto rotating = service.startAsk( preview, &error );
+        REQUIRE( pending->reads.size() == 1 );
+        service.beginKeyUpdate();
+        pending->reads[ 0 ]( QByteArray( "old-key" ), {} );
+        CHECK( pending->reads.size() == 1 ); // waits for the write, the old key is not used
+        CHECK( service.isRunning( rotating ) );
+        service.endKeyUpdate( AiKeyStore::slotFor( local, ProviderKind::LocalEndpoint ) );
+        CHECK( pending->reads.size() == 2 ); // reads the new key
+        service.cancel( rotating );
 
         configuration.setSettings( savedSettings );
         service.setKeyStore( std::make_unique<MemoryAiKeyStore>() );

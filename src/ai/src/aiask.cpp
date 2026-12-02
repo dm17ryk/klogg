@@ -174,12 +174,17 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     }
     preview.text = text;
     preview.bytes = bytes;
+    preview.partial = preview.sentLines.size() < scope.totalLines;
+    // Everything the request carries besides the question: where it goes, the tab context
+    // (name, scope, line counts) and the redacted lines.
     QCryptographicHash hash( QCryptographicHash::Sha256 );
-    hash.addData( ( destination + QLatin1Char( '\n' ) + scope.kind + QLatin1Char( '\n' )
-                    + scope.tabId + QLatin1Char( '\n' ) + text )
+    hash.addData( QStringList{ destination, scope.kind, scope.tabId, scope.tabName,
+                               QString::number( scope.totalLines ),
+                               QString::number( preview.sentLines.size() ),
+                               preview.partial ? QStringLiteral( "partial" ) : QString{}, text }
+                      .join( QLatin1Char( '\n' ) )
                       .toUtf8() );
     preview.digest = QString::fromLatin1( hash.result().toHex() );
-    preview.partial = preview.sentLines.size() < scope.totalLines;
     if ( preview.partial ) {
         preview.partialNote
             = preview.sentLines.empty()

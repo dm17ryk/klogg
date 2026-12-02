@@ -152,6 +152,13 @@ void AiService::withProvider( ProviderDone done )
                      if ( !self ) {
                          return;
                      }
+                     // The settings or the key changed while this read ran (e.g. a key is being
+                     // rotated): the key read may be the old one, so start over; that waits for a
+                     // pending key write.
+                     if ( generation != self->generation_ ) {
+                         self->withProvider( done );
+                         return;
+                     }
                      // A store that failed must not turn into a request without the key.
                      if ( !status.error.isEmpty() ) {
                          done( nullptr, status.error );
@@ -161,7 +168,7 @@ void AiService::withProvider( ProviderDone done )
                      auto bytes = key.value_or( QByteArray{} );
                      std::shared_ptr<AiProvider> provider = makeProvider( settings, bytes, &error );
                      bytes.fill( '\0' );
-                     if ( provider && generation == self->generation_ ) {
+                     if ( provider ) {
                          self->cached_ = provider;
                      }
                      done( provider, error );
