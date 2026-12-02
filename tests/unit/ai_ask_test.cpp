@@ -98,6 +98,11 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( R"(password="correct horse battery staple" user=bob)" )
            == "password=<SECRET> user=bob" );
     CHECK( redact( "token: 'a b c' next" ) == "token: <SECRET> next" );
+    CHECK( redact( R"(password="correct \"horse\" battery" next)" ) == "password=<SECRET> next" );
+    CHECK( redact( R"(token='it\'s secret' next)" ) == "token=<SECRET> next" );
+    CHECK( redact( R"({"password": "a b", "user": "bob"})" )
+           == R"({"password": <SECRET>, "user": "bob"})" );
+    CHECK( redact( R"({"token":"abc"})" ) == R"({"token":<SECRET>})" );
     CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: Bearer <SECRET>" );
     // Ordinary log content stays.
     CHECK( redact( "22:58:01.123 RSSI -71 dBm len 1500" ) == "22:58:01.123 RSSI -71 dBm len 1500" );

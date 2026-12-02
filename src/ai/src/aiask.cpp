@@ -57,10 +57,12 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
 std::vector<RedactionRule> defaultRedactionRules()
 {
     return {
-        // A quoted value is one secret, spaces included.
+        // A quoted value is one secret, spaces and escaped quotes included; the key may be quoted
+        // too ("password": "...").
         { QStringLiteral( "secret" ),
-          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)(\\s*[=:]\\s*)"
-                          "(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)" ),
+          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)"
+                          "([\"']?\\s*[=:]\\s*)"
+                          "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;}]+)" ),
           QStringLiteral( "\\1\\2<SECRET>" ), true },
         { QStringLiteral( "bearer" ), QStringLiteral( "(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]+" ),
           QStringLiteral( "Bearer <SECRET>" ), true },
