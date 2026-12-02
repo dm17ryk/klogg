@@ -199,6 +199,10 @@ ActionSequenceResult actionDefinitionToBytesWithParameters( const ActionDefiniti
 bool validateActionDefinition( const ActionDefinition& action, QString* errorMessage = nullptr );
 bool validateResponseDefinition( const ResponseDefinition& response,
                                  QString* errorMessage = nullptr );
+// An inline step's payload, as a response and the step editor check it: capture placeholders
+// (${1}, ${name}, {name}) are allowed in hex, since they are substituted when it is sent.
+bool validateResponseInlineStep( const QString& name, const ActionSequence& sequence,
+                                 QString* errorMessage = nullptr );
 void normalizeActionDefinitions( QVector<ActionDefinition>* actions );
 void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses );
 // The steps a response runs, in order: its steps, after a legacy inline action that is not yet

@@ -670,8 +670,9 @@ TEST_CASE( "Delayed response steps and finalization cannot revive after tab chan
     auto& manager = ActionsManager::instance();
     manager.setAutoResponsesEnabled( true );
     auto action = testAction( 7105 );
-    // Exercise linked dispatch and finalization separately: a send delayed beyond
-    // finalization cannot depend on the delivery order of equal-deadline timers.
+    // With finalization the action also has a delay of its own: the finalization (here closing
+    // the connection) follows the action's last send, never the other way round (#259, Codex
+    // review of #277), so the action goes out first when nothing changed.
     action.parameters.delay = finalize ? 30 : 0;
     REQUIRE( manager.importFromDefinitions( { action }, {} ).ok );
     auto response = testResponse( 7106 );
@@ -707,7 +708,7 @@ TEST_CASE( "Delayed response steps and finalization cannot revive after tab chan
     if ( change != 0 || finalize ) {
         REQUIRE( waitForActionTimers() );
     }
-    CHECK( dispatched.size() == ( change == 0 && !finalize ? 1 : 0 ) );
+    CHECK( dispatched.size() == ( change == 0 ? 1 : 0 ) );
     CHECK( closed.size() == ( change == 0 && finalize ? 1 : 0 ) );
     CHECK( session.isConnectionOpen() == ( change != 0 || !finalize ) );
 }
@@ -748,7 +749,8 @@ TEST_CASE( "Delayed work of a pack's response stops when the packs change",
             [ & ] { return finalize ? !closed.isEmpty() : !dispatched.isEmpty(); }, 5000 ) );
     }
     REQUIRE( waitForActionTimers() );
-    CHECK( dispatched.size() == ( !change && !finalize ? 1 : 0 ) );
+    // The finalization follows the action's last send (#259), so the action goes out first.
+    CHECK( dispatched.size() == ( !change ? 1 : 0 ) );
     CHECK( closed.size() == ( !change && finalize ? 1 : 0 ) );
     CHECK( session.isConnectionOpen() == ( change || !finalize ) );
     manager.setPackItems( {} );
@@ -1082,6 +1084,23 @@ TEST_CASE( "A step waits for the previous saved action's own delay and repeats",
     CHECK( sends.at( 1 ).time <= sends.at( 2 ).time );
     // The inline step waits for the second repeat: 30 + 20 ms (one allowed for rounding).
     CHECK( startedAt.msecsTo( sends.at( 2 ).time ) >= 49 );
+
+    // The same with a delay on the saved action's step (Codex review of #277): the steps are
+    // chained, so the inline step still follows the last repeat, at 15 + 30 + 20 ms or later.
+    auto delayed = testResponse( 7413 );
+    delayed.response.steps = { { slow.id, 15 }, inlineResponseStep( QStringLiteral( "LAST" ), 0 ) };
+    cilogg::diagnostics::ActivityJournal::clear();
+    const auto delayedAt = QDateTime::currentDateTimeUtc();
+    REQUIRE( executeResponseDefinition( &session, delayed, {}, &error ) );
+    CHECK( journaledSends().isEmpty() );
+    REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() >= 3; }, 5000 ) );
+    REQUIRE( waitForActionTimers() );
+    const auto chained = journaledSends();
+    REQUIRE( chained.size() == 3 );
+    CHECK( chained.at( 0 ).actionId == slow.id );
+    CHECK( chained.at( 1 ).actionId == slow.id );
+    CHECK( chained.at( 2 ).actionId == -1 );
+    CHECK( delayedAt.msecsTo( chained.at( 2 ).time ) >= 64 );
 }
 
 TEST_CASE( "Inline response steps run in order with cumulative delays between saved actions",

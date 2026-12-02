@@ -464,12 +464,11 @@ protected:
     void accept() override
     {
         if ( isInlineKind() ) {
-            // Checked as a response's inline action always was: an action of its own.
-            ActionDefinition inlineAction;
-            inlineAction.name = tr( "Inline action" );
-            inlineAction.sequence = inlineSequence();
+            // Checked as a response checks it, capture placeholders included (Codex review of
+            // #277).
             QString errorMessage;
-            if ( !validateActionDefinition( inlineAction, &errorMessage ) ) {
+            if ( !validateResponseInlineStep( tr( "Inline action" ), inlineSequence(),
+                                              &errorMessage ) ) {
                 QMessageBox::warning( this, tr( "Response Step" ), errorMessage );
                 return;
             }

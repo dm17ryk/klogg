@@ -1,5 +1,8 @@
 #include "actionruntime.h"
 
+#include <functional>
+#include <memory>
+
 #include <QDateTime>
 #include <QPointer>
 #include <QRegularExpression>
@@ -479,6 +482,74 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
     return true;
 }
 
+namespace {
+// One firing of a response whose steps all resolved (#259): what its steps send, in order.
+struct ResponseRun {
+    QPointer<StreamSession> session;
+    quint64 generation = 0;
+    int responseId = -1;
+    bool packResponse = false;
+    std::function<bool()> packsUnchanged;
+    QVector<ActionDefinition> actions;
+    QVector<int> delays;
+    QVector<QVariantMap> parameters;
+    QVector<int> numbers;
+    std::function<void()> finalize;
+};
+
+// How long after it is started a saved action's last send goes out: its initial automatic delay
+// and its repeats. An inline step sends at once.
+int sendSpanMs( const ActionDefinition& action )
+{
+    return initialSendDelayMs( action, ActionSendOrigin::Automatic )
+           + ( effectiveRepeatCount( action ) - 1 ) * qMax( 0, action.parameters.repeatInterval );
+}
+
+// Runs the steps from `index` on (its own delay already waited), then the finalization. Each
+// step starts only once the previous one has run, after that one's own sends and the step's
+// delay: the steps are chained, not all scheduled up front, so they reach the device in their
+// order whatever their delays (Codex review of #277). A wait after a saved action's own sends is
+// one millisecond longer, so the next step follows that action's last (timed) send. Steps that
+// run now report a failed send in `errorMessage` (and stop); later ones log it.
+bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage )
+{
+    const auto count = static_cast<int>( run->actions.size() );
+    while ( index < count ) {
+        const auto& action = run->actions.at( index );
+        const bool packWork = run->packResponse || action.id >= PackItemIdBase;
+        if ( !actionContextIsCurrent( run->session, run->generation, true )
+             || ( packWork && !run->packsUnchanged() ) ) {
+            LOG_WARNING << "Response id=" << run->responseId
+                        << " skipped step index=" << index
+                        << " because its execution context changed";
+            setError( errorMessage, QObject::tr( "Response cancelled after its session changed." ) );
+            return false;
+        }
+        LOG_DEBUG << "Response id=" << run->responseId << " sending step index=" << index;
+        QString sendError;
+        if ( !sendActionDefinition( run->session, action, ActionSendOrigin::Automatic,
+                                    run->parameters.at( index ), run->numbers.at( index ),
+                                    &sendError ) ) {
+            LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
+                        << " failed: " << sendError.toStdString();
+            setError( errorMessage, sendError );
+            return false;
+        }
+        const auto span = sendSpanMs( action );
+        ++index;
+        const auto wait = ( span > 0 ? span + 1 : 0 ) + ( index < count ? run->delays.at( index ) : 0 );
+        if ( wait > 0 ) {
+            QTimer::singleShot( wait, run->session.data(), [ run, index ]() {
+                runResponseSteps( run, index, nullptr );
+            } );
+            return true;
+        }
+    }
+    run->finalize();
+    return true;
+}
+} // namespace
+
 bool executeResponseDefinition( StreamSession* session, const ResponseDefinition& requestedResponse,
                                 const QMap<QString, QString>& captures, QString* errorMessage )
 {
@@ -560,60 +631,19 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
 
     // Sending starts only once every step can run: a response that cannot run all of it (a step
     // whose action is gone, or a pack action whose pack is disabled) sends nothing, its inline
-    // steps included. Each step's delay counts from the previous step's last send: a saved action
-    // with an initial delay or repeats of its own sends later than when it is started, and the next
-    // step waits for it, so the steps reach the device in their order (Codex review of #277).
-    int cumulativeDelay = 0;
-    for ( int index = 0; index < linkedActions.size(); ++index ) {
-        if ( !actionContextIsCurrent( safeSession, generation, true ) ) {
-            setError( errorMessage,
-                      QObject::tr( "Response cancelled after its session changed." ) );
-            return false;
-        }
-        cumulativeDelay += linkedDelays.at( index );
-        const auto action = linkedActions.at( index );
-        const auto parameters = linkedParameters.at( index );
-        const auto sendSpan = initialSendDelayMs( action, ActionSendOrigin::Automatic )
-                              + ( effectiveRepeatCount( action ) - 1 )
-                                    * qMax( 0, action.parameters.repeatInterval );
-        if ( cumulativeDelay <= 0 ) {
-            LOG_DEBUG << "Response id=" << response.id << " sending linked action index=" << index
-                      << " immediately";
-            if ( !sendActionDefinition( safeSession, action, ActionSendOrigin::Automatic,
-                                        parameters, linkedNumbers.at( index ), errorMessage ) ) {
-                return false;
-            }
-            cumulativeDelay += sendSpan;
-            continue;
-        }
-
-        const bool packWork = packResponse || action.id >= PackItemIdBase;
-        QTimer::singleShot(
-            cumulativeDelay, safeSession.data(),
-            [ safeSession, action, parameters, stepIndex = linkedNumbers.at( index ),
-              responseId = response.id,
-              generation, packWork, packsUnchanged ]() {
-                if ( actionContextIsCurrent( safeSession, generation, true )
-                     && ( !packWork || packsUnchanged() ) ) {
-                    LOG_DEBUG << "Response id=" << responseId
-                              << " sending delayed linked action index=" << stepIndex;
-                    QString ignoredError;
-                    if ( !sendActionDefinition( safeSession, action, ActionSendOrigin::Automatic,
-                                                parameters, stepIndex, &ignoredError ) ) {
-                        LOG_WARNING << "Response id=" << responseId
-                                    << " delayed action failed: " << ignoredError.toStdString();
-                    }
-                }
-                else {
-                    LOG_WARNING << "Response id=" << responseId
-                                << " skipped delayed action because its execution context changed";
-                }
-            } );
-        cumulativeDelay += sendSpan;
-    }
-
-    const auto finalizeResponse = [ safeSession, response, captures, generation, packResponse,
-                                    packsUnchanged ]() {
+    // steps included.
+    auto run = std::make_shared<ResponseRun>();
+    run->session = safeSession;
+    run->generation = generation;
+    run->responseId = response.id;
+    run->packResponse = packResponse;
+    run->packsUnchanged = packsUnchanged;
+    run->actions = std::move( linkedActions );
+    run->delays = std::move( linkedDelays );
+    run->parameters = std::move( linkedParameters );
+    run->numbers = std::move( linkedNumbers );
+    run->finalize = [ safeSession, response, captures, generation, packResponse,
+                      packsUnchanged ]() {
         if ( !actionContextIsCurrent( safeSession, generation, true )
              || ( packResponse && !packsUnchanged() ) ) {
             LOG_DEBUG << "Response id=" << response.id << " skipped stale finalization";
@@ -648,16 +678,13 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         }
     };
 
-    if ( cumulativeDelay > 0 ) {
-        if ( !actionContextIsCurrent( safeSession, generation, true ) ) {
-            setError( errorMessage, QObject::tr( "Response cancelled before finalization." ) );
-            return false;
-        }
-        QTimer::singleShot( cumulativeDelay, safeSession.data(), finalizeResponse );
+    // The steps that have no wait run now (a failure is the caller's error); the rest, and the
+    // finalization, follow one after the other.
+    const auto firstWait = run->delays.isEmpty() ? 0 : run->delays.first();
+    if ( firstWait > 0 ) {
+        QTimer::singleShot( firstWait, safeSession.data(),
+                            [ run ]() { runResponseSteps( run, 0, nullptr ); } );
+        return true;
     }
-    else {
-        finalizeResponse();
-    }
-
-    return true;
+    return runResponseSteps( run, 0, errorMessage );
 }

@@ -599,4 +599,11 @@ TEST_CASE( "A hex inline step may hold capture placeholders", "[actionsconfig][r
     CHECK( error.isEmpty() );
     response.response.steps[ 0 ].inlineAction.value = QStringLiteral( "AA ZZ ${1}" );
     CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    // The step editor checks a step the same way.
+    ActionSequence sequence;
+    sequence.type = ActionSequenceType::HexString;
+    sequence.value = QStringLiteral( "01 ${1} {len}" );
+    CHECK( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
+    sequence.value = QStringLiteral( "0G" );
+    CHECK_FALSE( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
 }
