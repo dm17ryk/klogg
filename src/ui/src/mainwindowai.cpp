@@ -214,6 +214,14 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
     auto payload = previewToVariantMap( preview, !send || arguments.value( "includeText" ).toBool() );
     payload.insert( "provider", service.providerDescription() );
     if ( send ) {
+        // With a digest, only the previewed text may go out: a selection, file or redaction rule
+        // that changed since the preview refuses the send.
+        const auto expected = arguments.value( "digest" ).toString();
+        if ( !expected.isEmpty() && expected != preview.digest ) {
+            return aiFailure( "preview_changed",
+                              tr( "The lines or the redaction changed since the preview. Preview "
+                                  "again before sending." ) );
+        }
         QString reason;
         const auto id = service.startAsk( preview, &reason );
         if ( id.isEmpty() ) {

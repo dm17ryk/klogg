@@ -61,6 +61,7 @@ private:
     QListWidget* history_ = nullptr;
 
     QString previewTabId_;
+    QString previewDigest_;
     QString shownId_;
     bool previewSendable_ = false;
 };

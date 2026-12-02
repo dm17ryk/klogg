@@ -7,6 +7,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <algorithm>
+
 #include "aiask.h"
 #include "aifakeprovider.h"
 #include "aiservice.h"
@@ -83,6 +85,9 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( "call +972 54-123-4567 now" ) == "call <PHONE> now" );
     CHECK( redact( "mail john.doe@example.com" ) == "mail <EMAIL>" );
     CHECK( redact( "password=hunter2, user=bob" ) == "password=<SECRET>, user=bob" );
+    CHECK( redact( R"(password="correct horse battery staple" user=bob)" )
+           == "password=<SECRET> user=bob" );
+    CHECK( redact( "token: 'a b c' next" ) == "token: <SECRET> next" );
     CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: Bearer <SECRET>" );
     // Ordinary log content stays.
     CHECK( redact( "22:58:01.123 RSSI -71 dBm len 1500" ) == "22:58:01.123 RSSI -71 dBm len 1500" );
@@ -129,6 +134,19 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
     CHECK( request.messages[ 0 ].text.contains( "(partial)" ) );
     CHECK( request.messages[ 0 ].text.endsWith( "Question: why?" ) );
     CHECK( request.system.contains( "[L42]" ) );
+
+    // The digest names exactly this text of this scope.
+    CHECK( preview.digest.size() == 64 );
+    CHECK( buildPreview( scope, "other question", settings ).digest == preview.digest );
+    auto changed = scope;
+    changed.lines[ 0 ].text = "something else";
+    CHECK( buildPreview( changed, "why?", settings ).digest != preview.digest );
+    auto noIpRule = settings;
+    noIpRule.redactionRules.erase(
+        std::remove_if( noIpRule.redactionRules.begin(), noIpRule.redactionRules.end(),
+                        []( const RedactionRule& rule ) { return rule.name == "ipv4"; } ),
+        noIpRule.redactionRules.end() );
+    CHECK( buildPreview( scope, "why?", noIpRule ).digest != preview.digest );
 
     const auto map = previewToVariantMap( preview, false );
     CHECK_FALSE( map.contains( "text" ) );

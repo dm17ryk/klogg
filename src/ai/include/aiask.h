@@ -114,6 +114,8 @@ struct AskPreview {
     QMap<QString, int> redactions; // rule name -> replacements
     QStringList redactionRules;     // the enabled rule names (the redaction profile)
     QStringList invalidRules;
+    // SHA-256 of the scope, tab and text: Send can require that it sends exactly what was shown.
+    QString digest;
 };
 
 AskPreview buildPreview( const ScopeLines& scope, const QString& question,

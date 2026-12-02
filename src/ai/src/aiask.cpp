@@ -1,5 +1,6 @@
 #include "aiask.h"
 
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -49,9 +50,10 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
 std::vector<RedactionRule> defaultRedactionRules()
 {
     return {
+        // A quoted value is one secret, spaces included.
         { QStringLiteral( "secret" ),
           QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)(\\s*[=:]\\s*)"
-                          "[^\\s,;]+" ),
+                          "(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)" ),
           QStringLiteral( "\\1\\2<SECRET>" ), true },
         { QStringLiteral( "bearer" ), QStringLiteral( "(?i)\\bbearer\\s+[A-Za-z0-9._~+/=-]+" ),
           QStringLiteral( "Bearer <SECRET>" ), true },
@@ -154,6 +156,10 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     }
     preview.text = text;
     preview.bytes = bytes;
+    QCryptographicHash hash( QCryptographicHash::Sha256 );
+    hash.addData( ( scope.kind + QLatin1Char( '\n' ) + scope.tabId + QLatin1Char( '\n' ) + text )
+                      .toUtf8() );
+    preview.digest = QString::fromLatin1( hash.result().toHex() );
     preview.partial = preview.sentLines.size() < scope.totalLines;
     if ( preview.partial ) {
         preview.partialNote
@@ -213,7 +219,8 @@ QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText )
                      { QStringLiteral( "partial" ), preview.partial },
                      { QStringLiteral( "partialNote" ), preview.partialNote },
                      { QStringLiteral( "redactions" ), counts( preview.redactions ) },
-                     { QStringLiteral( "redactionRules" ), preview.redactionRules } };
+                     { QStringLiteral( "redactionRules" ), preview.redactionRules },
+                     { QStringLiteral( "digest" ), preview.digest } };
     if ( !preview.sentLines.empty() ) {
         map.insert( QStringLiteral( "firstLine" ),
                     static_cast<qulonglong>( preview.sentLines.front() ) );

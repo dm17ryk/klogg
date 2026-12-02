@@ -92,8 +92,14 @@ void AiService::withProvider( ProviderDone done )
     const auto generation = generation_;
     QPointer<AiService> self( this );
     keys_->read( AiKeyStore::slotFor( settings.kind ),
-                 [ self, settings, generation, done ]( std::optional<QByteArray> key, auto ) {
+                 [ self, settings, generation, done ]( std::optional<QByteArray> key,
+                                                       AiKeyStore::Status status ) {
                      if ( !self ) {
+                         return;
+                     }
+                     // A store that failed must not turn into a request without the key.
+                     if ( !status.error.isEmpty() ) {
+                         done( nullptr, status.error );
                          return;
                      }
                      QString error;

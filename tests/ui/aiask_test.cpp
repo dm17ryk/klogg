@@ -126,6 +126,17 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     CHECK_FALSE( text.contains( "192.168.7.20" ) );
     CHECK( fake->chatRequests().empty() );
 
+    // Send with the preview's digest sends; a stale digest is refused and sends nothing.
+    auto stale = aiCommand( window, CommanderAction::AiAsk,
+                            { { "question", "What failed?" },
+                              { "scope", "tab" },
+                              { "send", true },
+                              { "digest", QString( 64, QLatin1Char( '0' ) ) } },
+                            tabId );
+    CHECK_FALSE( stale.ok() );
+    CHECK( stale.payload.value( "reason" ) == "preview_changed" );
+    CHECK( fake->chatRequests().empty() );
+
     // The selection scope covers the selected line only.
     auto* view = crawler->findChild<LogMainView*>();
     REQUIRE( view );

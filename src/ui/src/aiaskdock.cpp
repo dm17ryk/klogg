@@ -169,6 +169,7 @@ void AiAskDock::prepare( const QString& kind )
 void AiAskDock::refreshPreview()
 {
     previewSendable_ = false;
+    previewDigest_.clear();
     sendButton_->setEnabled( false );
     previewTabId_ = currentTab_();
     CommanderRequest preview = request(
@@ -198,6 +199,7 @@ void AiAskDock::refreshPreview()
     }
     summary_->setText( text );
     sentText_->setPlainText( payload.value( "text" ).toString() );
+    previewDigest_ = payload.value( "digest" ).toString();
     previewSendable_ = sent > 0;
     sendButton_->setEnabled( previewSendable_ && !question_->toPlainText().trimmed().isEmpty() );
 }
@@ -207,11 +209,15 @@ void AiAskDock::send()
     CommanderRequest ask = request( CommanderAction::AiAsk,
                                     { { "question", question_->toPlainText() },
                                       { "scope", scope_->currentData() },
-                                      { "send", true } } );
+                                      { "send", true },
+                                      { "digest", previewDigest_ } } );
     ask.tabId = previewTabId_;
     const auto result = execute_( ask );
     if ( !result.ok() ) {
-        summary_->setText( result.message );
+        if ( result.payload.value( "reason" ) == QLatin1String( "preview_changed" ) ) {
+            refreshPreview(); // show what would be sent now; the user presses Send again
+        }
+        summary_->setText( result.message + QLatin1Char( ' ' ) + summary_->text() );
         return;
     }
     refreshHistory();
