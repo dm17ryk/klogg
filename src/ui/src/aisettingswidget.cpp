@@ -234,14 +234,26 @@ void AiSettingsWidget::refreshStoredKeys()
 {
     const auto alive = alive_;
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
-        keyStore_->read( AiKeyStore::slotFor( kind ), [ this, alive, kind ]( auto key, auto ) {
-            if ( !*alive ) {
-                return;
-            }
-            keyEditFor( kind )->setPlaceholderText( key && !key->isEmpty()
-                                                        ? tr( "stored in the credential store" )
-                                                        : tr( "not set" ) );
-        } );
+        keyStore_->read( AiKeyStore::slotFor( kind ),
+                         [ this, alive, kind ]( auto key, AiKeyStore::Status status ) {
+                             if ( !*alive ) {
+                                 return;
+                             }
+                             QString text;
+                             if ( !status.error.isEmpty() ) {
+                                 text = status.error;
+                             }
+                             else if ( !key || key->isEmpty() ) {
+                                 text = tr( "not set" );
+                             }
+                             else if ( status.sessionOnly ) {
+                                 text = tr( "kept until CILogg exits (no credential store)" );
+                             }
+                             else {
+                                 text = tr( "stored in the credential store" );
+                             }
+                             keyEditFor( kind )->setPlaceholderText( text );
+                         } );
     }
 }
 
@@ -336,7 +348,19 @@ void AiSettingsWidget::testConnection()
         return;
     }
     keyStore_->read( AiKeyStore::slotFor( settings.kind ),
-                     [ run ]( auto key, auto ) { run( key.value_or( QByteArray{} ) ); } );
+                     [ this, alive, run ]( auto key, AiKeyStore::Status status ) {
+                         if ( !*alive ) {
+                             return;
+                         }
+                         // A store that failed must not turn into a test without the key.
+                         if ( !status.error.isEmpty() ) {
+                             testResultLabel_->setText( tr( "Failed: %1" ).arg( status.error ) );
+                             testButton_->setEnabled( true );
+                             Q_EMIT testFinished( false );
+                             return;
+                         }
+                         run( key.value_or( QByteArray{} ) );
+                     } );
 }
 
 void AiSettingsWidget::forgetKey()

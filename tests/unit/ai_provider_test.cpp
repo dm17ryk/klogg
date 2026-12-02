@@ -582,4 +582,44 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     test->click();
     REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
     CHECK( usedKey == "stored" );
+
+    // A key kept only in memory is shown as such, not as stored in the credential store.
+    page.load( settings );
+    CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+               ->placeholderText()
+               .contains( QStringLiteral( "until CILogg exits" ) ) );
+}
+
+TEST_CASE( "ai settings page stops a test when the credential store fails", "[ai][ui]" )
+{
+    struct FailingStore final : AiKeyStore {
+        void read( const QString&, ReadDone done ) override
+        {
+            done( std::nullopt, { QStringLiteral( "The credential store is locked." ), false } );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            done( {} );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    AiSettingsWidget page( nullptr, std::make_shared<FailingStore>() );
+    page.load( localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi ) );
+    CHECK( page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )->placeholderText()
+           == QStringLiteral( "The credential store is locked." ) );
+    bool factoryCalled = false;
+    page.setProviderFactory( [ & ]( const ProviderSettings&, const QByteArray&, QString* ) {
+        factoryCalled = true;
+        return std::unique_ptr<AiProvider>( std::make_unique<FakeAiProvider>() );
+    } );
+    std::optional<bool> ok;
+    QObject::connect( &page, &AiSettingsWidget::testFinished, [ & ]( bool value ) { ok = value; } );
+    page.findChild<QPushButton*>( QStringLiteral( "aiTestButton" ) )->click();
+    REQUIRE( waitUntil( [ & ] { return ok.has_value(); } ) );
+    CHECK_FALSE( *ok );
+    CHECK_FALSE( factoryCalled );
+    CHECK( page.testResultText().contains( QStringLiteral( "locked" ) ) );
 }
