@@ -292,9 +292,15 @@ void AiSettingsWidget::refreshStoredKeys()
     const auto settings = current();
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
         const auto slot = AiKeyStore::slotFor( settings, kind );
-        keyStore_->read( slot, [ this, alive, kind, slot ]( auto key, AiKeyStore::Status status ) {
-                             // A read for an address that is no longer entered is stale.
-                             if ( !*alive || slot != AiKeyStore::slotFor( current(), kind ) ) {
+        // Only the latest read of a kind may set its field: an earlier one (another address, or
+        // before a write or removal) is stale.
+        const auto generation = ++keyReadGeneration_[ kind == ProviderKind::Cloud ? 0 : 1 ];
+        keyStore_->read( slot, [ this, alive, kind, generation ]( auto key,
+                                                                  AiKeyStore::Status status ) {
+                             if ( !*alive
+                                  || generation
+                                         != keyReadGeneration_[ kind == ProviderKind::Cloud ? 0
+                                                                                            : 1 ] ) {
                                  return;
                              }
                              QString text;
@@ -385,6 +391,7 @@ void AiSettingsWidget::invalidateTest()
         cancel();
     }
     testResultLabel_->setText( tr( "The settings changed: test again." ) );
+    updateState(); // the button can test the new settings
 }
 
 void AiSettingsWidget::testConnection()
