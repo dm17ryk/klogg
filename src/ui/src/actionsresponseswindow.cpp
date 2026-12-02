@@ -33,6 +33,7 @@
 #include "actionstablemodel.h"
 #include "actionsmanager.h"
 #include "log.h"
+#include "packitemforms.h"
 #include "previewdecodeutils.h"
 #include "responseeditdialog.h"
 #include "responsestablemodel.h"
@@ -932,7 +933,7 @@ void ActionsResponsesWindow::updateActionButtons()
     const auto pack = hasSelection && actionsModel_ != nullptr
                       && !actionsModel_->originAt( row ).packId.isEmpty();
     if ( editActionButton_ != nullptr ) {
-        editActionButton_->setEnabled( hasSelection && ( !pack || packItemEditor_ ) );
+        editActionButton_->setEnabled( hasSelection && ( !pack || packExecutor_ ) );
     }
     for ( auto* own : { duplicateActionButton_, deleteActionButton_, moveActionUpButton_,
                         moveActionDownButton_ } ) {
@@ -952,7 +953,7 @@ void ActionsResponsesWindow::updateResponseButtons()
     const auto pack = hasSelection && responsesModel_ != nullptr
                       && !responsesModel_->originAt( row ).packId.isEmpty();
     if ( editResponseButton_ != nullptr ) {
-        editResponseButton_->setEnabled( hasSelection && ( !pack || packItemEditor_ ) );
+        editResponseButton_->setEnabled( hasSelection && ( !pack || packExecutor_ ) );
     }
     for ( auto* own : { duplicateResponseButton_, deleteResponseButton_, moveResponseUpButton_,
                         moveResponseDownButton_ } ) {
@@ -968,9 +969,9 @@ void ActionsResponsesWindow::updateResponseButtons()
     }
 }
 
-void ActionsResponsesWindow::setPackItemEditor( PackItemEditor editor )
+void ActionsResponsesWindow::setPackExecutor( PackExecutor executor )
 {
-    packItemEditor_ = std::move( editor );
+    packExecutor_ = std::move( executor );
     updateActionButtons();
     updateResponseButtons();
 }
@@ -995,16 +996,29 @@ void ActionsResponsesWindow::setPacksOpener( std::function<void()> opener )
     }
 }
 
-void ActionsResponsesWindow::editPackItem( const QString& title, const QString& packId,
-                                           const QString& path )
+bool ActionsResponsesWindow::canEditPackItems( const QString& title )
 {
-    if ( !packItemEditor_ ) {
+    if ( !packExecutor_ ) {
         QMessageBox::information( this, title,
                                   tr( "This item belongs to a configuration pack: copy it to "
                                       "make it yours." ) );
-        return;
+        return false;
     }
-    packItemEditor_( this, packId, path );
+    return true;
+}
+
+// A pack's response runs only its own pack's actions, by their ids in the pack.
+QVector<ActionDefinition> ActionsResponsesWindow::packOwnActions( const QString& packId ) const
+{
+    QVector<ActionDefinition> actions;
+    for ( const auto& listed : ActionsManager::instance().packActions() ) {
+        if ( listed.packId == packId ) {
+            auto action = listed.action;
+            action.id = listed.localId;
+            actions.push_back( action );
+        }
+    }
+    return actions;
 }
 
 QVector<ActionDefinition> ActionsResponsesWindow::linkableActions() const
@@ -1110,8 +1124,10 @@ void ActionsResponsesWindow::editSelectedAction()
         return;
     }
     if ( const auto origin = actionsModel_->originAt( row ); !origin.packId.isEmpty() ) {
-        editPackItem( tr( "Edit Action" ), origin.packId,
-                      QStringLiteral( "actions/%1.json" ).arg( origin.localId ) );
+        if ( canEditPackItems( tr( "Edit Action" ) ) ) {
+            pluginsui::editPackAction( this, packExecutor_, origin.packId, origin.packName,
+                                       QStringLiteral( "actions/%1.json" ).arg( origin.localId ) );
+        }
         return;
     }
 
@@ -1220,8 +1236,11 @@ void ActionsResponsesWindow::editSelectedResponse()
         return;
     }
     if ( const auto origin = responsesModel_->originAt( row ); !origin.packId.isEmpty() ) {
-        editPackItem( tr( "Edit Response" ), origin.packId,
-                      QStringLiteral( "responses/%1.json" ).arg( origin.localId ) );
+        if ( canEditPackItems( tr( "Edit Response" ) ) ) {
+            pluginsui::editPackResponse( this, packExecutor_, origin.packId, origin.packName,
+                                         QStringLiteral( "responses/%1.json" ).arg( origin.localId ),
+                                         packOwnActions( origin.packId ) );
+        }
         return;
     }
 
