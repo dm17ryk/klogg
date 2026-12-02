@@ -129,35 +129,43 @@ QVariantMap withoutOrder( QVariantMap map )
 QJsonValue valueWithEdit( const QJsonValue& stored, const QVariant& before, const QVariant& after );
 
 // A list the form changed (steps, parameter fields, choices): an element it did not change, also
-// one moved, stays as stored, and one changed in its place keeps the keys the form does not know
-// (Codex review of #270). Only a stored list that matches the form's (one element each) is
-// merged; otherwise the form's list is written.
+// one moved, stays as stored. An element changed in its place keeps the keys the form does not
+// know, but only when the list kept its length and nothing moved, so that each changed element is
+// surely the one stored at its index; otherwise a changed or new element is the form's alone, and
+// never takes another element's keys (Codex review of #270). Only a stored list that matches the
+// form's (one element each) is merged; otherwise the form's list is written.
 QJsonArray arrayWithEdit( const QJsonArray& stored, const QVariantList& before,
                           const QVariantList& after )
 {
     if ( stored.size() != before.size() ) {
         return QJsonArray::fromVariantList( after );
     }
+    // The unchanged elements first: each takes the first equal stored one not taken yet.
     QVector<bool> used( before.size(), false );
-    QJsonArray result;
+    QVector<qsizetype> source( after.size(), -1 );
+    bool inPlace = before.size() == after.size();
     for ( qsizetype index = 0; index < after.size(); ++index ) {
-        const auto& element = after.at( index );
-        qsizetype same = -1;
         for ( qsizetype candidate = 0; candidate < before.size(); ++candidate ) {
-            if ( !used.at( candidate ) && before.at( candidate ) == element ) {
-                same = candidate;
+            if ( !used.at( candidate ) && before.at( candidate ) == after.at( index ) ) {
+                used[ candidate ] = true;
+                source[ index ] = candidate;
+                inPlace = inPlace && candidate == index;
                 break;
             }
         }
-        if ( same < 0 && index < before.size() && !used.at( index ) ) {
-            same = index; // changed in its place
+    }
+    QJsonArray result;
+    for ( qsizetype index = 0; index < after.size(); ++index ) {
+        const auto& element = after.at( index );
+        if ( source.at( index ) >= 0 ) {
+            result.append( stored.at( source.at( index ) ) );
         }
-        if ( same < 0 ) {
+        else if ( inPlace ) {
+            result.append( valueWithEdit( stored.at( index ), before.at( index ), element ) );
+        }
+        else {
             result.append( QJsonValue::fromVariant( element ) );
-            continue;
         }
-        used[ same ] = true;
-        result.append( valueWithEdit( stored.at( same ), before.at( same ), element ) );
     }
     return result;
 }

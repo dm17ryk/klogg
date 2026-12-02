@@ -250,6 +250,24 @@ TEST_CASE( "A form's edit of a pack item writes only what changed", "[packitemfo
     CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "a" );
     CHECK_FALSE( steps.at( 2 ).toObject().contains( "x_extension" ) );
     CHECK( steps.at( 2 ).toObject().value( "delay_ms" ).toInt() == 10 );
+
+    // A new step inserted before the others takes no stored step's keys, and those keep theirs.
+    auto inserted = stepsBefore;
+    inserted[ "response" ]
+        = QVariantMap{ { "steps", QVariantList{ step( 3, 10 ), step( 7, 0 ), step( 3, 0 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( withSteps, stepsBefore, inserted ) );
+    REQUIRE( steps.size() == 3 );
+    CHECK_FALSE( steps.at( 0 ).toObject().contains( "x_extension" ) );
+    CHECK( steps.at( 1 ).toObject().value( "x_extension" ).toString() == "a" );
+    CHECK( steps.at( 2 ).toObject().value( "x_extension" ).toString() == "b" );
+
+    // A changed step that also moved is the form's alone: no other step's keys.
+    auto swapped = stepsBefore;
+    swapped[ "response" ] = QVariantMap{ { "steps", QVariantList{ step( 3, 0 ), step( 7, 5 ) } } };
+    steps = stepsOf( pluginsui::packItemWithEdit( withSteps, stepsBefore, swapped ) );
+    REQUIRE( steps.size() == 2 );
+    CHECK( steps.at( 0 ).toObject().value( "x_extension" ).toString() == "b" );
+    CHECK_FALSE( steps.at( 1 ).toObject().contains( "x_extension" ) );
 }
 
 TEST_CASE( "A pack's response and action open in their form and save to the pack",
