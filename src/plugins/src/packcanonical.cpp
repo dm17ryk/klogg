@@ -342,8 +342,10 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
     }
     for ( const auto& step : run.value( "steps" ).toArray() ) {
         const auto object = step.toObject();
-        // A step's delay is a whole number of milliseconds from 0, as CILogg checks it when the
-        // pack loads (independent review of #277).
+        // A step's delay is a whole number of milliseconds from 0. CILogg refuses a negative one
+        // when the pack loads and reads a non-number, a fraction or one beyond an int as 0: the
+        // store refuses those too rather than let the delay silently change (independent
+        // review of #277).
         if ( object.contains( "delay_ms" ) ) {
             const auto delay = object.value( "delay_ms" );
             if ( !delay.isDouble() || delay.toDouble() < 0
@@ -352,6 +354,29 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
                 return QStringLiteral( "response %1 has a step whose delay_ms is not a whole number "
                                        "from 0." )
                     .arg( id );
+            }
+        }
+        // A step holds only its kind's properties, as the schema says: CILogg reads a step without
+        // the others, so a pack that has them would lose them (an action step's inline payload, a
+        // misspelt key). Reviews of #277.
+        if ( step.isObject() ) {
+            const bool inlineKind = object.value( "kind" ).toString().trimmed().toLower()
+                                    == QLatin1String( "inline" );
+            static const QStringList actionKeys{ "kind", "action_id", "pack_action", "delay_ms",
+                                                 "parameters" };
+            static const QStringList inlineKeys{ "kind", "action", "delay_ms", "action_id",
+                                                 "pack_action", "parameters" };
+            for ( const auto& key : object.keys() ) {
+                if ( !( inlineKind ? inlineKeys : actionKeys ).contains( key ) ) {
+                    return key == QLatin1String( "action" )
+                               ? QStringLiteral( "response %1 has an action step with an inline "
+                                                 "action payload." )
+                                     .arg( id )
+                               : QStringLiteral( "response %1 has a step with an unknown property "
+                                                 "\"%2\"." )
+                                     .arg( id )
+                                     .arg( key.left( 64 ) );
+                }
             }
         }
         // An inline step sends its own sequence (#259): it runs no action, so it links to none.
