@@ -91,6 +91,7 @@
 #include "log.h"
 #include "overview.h"
 #include "panemenuhost.h"
+#include "viewmenuhost.h"
 #include "previewmanager.h"
 #include "quickfind.h"
 #include "quickfindpattern.h"
@@ -684,6 +685,7 @@ void AbstractLogView::mousePressEvent( QMouseEvent* mouseEvent )
                      &AbstractLogView::clearColorLabels );
         }
         updatePaneMenu();
+        updateViewToggleEntries();
         // E17b: the plugin entries of location `log`, before the Panes submenu.
         QList<QAction*> pluginEntries;
         QPointer<QWidget> menuHostWindow = window();
@@ -2558,6 +2560,7 @@ void AbstractLogView::createMenu()
              [ this ]( auto ) { Q_EMIT replaceScratchpadWithSelection(); } );
 
     popupMenu_ = new QMenu( this );
+    popupMenu_->setObjectName( QStringLiteral( "logViewContextMenu" ) );
     auto* analyze = popupMenu_->addAction( tr( "Analyze selected rows in Regex Lab" ) );
     analyze->setObjectName( "analyzeInRegexLabAction" );
     connect( analyze, &QAction::triggered, this,
@@ -2593,6 +2596,29 @@ void AbstractLogView::createMenu()
     popupMenu_->addAction( saveDefaultSplitterSizesAction_ );
     popupMenu_->addAction( saveToFileAction_ );
     popupMenu_->addAction( saveSelectedToFileAction_ );
+    popupMenu_->addSeparator();
+    // Wrap text, Show line numbers and Follow file, as in the View menu (issue #292). Picking an
+    // entry triggers the window's action, so its handlers, persistence and checkmarks apply.
+    const auto addViewToggle = [ this ]( const QString& objectName,
+                                         QPointer<QAction> AbstractLogView::*source ) {
+        auto* entry = popupMenu_->addAction( QString{} );
+        entry->setObjectName( objectName );
+        entry->setCheckable( true );
+        entry->setVisible( false );
+        connect( entry, &QAction::triggered, this, [ this, source ]( bool checked ) {
+            const QPointer<QAction> target = this->*source;
+            if ( target && target->isEnabled() && target->isChecked() != checked ) {
+                target->trigger();
+            }
+        } );
+        return entry;
+    };
+    wrapTextEntry_ = addViewToggle( QStringLiteral( "logViewWrapTextAction" ),
+                                    &AbstractLogView::wrapTextSource_ );
+    lineNumbersEntry_ = addViewToggle( QStringLiteral( "logViewLineNumbersAction" ),
+                                       &AbstractLogView::lineNumbersSource_ );
+    followEntry_ = addViewToggle( QStringLiteral( "logViewFollowAction" ),
+                                  &AbstractLogView::followSource_ );
     popupMenu_->addSeparator();
     // Split, move, close and merge panes, as in the View menu; filled when the menu opens.
     paneMenu_ = popupMenu_->addMenu( tr( "Panes" ) );
@@ -2691,6 +2717,36 @@ QString AbstractLogView::pluginLinesText( const QList<QPair<qint64, qint64>>& fi
         }
     }
     return lines.join( QLatin1Char( '\n' ) );
+}
+
+void AbstractLogView::updateViewToggleEntries()
+{
+    if ( wrapTextEntry_ == nullptr ) {
+        return;
+    }
+    ViewMenuHost::ViewToggles sources;
+    if ( auto* host = dynamic_cast<ViewMenuHost*>( window() ) ) {
+        sources = host->viewToggles( this, pluginViewKind() == QLatin1String( "filtered" ) );
+    }
+    wrapTextSource_ = sources.textWrap;
+    lineNumbersSource_ = sources.lineNumbers;
+    followSource_ = sources.follow;
+
+    // The label of the entry, with the shortcut of the window's action in the shortcut column
+    // (text after a tab); the entry itself has no shortcut, so the key stays the window's.
+    const auto mirror = []( QAction* entry, const QAction* source, const QString& label ) {
+        entry->setVisible( source != nullptr );
+        if ( source == nullptr ) {
+            return;
+        }
+        const auto shortcut = source->shortcut().toString( QKeySequence::NativeText );
+        entry->setText( shortcut.isEmpty() ? label : label + QLatin1Char( '\t' ) + shortcut );
+        entry->setEnabled( source->isEnabled() );
+        entry->setChecked( source->isChecked() );
+    };
+    mirror( wrapTextEntry_, sources.textWrap, tr( "Wrap text" ) );
+    mirror( lineNumbersEntry_, sources.lineNumbers, tr( "Show line numbers" ) );
+    mirror( followEntry_, sources.follow, tr( "Follow file" ) );
 }
 
 void AbstractLogView::updatePaneMenu()

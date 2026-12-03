@@ -163,6 +163,11 @@ public:
         return useTextWrap_;
     }
 
+    bool areLineNumbersVisible() const
+    {
+        return lineNumbersVisible_;
+    }
+
     void allowFollowMode( bool allow );
 
     void setSearchPattern( const RegularExpressionPattern& pattern );
@@ -447,6 +452,14 @@ private:
     bool annotationEdgeCursorShown_ = false;
     // Pane commands of the window, filled when the context menu opens
     QMenu* paneMenu_ = nullptr;
+    // Wrap text, Show line numbers and Follow file (issue #292): checkable entries that mirror
+    // the window's View menu actions when the context menu opens and trigger them when picked.
+    QAction* wrapTextEntry_ = nullptr;
+    QAction* lineNumbersEntry_ = nullptr;
+    QAction* followEntry_ = nullptr;
+    QPointer<QAction> wrapTextSource_;
+    QPointer<QAction> lineNumbersSource_;
+    QPointer<QAction> followSource_;
 
     // Digits buffer (for numeric keyboard entry)
     DigitsBuffer digitsBuffer_;
@@ -628,6 +641,9 @@ private:
     void updatePreviewMenu();
     // Fills the Panes submenu from the window, or hides it outside a window with panes.
     void updatePaneMenu();
+    // Mirrors the window's View menu settings in the context menu, or hides the entries outside
+    // a window that has them.
+    void updateViewToggleEntries();
 
     void considerMouseHovering( int xPos, int yPos );
 

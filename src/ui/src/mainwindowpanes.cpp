@@ -283,6 +283,37 @@ void MainWindow::populatePaneMenu( QMenu& menu, QWidget* origin )
     addPaneCommands( menu, pane, tabId, QStringLiteral( "logViewMoveToPaneMenu" ) );
 }
 
+ViewMenuHost::ViewToggles MainWindow::viewToggles( QWidget* origin, bool filteredView )
+{
+    ViewToggles toggles;
+    if ( origin == nullptr ) {
+        return toggles;
+    }
+    // Line numbers are one global setting per view kind (View menu, saved in the configuration).
+    toggles.lineNumbers
+        = filteredView ? lineNumbersVisibleInFilteredAction : lineNumbersVisibleInMainAction;
+
+    // Wrap and follow belong to the tab; the View menu and the toolbar show the current tab, so
+    // the tab of the view becomes the current one (a right click has usually done it already).
+    LogPane* pane = nullptr;
+    for ( auto* candidate : paneArea_->panes() ) {
+        if ( candidate == origin || candidate->isAncestorOf( origin ) ) {
+            pane = candidate;
+            break;
+        }
+    }
+    if ( pane == nullptr ) {
+        return toggles;
+    }
+    paneArea_->setActivePane( pane );
+    const auto* crawler = currentCrawlerWidget();
+    if ( crawler != nullptr && crawler->isAncestorOf( origin ) ) {
+        toggles.textWrap = textWrapAction;
+        toggles.follow = followAction;
+    }
+    return toggles;
+}
+
 void MainWindow::populateEmptyPaneMenu( QMenu& menu, LogPane* pane )
 {
     QPointer<LogPane> safePane = pane;
