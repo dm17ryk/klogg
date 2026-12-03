@@ -2054,6 +2054,9 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         CHECK( first.value( "state" ) == "failed" );
         CHECK( first.value( "reason" ) == "engine_starting" );
         CHECK( first.value( "stage" ) == "session_start" );
+        // How long it has been starting (#285 review).
+        CHECK( first.value( "timings" ).toMap().value( "coldStart" ).toBool() );
+        CHECK( first.value( "timings" ).toMap().value( "startMs" ).toLongLong() >= 200 );
         const QPointer<QProcess> started = worker();
         REQUIRE( started );
         // Made while the worker still starts: sent once its late answer (dropped) came.
@@ -2129,6 +2132,8 @@ TEST_CASE( "Explicit TShark past its deadline while TShark starts says engine_st
     CHECK( result.value( "reason" ) == "engine_starting" );
     CHECK( result.value( "engineDetails" ).toMap().value( "stage" ) == "session_start" );
     CHECK( PreviewService::engineDetailLine( result ).startsWith( "TShark is still starting" ) );
+    // With how long it has been starting.
+    CHECK( PreviewService::engineDetailLine( result ).contains( "(cold start, start " ) );
     // The worker went on starting.
     CHECK( TsharkPreviewClient::instance().findChildren<QProcess*>().size() == 1 );
 }

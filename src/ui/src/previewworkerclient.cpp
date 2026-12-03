@@ -5,6 +5,7 @@
 #include "pythonruntime.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -288,8 +289,10 @@ public:
                   << " start_budget_ms=" << startBudget;
         process->start( python, { "-I", "-S", "-u", workspace.filePath( pool_->backend_.script ),
                                   "--workspace", workspace.path() } );
-        if ( startBudget > timeoutMs )
+        if ( startBudget > timeoutMs ) {
             starting.start( startBudget );
+            startedAt.start();
+        }
         return true;
     }
     // Ends the current request with `reason` (#268). A worker still starting within its start
@@ -323,6 +326,9 @@ public:
             completion = {};
             auto failed = pool_->failure( QStringLiteral( "engine_starting" ) );
             failed.insert( "stage", "session_start" );
+            // How long it has been starting so far (#285 review): the worker reports nothing yet.
+            failed.insert( "timings", QVariantMap{ { "coldStart", true },
+                                                   { "startMs", startedAt.elapsed() } } );
             done( std::move( failed ) );
             return QStringLiteral( "engine_starting" );
         }
@@ -461,8 +467,9 @@ public:
     OwnedPreviewProcess* process;
     QTemporaryDir workspace;
     QTimer timeout;
-    // #268: the start budget of a worker that has not answered yet.
+    // #268: the start budget of a worker that has not answered yet, and since when it starts.
     QTimer starting;
+    QElapsedTimer startedAt;
     Completion completion;
     QByteArray pending, output;
     QString id;
