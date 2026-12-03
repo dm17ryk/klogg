@@ -48,6 +48,13 @@ class RpcEncodingTests(unittest.TestCase):
         rpc._sock.sendall.assert_not_called()
         self.assertEqual(rpc._pending, {})
 
+    def test_notifications_keep_their_encoding(self):
+        # A notification waits for no reply; a scenario report with a NaN metric must not turn
+        # a passing run into a failed one.
+        rpc = self.rpc()
+        rpc._send_notification("report_scenario", {"metrics": {"latency_ms": float("inf")}})
+        rpc._sock.sendall.assert_called_once()
+
 
 class TerminalErrorMessageTests(unittest.TestCase):
     def test_cli_message_is_the_first_line_before_the_usage(self):

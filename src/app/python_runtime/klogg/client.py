@@ -163,10 +163,11 @@ class _RpcClient:
     def script_args(self) -> Any:
         return self._script_args
 
-    def _send_message(self, payload: Dict[str, Any]) -> None:
-        # Strict JSON: the host cannot parse NaN or Infinity and would never answer, so such a
-        # value raises ValueError here instead of leaving the caller waiting.
-        raw = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    def _send_message(self, payload: Dict[str, Any], strict: bool = False) -> None:
+        # `strict` (requests): the host cannot parse NaN or Infinity and would never answer, so
+        # such a value raises ValueError here instead of leaving the caller waiting. A
+        # notification waits for nothing and keeps the lenient encoding.
+        raw = json.dumps(payload, separators=(",", ":"), allow_nan=not strict)
         with self._write_lock:
             self._sock.sendall(raw.encode("utf-8") + b"\n")
 
@@ -229,7 +230,8 @@ class _RpcClient:
                     "token": self._token,
                     "method": method,
                     "params": params or {},
-                }
+                },
+                strict=True,
             )
         except BaseException:
             with self._response_condition:
