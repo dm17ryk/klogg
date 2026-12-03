@@ -10,6 +10,10 @@
 #include "backendthreadretirement.h"
 #include "serialwritedriver.h"
 #endif
+#if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
+#include "serialreadbridge.h"
+#include <memory>
+#endif
 
 struct SerialCaptureSettings {
     QString portName;
@@ -53,6 +57,17 @@ Q_SIGNALS:
     void backendReady();
     void backendSnapshot( cilogg::communication::BackendWriteSnapshotPtr snapshot );
 #endif
+#if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
+    // UT02a read-only terminal attachment: the start of its bytes, one bounded delivery at a
+    // time, and one metadata-only notice when its bounds were exceeded.
+    void terminalRxAttached( quint64 generation, const QString& attachmentId );
+    void terminalRxDelivered( terminal::RxDeliveryPtr delivery );
+    void terminalRxOverflowed( quint64 generation, const QString& attachmentId );
+    // The connection stopped with received bytes still queued for the attachment.
+    void terminalRxLost( quint64 generation, const QString& attachmentId );
+    // The worker could not start the attachment (stopping, or a newer connection).
+    void terminalRxRefused( quint64 generation, const QString& attachmentId );
+#endif
     void errorOccurred( const QString& message );
     void finished();
     void dataReceived( const QByteArray& data );
@@ -88,6 +103,15 @@ private:
     std::optional<cilogg::communication::SerialWriteContext> writeContext_;
     std::shared_ptr<BackendThreadRetirement> threadRetirement_;
     std::unique_ptr<cilogg::communication::SerialWriteDriver> writeDriver_;
+#ifdef KLOGG_ENABLE_TERMINAL
+    void attachTerminalRx( const terminal::Epoch& epoch, const QString& attachmentId );
+    void acknowledgeTerminalRx( const terminal::Epoch& epoch, const QString& attachmentId,
+                                quint64 sequence );
+    void detachTerminalRx( const terminal::Epoch& epoch, const QString& attachmentId );
+    void publishTerminalRx( const QByteArray& data );
+    void deliverTerminalRx();
+    std::unique_ptr<cilogg::terminalrx::Admission> terminalRx_;
+#endif
     QString txRequestId_;
     bool txSensitive_ = false;
     bool txSegmentOpen_ = false;

@@ -910,6 +910,94 @@ TEST_CASE( "new_tab_views_show_scroll_bars_without_a_resize", "[ui][issue243]" )
     }
 }
 
+TEST_CASE( "scrolling_up_goes_on_past_a_wrapped_record_still_being_laid_out", "[ui][issue256]" )
+{
+    // #256: with text wrap on, a scroll up of a few pages that reached a record still being
+    // laid out (one that wraps over more rows than the view shows) waited for its rows, then
+    // took only the rows inside that record: the view stopped at the record's first row.
+    const auto openWrapped = [ & ]( Session& session, CrawlerWidgetVisitor& visitor,
+                                    const QString& path ) {
+        visitor.crawler.reset( static_cast<CrawlerWidget*>(
+            session.open( path, [] { return new CrawlerWidget(); } ) ) );
+        REQUIRE( waitUiState( [ & ] { return visitor.isLoadingFinished(); } ) );
+        visitor.disableTextWrap();
+        visitor.resizeAndShow( 800, 600 );
+        auto* main = visitor.crawler->findChild<LogMainView*>( "logMainView" );
+        REQUIRE( main != nullptr );
+        return main;
+    };
+
+    // The view's size in rows and columns, measured on a short file.
+    QTemporaryFile probe{ "crawler_scroll_back_probe_XXXXXX" };
+    REQUIRE( probe.open() );
+    probe.write( "probe\n" );
+    probe.flush();
+    int pageRows = 0;
+    int columns = 0;
+    {
+        Session session;
+        CrawlerWidgetVisitor visitor;
+        auto* main = openWrapped( session, visitor, probe.fileName() );
+        visitor.render();
+        pageRows = main->viewport()->height() / main->fontMetrics().height();
+        columns = main->viewport()->width() / main->fontMetrics().horizontalAdvance( 'y' );
+    }
+    INFO( "page rows=" << pageRows << " columns=" << columns );
+    REQUIRE( pageRows >= 5 );
+    REQUIRE( columns > 20 );
+
+    // About a page and a half of rows: more than the view shows, so it is laid out in slices,
+    // and fewer than the scroll up below goes past.
+    const int recordLine = 3 * pageRows + 5;
+    QTemporaryFile file{ "crawler_scroll_back_XXXXXX" };
+    REQUIRE( file.open() );
+    for ( int line = 0; line < 400; ++line ) {
+        if ( line == recordLine )
+            file.write( "record " + QByteArray( pageRows * 3 / 2 * columns, 'y' ) + '\n' );
+        else
+            file.write( "short " + QByteArray::number( line ) + '\n' );
+    }
+    file.flush();
+
+    Session session;
+    CrawlerWidgetVisitor visitor;
+    auto* main = openWrapped( session, visitor, file.fileName() );
+    auto* bar = main->verticalScrollBar();
+    // Three lines below the record, then wrap: the record is above the view and not laid out
+    // yet (only the top and the tail are).
+    const int topLine = recordLine + 3;
+    bar->setValue( topLine );
+    visitor.render();
+    REQUIRE( main->getTopLine().get() == static_cast<uint64_t>( topLine ) );
+    visitor.enableTextWrap();
+    visitor.render();
+    REQUIRE( main->getTopLine().get() == static_cast<uint64_t>( topLine ) );
+    INFO( "value=" << bar->value() );
+    REQUIRE( bar->value() == topLine );
+
+    // One scroll up of almost three pages, as a fast wheel turn gives: a step through the rows
+    // (not the start of the range), and longer than the record.
+    const int step = 3 * pageRows - 1;
+    REQUIRE( bar->value() - step > 0 );
+    bar->setValue( bar->value() - step );
+    // The record is laid out in slices; the scroll range grows with each, so the step has
+    // finished once the range stays the same.
+    int lastMaximum = -1;
+    int unchanged = 0;
+    REQUIRE( waitUiState( [ & ] {
+        visitor.render();
+        unchanged = bar->maximum() == lastMaximum ? unchanged + 1 : 0;
+        lastMaximum = bar->maximum();
+        return unchanged >= 5;
+    } ) );
+    visitor.render();
+    INFO( "after: value=" << bar->value() << " top=" << main->getTopLine().get()
+                          << " record line=" << recordLine );
+    // Past the record: the rows the step had left went on into the lines above it.
+    CHECK( main->getTopLine().get() < static_cast<uint64_t>( recordLine ) );
+    CHECK( main->getTopLine().get() >= static_cast<uint64_t>( topLine - step ) );
+}
+
 TEST_CASE( "scroll_to_top_reaches_the_first_row_past_a_long_wrapped_record", "[ui][issue255]" )
 {
     // #255: with text wrap on, "Scroll to top" from a few lines down stepped back through the

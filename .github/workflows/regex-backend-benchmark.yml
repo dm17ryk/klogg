@@ -1,0 +1,118 @@
+name: Regex backend benchmark
+
+# Compares the regex backend (Hyperscan / Vectorscan) of two CILogg builds (#260): cilogg_grep
+# from the packages of two "CI Build" runs, on the same runner, with old and new alternating.
+# The combined table is the run's summary and the "regex-benchmark-report" artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      old_run:
+        description: "CI Build run ID of the old build"
+        required: true
+      new_run:
+        description: "CI Build run ID of the new build"
+        required: true
+      rows:
+        description: "Log rows to generate"
+        default: "2000000"
+      rounds:
+        description: "Timed runs per case and build (at least 3)"
+        default: "7"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  bench:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x64-hyperscan
+            runner: ubuntu-24.04
+            artifact: packages-appimage
+          - label: linux-arm64-vectorscan
+            runner: ubuntu-24.04-arm
+            artifact: packages-appimage-arm64
+          - label: windows-x64-hyperscan
+            runner: windows-latest
+            artifact: packages-windows-x64-qt6
+    runs-on: ${{ matrix.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the two builds
+        shell: bash
+        run: |
+          gh run download "${{ inputs.old_run }}" --repo "${{ github.repository }}" -n "${{ matrix.artifact }}" -D build-old
+          gh run download "${{ inputs.new_run }}" --repo "${{ github.repository }}" -n "${{ matrix.artifact }}" -D build-new
+      - name: Unpack cilogg_grep (AppImage)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for side in old new; do
+            image=$(ls build-$side/*.AppImage)
+            chmod +x "$image"
+            (cd build-$side && "./$(basename "$image")" --appimage-extract > /dev/null)
+            root="$PWD/build-$side/squashfs-root"
+            test -x "$root/usr/bin/cilogg_grep"
+            printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/usr/lib" exec "%s/usr/bin/cilogg_grep" "$@"\n' "$root" "$root" > "grep-$side"
+            chmod +x "grep-$side"
+            echo "GREP_$(echo $side | tr a-z A-Z)=$PWD/grep-$side" >> "$GITHUB_ENV"
+          done
+      - name: Unpack cilogg_grep (portable zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($side in 'old', 'new') {
+            $zip = Get-ChildItem "build-$side" -Filter '*-portable.zip' | Select-Object -First 1
+            if (-not $zip) { throw "no portable zip in build-$side" }
+            Expand-Archive $zip.FullName -DestinationPath "unpacked-$side"
+            $grep = Get-ChildItem "unpacked-$side" -Recurse -Filter 'cilogg_grep.exe' | Select-Object -First 1
+            if (-not $grep) { throw "no cilogg_grep.exe in the $side portable zip" }
+            "GREP_$($side.ToUpper())=$($grep.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+      - name: Generate the log
+        shell: bash
+        run: python scripts/benchmarks/regex_backend_benchmark.py generate --output bench.log --rows "${{ inputs.rows }}"
+      - name: Benchmark
+        shell: bash
+        run: >
+          python scripts/benchmarks/regex_backend_benchmark.py run
+          --old "$GREP_OLD" --new "$GREP_NEW" --log bench.log
+          --rounds "${{ inputs.rounds }}" --label "${{ matrix.label }}"
+          --output "result-${{ matrix.label }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regex-benchmark-${{ matrix.label }}
+          path: result-${{ matrix.label }}.json
+
+  report:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: regex-benchmark-*
+          merge-multiple: true
+          path: results
+      - name: Table
+        run: |
+          {
+            echo "## Regex backend: old run ${{ inputs.old_run }} vs new run ${{ inputs.new_run }}"
+            echo
+            python scripts/benchmarks/regex_backend_benchmark.py report results/*.json
+          } | tee report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regex-benchmark-report
+          path: report.md

@@ -3045,18 +3045,34 @@
           "implementationSlices": [
             {
               "id": "UT02a1",
-              "status": "in_review",
+              "status": "completed",
               "issue": "https://github.com/dm17ryk/klogg/issues/273",
               "scope": "Pure bounded attachment controller in src/terminal (terminal::TerminalController); no I/O, not linked into the application.",
               "evidence": [
                 "../../tests/terminal/terminalcontroller_test.cpp"
               ],
-              "localVerification": "MSVC v145 / Qt 6.10.1 RelWithDebInfo: 15 [UT02a] cases RED against a stub (15/15 failed on assertions), then cilogg_terminal_tests GREEN, 38 cases / 3275 assertions."
+              "localVerification": "MSVC v145 / Qt 6.10.1 RelWithDebInfo: 15 [UT02a] cases RED against a stub (15/15 failed on assertions), then cilogg_terminal_tests GREEN, 38 cases / 3275 assertions.",
+              "integrationState": "merged",
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/274",
+              "testedHead": "8adba3908cf0fc0f5a272631defe5b0170906ef1",
+              "mergeCommit": "fdc365ff5bed23a8960049c54d1c1d29a15a5b9e",
+              "review": "Seven Codex review rounds fixed (historical on late failure, incomplete after a close that drops admitted bytes, failure status on pages, credit of a dropped delivery returned once, owned exact-size delivery copies, bounded owned failure reason). Gate on the merged head: independent fresh-context C++ review (Codex quota and credits exhausted), clean.",
+              "limitations": [
+                "Contract deviation: accept() copies each delivery (at most 64 KiB) instead of borrowing it.",
+                "Mac arm64 CI jobs had no runner (#193)."
+              ]
             },
             {
               "id": "UT02a2",
-              "status": "planned",
-              "scope": "Attach to the checked serial owner (bounded RX bridge, StreamSession state/page/resize)."
+              "status": "in_review",
+              "scope": "Attach to the checked serial owner (bounded RX bridge, StreamSession state/page/resize).",
+              "issue": "https://github.com/dm17ryk/klogg/issues/273",
+              "evidence": [
+                "../../docs/workbench/ut02a-terminal-attachment.md",
+                "../../tests/unit/streamsession_terminal_test.cpp",
+                "../../tests/packaging/test_shared_serial_writer_gate.py"
+              ],
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: 8 [terminal][UT02a][serial] cases RED with the worker attachment disabled (8/8 failed at the attach wait), then GREEN; with all [serial] and [D01c-owner] cases 73 pass; full unit suite 729 cases and UI suite 375 cases pass; gate script tests 11 pass (3 new RED first); terminal tests 47 pass."
             },
             {
               "id": "UT02a3",
@@ -3073,9 +3089,22 @@
       "pullRequest": null,
       "evidence": [],
       "limitations": [
-        "Planning registration only; implementation and acceptance remain unrun."
+        "Formal UT03 stays planned: UT02 is not accepted. UT03a is independent preparation."
       ],
-      "slices": []
+      "slices": [
+        {
+          "id": "UT03a",
+          "status": "planned",
+          "integrationState": "open_pr",
+          "issue": "https://github.com/dm17ryk/klogg/issues/288",
+          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan only; implementation not started.",
+          "evidence": [
+            "slices/UT03a-armed-direct-input.md"
+          ],
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/289",
+          "startCondition": "UT02a3 (PR https://github.com/dm17ryk/klogg/pull/287) merged"
+        }
+      ]
     },
     "UT04": {
       "status": "planned",

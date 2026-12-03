@@ -34,12 +34,24 @@ TerminalController::TerminalController( Epoch epoch, QString attachmentId, Size 
     state_.lifecycle = Lifecycle::Attaching;
     // An invalid initial size leaves the model unusable; report it instead of pretending.
     const auto probe = model_.snapshot( 0, 1, 0 );
-    if ( probe.result.status != Status::Ok )
+    if ( probe.result.status != Status::Ok ) {
+        // No model screen exists: report no size rather than a size the model never had.
+        state_.size = { 0, 0 };
         freeze( Lifecycle::Failed, probe.result.reason );
+    }
     else {
         state_.size = probe.size;
         state_.revision = probe.revision;
     }
+}
+
+int TerminalController::boundedReasonLength( const QString& reason )
+{
+    int length = std::min( int( reason.size() ), MaxReasonLength );
+    // Never cut a surrogate pair in half.
+    if ( length > 0 && length < reason.size() && reason.at( length - 1 ).isHighSurrogate() )
+        --length;
+    return length;
 }
 
 bool TerminalController::onOwner() const
@@ -196,7 +208,11 @@ Advance TerminalController::advance()
 
 void TerminalController::close( const Epoch& epoch )
 {
-    if ( !onOwner() || epoch != state_.epoch )
+    if ( !onOwner() ) {
+        reject( Status::WrongThread, "owner_thread_required" );
+        return;
+    }
+    if ( epoch != state_.epoch )
         return;
     if ( state_.lifecycle != Lifecycle::Attached && state_.lifecycle != Lifecycle::Attaching )
         return;
@@ -212,14 +228,17 @@ void TerminalController::close( const Epoch& epoch )
 
 void TerminalController::fail( const QString& reason )
 {
-    if ( !onOwner() || state_.lifecycle == Lifecycle::Failed )
+    if ( !onOwner() ) {
+        reject( Status::WrongThread, "owner_thread_required" );
+        return;
+    }
+    if ( state_.lifecycle == Lifecycle::Failed )
         return;
     // Pages report this reason, so it is never empty. It is kept as an owned copy of at most
     // MaxReasonLength characters, never as the caller's (possibly borrowed or oversized) string.
-    const auto stated
-        = reason.isEmpty()
-              ? QStringLiteral( "resource_limit" )
-              : QString( reason.constData(), std::min( int( reason.size() ), MaxReasonLength ) );
+    const auto stated = reason.isEmpty()
+                            ? QStringLiteral( "resource_limit" )
+                            : QString( reason.constData(), boundedReasonLength( reason ) );
     if ( state_.lifecycle == Lifecycle::Historical ) {
         // A late notice about bytes lost before the close: the screen stays the closed
         // connection's history, but it no longer claims to cover every received byte. The first
