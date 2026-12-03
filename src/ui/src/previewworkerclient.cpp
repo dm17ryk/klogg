@@ -328,6 +328,18 @@ public:
             done( pool_->failure( reason ) );
             return reason;
         }
+        if ( reason == QLatin1String( "timeout" ) && completion && detached && warm ) {
+            // A request queued behind an answer still being drained (review of #285): it was never
+            // sent; it ends with a timeout and the warm worker stays.
+            timeout.stop();
+            pending.clear();
+            LOG_INFO << "Preview worker request past its deadline behind a drained answer backend="
+                     << pool_->backend_.name << " request=" << id << "; kept warm";
+            auto done = std::move( completion );
+            completion = {};
+            done( pool_->failure( reason ) );
+            return reason;
+        }
         if ( reason == QLatin1String( "timeout" ) && !warm && starting.isActive() ) {
             if ( !completion )
                 return QStringLiteral( "engine_starting" ); // Ended already; still starting.
@@ -435,7 +447,12 @@ public:
                      << QJsonDocument( QJsonObject::fromVariantMap(
                                            response.value( "timings" ).toMap() ) )
                             .toJson( QJsonDocument::Compact );
-            if ( !survived && response.value( "stage" ) != QLatin1String( "session_start" ) ) {
+            // Only a failure of a cold start is the session's (a warm worker's session_start
+            // failure is a settings change, review of #285).
+            const bool startFailure
+                = response.value( "stage" ) == QLatin1String( "session_start" )
+                  && response.value( "timings" ).toMap().value( "coldStart" ).toBool();
+            if ( !survived && !startFailure ) {
                 // A failure of that request's own message (no dissector for it, text2pcap, a
                 // decode error): it says nothing about the next request's (review of #285).
                 retire( "worker_failure" );

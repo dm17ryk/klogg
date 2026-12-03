@@ -2138,6 +2138,9 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
         CHECK( waited.value( "reason" ) == "timeout" );
         CHECK( worker() == started.data() );
+        // A short request queued behind that answer ends at its deadline; the worker stays.
+        CHECK( evaluateOn( &channel, "drain-short", 1000 ).value( "reason" ) == "timeout" );
+        CHECK( worker() == started.data() );
         // The next request waits for that answer (dropped) and is answered by the same worker.
         const auto next = evaluateOn( &channel, "drain-next", 10000 );
         INFO( QJsonDocument::fromVariant( next ).toJson( QJsonDocument::Compact ).toStdString() );
