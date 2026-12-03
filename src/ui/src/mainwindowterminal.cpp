@@ -41,6 +41,7 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
 void MainWindow::createTerminalActions() {}
 void MainWindow::updateTerminalActions() {}
 void MainWindow::updateTerminalPresentation( CrawlerWidget* ) {}
+void MainWindow::updateTerminalPresentationsForPath( const QString& ) {}
 CommanderResult MainWindow::runTerminalGuiRequest( CrawlerWidget*, CommanderRequest request )
 {
     return commanderTerminal( request );
@@ -241,6 +242,7 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
             = session->setTerminalAutomationPermission( requested, *request.enabled );
         if ( changed.status != terminal::Status::Ok )
             return refused( changed );
+        // Also in log mode, where no terminal view listens for the change.
         updateTerminalPresentation( crawler );
         return commanderSuccess( {}, stateNow() );
     }
@@ -394,6 +396,10 @@ void MainWindow::updateTerminalActions()
         terminalInspectAction_->setChecked( false );
         terminalAutomationAction_->setEnabled( false );
         terminalAutomationAction_->setChecked( false );
+        // The tab lost its session: nothing could switch back, so the log returns.
+        if ( crawler != nullptr && crawler->terminalView() != nullptr ) {
+            crawler->setTerminalView( nullptr );
+        }
         return;
     }
     const auto status = session->terminalStatus();
@@ -437,9 +443,21 @@ void MainWindow::updateTerminalPresentation( CrawlerWidget* crawler )
     else if ( auto* view = qobject_cast<TerminalScreenView*>( crawler->terminalView() ) ) {
         view->refresh();
     }
-    if ( crawler == currentCrawlerWidget() && terminalInspectAction_ != nullptr ) {
-        terminalInspectAction_->setChecked( status.requested );
+    if ( crawler == currentCrawlerWidget() ) {
+        // Both controls follow every change, also those made by automation in log mode.
+        updateTerminalActions();
     }
+}
+
+void MainWindow::updateTerminalPresentationsForPath( const QString& filePath )
+{
+    for ( int index = 0; index < paneArea_->count(); ++index ) {
+        auto* crawler = qobject_cast<CrawlerWidget*>( paneArea_->widget( index ) );
+        if ( crawler != nullptr && session_.getFilename( crawler ) == filePath ) {
+            updateTerminalPresentation( crawler );
+        }
+    }
+    updateTerminalActions();
 }
 
 #endif

@@ -364,6 +364,8 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     void createTerminalActions();
     void updateTerminalActions();
     void updateTerminalPresentation( CrawlerWidget* crawler );
+    // After a tab lost its session: every tab of that file shows its log again.
+    void updateTerminalPresentationsForPath( const QString& filePath );
     CommanderResult runTerminalGuiRequest( CrawlerWidget* crawler, CommanderRequest request );
     QAction* terminalInspectAction_ = nullptr;
     QAction* terminalAutomationAction_ = nullptr;
