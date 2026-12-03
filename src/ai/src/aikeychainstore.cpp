@@ -170,8 +170,8 @@ private:
 };
 } // namespace
 
-std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
+std::shared_ptr<AiKeyStore> detail::createPlatformAiKeyStore()
 {
-    return std::make_unique<KeychainAiKeyStore>();
+    return std::make_shared<KeychainAiKeyStore>();
 }
 } // namespace cilogg::ai

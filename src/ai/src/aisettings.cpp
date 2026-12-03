@@ -2,9 +2,11 @@
 
 #include "aihttpprovider.h"
 
+#include <QHash>
 #include <QSettings>
 
 #include <algorithm>
+#include <deque>
 
 namespace cilogg::ai {
 
@@ -123,37 +125,119 @@ void MemoryAiKeyStore::remove( const QString& slot, Done done )
     done( Status{ {}, true } );
 }
 
-#ifndef CILOGG_HAVE_QTKEYCHAIN
+// One queue of pending operations per slot; the head runs, and starts the next when it is done.
+struct SerializedAiKeyStore::State {
+    using Operation = std::function<void( std::function<void()> finished )>;
+    std::shared_ptr<AiKeyStore> inner;
+    QHash<QString, std::deque<Operation>> queues;
+
+    static void enqueue( const std::shared_ptr<State>& state, const QString& slot,
+                         Operation operation )
+    {
+        auto& queue = state->queues[ slot ];
+        queue.push_back( std::move( operation ) );
+        if ( queue.size() == 1 ) {
+            runHead( state, slot );
+        }
+    }
+
+    static void runHead( const std::shared_ptr<State>& state, const QString& slot )
+    {
+        const auto found = state->queues.find( slot );
+        if ( found == state->queues.end() || found->empty() ) {
+            return;
+        }
+        // A copy: the queue may change while the operation runs (it can finish at once).
+        const auto operation = found->front();
+        operation( [ state, slot ] {
+            auto& queue = state->queues[ slot ];
+            queue.pop_front();
+            if ( queue.empty() ) {
+                state->queues.remove( slot );
+                return;
+            }
+            runHead( state, slot );
+        } );
+    }
+};
+
+SerializedAiKeyStore::SerializedAiKeyStore( std::shared_ptr<AiKeyStore> inner )
+    : state_( std::make_shared<State>() )
+{
+    state_->inner = std::move( inner );
+}
+
+void SerializedAiKeyStore::read( const QString& slot, ReadDone done )
+{
+    const auto state = state_;
+    State::enqueue( state, slot, [ state, slot, done ]( std::function<void()> finished ) {
+        state->inner->read( slot, [ done, finished ]( std::optional<QByteArray> key, Status status ) {
+            done( key, status );
+            finished();
+        } );
+    } );
+}
+
+void SerializedAiKeyStore::write( const QString& slot, const QByteArray& key, Done done )
+{
+    const auto state = state_;
+    State::enqueue( state, slot, [ state, slot, key, done ]( std::function<void()> finished ) {
+        state->inner->write( slot, key, [ done, finished ]( Status status ) {
+            done( status );
+            finished();
+        } );
+    } );
+}
+
+void SerializedAiKeyStore::remove( const QString& slot, Done done )
+{
+    const auto state = state_;
+    State::enqueue( state, slot, [ state, slot, done ]( std::function<void()> finished ) {
+        state->inner->remove( slot, [ done, finished ]( Status status ) {
+            done( status );
+            finished();
+        } );
+    } );
+}
+
 namespace {
-// Without QtKeychain every store of the process shares one in-memory store, so a key kept "until
-// CILogg exits" outlives the preferences dialog that stored it (Codex review of #275).
-class SessionAiKeyStore final : public AiKeyStore {
+// A handle on the process-wide store: every Preferences page and the Ask AI service use the
+// same queues and, without a credential store, the same session memory (Codex review of #275).
+class SharedAiKeyStore final : public AiKeyStore {
 public:
+    explicit SharedAiKeyStore( std::shared_ptr<AiKeyStore> shared )
+        : shared_( std::move( shared ) )
+    {
+    }
     void read( const QString& slot, ReadDone done ) override
     {
-        shared().read( slot, std::move( done ) );
+        shared_->read( slot, std::move( done ) );
     }
     void write( const QString& slot, const QByteArray& key, Done done ) override
     {
-        shared().write( slot, key, std::move( done ) );
+        shared_->write( slot, key, std::move( done ) );
     }
     void remove( const QString& slot, Done done ) override
     {
-        shared().remove( slot, std::move( done ) );
+        shared_->remove( slot, std::move( done ) );
     }
 
 private:
-    static MemoryAiKeyStore& shared()
-    {
-        static MemoryAiKeyStore store;
-        return store;
-    }
+    std::shared_ptr<AiKeyStore> shared_;
 };
 } // namespace
 
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {
-    return std::make_unique<SessionAiKeyStore>();
+    static const std::shared_ptr<AiKeyStore> shared
+        = std::make_shared<SerializedAiKeyStore>( detail::createPlatformAiKeyStore() );
+    return std::make_unique<SharedAiKeyStore>( shared );
+}
+
+#ifndef CILOGG_HAVE_QTKEYCHAIN
+std::shared_ptr<AiKeyStore> detail::createPlatformAiKeyStore()
+{
+    return std::make_shared<MemoryAiKeyStore>();
 }
 #endif
 
