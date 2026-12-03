@@ -26,6 +26,10 @@ struct SerialCaptureWorkerTestAccess {
         w.writeContext_
             = SerialWriteContext{ { "test-owner", 1 }, std::chrono::steady_clock::now(), policy };
     }
+    static QSerialPort* port( SerialCaptureWorker& w )
+    {
+        return w.port_;
+    }
     static void drain( SerialCaptureWorker& w, qint64 n )
     {
         if ( w.port_ )
@@ -203,5 +207,19 @@ struct OwnerFixture {
         return port->sent;
     }
 };
+// Delivers `bytes` to the session's fake port on the worker thread and returns once the worker
+// has read them (the session thread does not run meanwhile).
+inline void receiveOnWorker( StreamSession& session, const QByteArray& bytes )
+{
+    auto done = std::make_shared<std::promise<void>>();
+    auto finished = done->get_future();
+    StreamSessionTestAccess::postWorker( session, [ bytes, done ]( SerialCaptureWorker& w ) {
+        if ( auto* port
+             = dynamic_cast<FakeSerialPort*>( SerialCaptureWorkerTestAccess::port( w ) ) )
+            port->receive( bytes );
+        done->set_value();
+    } );
+    finished.wait_for( std::chrono::seconds( 10 ) );
+}
 #endif
 } // namespace cilogg_test

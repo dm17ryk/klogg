@@ -98,6 +98,7 @@ public:
 
 private:
     bool onOwner() const;
+    static int boundedReasonLength( const QString& reason );
     Result reject( Status status, const char* reason ) const;
     void freeze( Lifecycle lifecycle, const QString& reason );
 
