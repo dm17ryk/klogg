@@ -105,6 +105,17 @@ def wait_value(read, accept, reason, timeout=60):
         time.sleep(0.05)
 
 
+def error_message(text):
+    """The message of a Commander failure: its first line, without the usage text after it."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("Commander failed:"):
+            line = line[len("Commander failed:"):].strip()
+        if line:
+            return line
+    return ""
+
+
 def exercise_terminal(cli, command, catalog, artifacts):
     commands = catalog["commander"]["commands"]
     options = catalog["commander"]["options"]
@@ -149,13 +160,14 @@ def exercise_terminal(cli, command, catalog, artifacts):
         reason = next(iter(reasons.values()))
 
         # One over a bound is refused by every transport, never clamped.
-        lines = cli("resize_terminal", "--tab-id", tab, "--columns", "1001", "--rows", "24",
-                    "--endpoint-id", EPOCH["endpoint_id"], "--connection-generation",
-                    EPOCH["connection_generation"], success=False).get("error", "").splitlines()
-        cli_error = lines[-1].strip() if lines else ""
-        mcp_error = command("resize_terminal", dict(mcp_arguments("resize_terminal", tab),
-                                                    columns=1001), success=False).get("error", "")
-        if not cli_error or cli_error not in mcp_error:
+        # The CLI prints the message first and its usage text after it.
+        cli_error = error_message(cli(
+            "resize_terminal", "--tab-id", tab, "--columns", "1001", "--rows", "24",
+            "--endpoint-id", EPOCH["endpoint_id"], "--connection-generation",
+            EPOCH["connection_generation"], success=False).get("error", ""))
+        mcp_error = error_message(command("resize_terminal", dict(
+            mcp_arguments("resize_terminal", tab), columns=1001), success=False).get("error", ""))
+        if not cli_error.startswith("Terminal columns") or cli_error != mcp_error:
             LOG.error("terminal_bound_mismatch cli=%r mcp=%r", cli_error, mcp_error)
             raise ParityError("terminal_bound_mismatch")
 
