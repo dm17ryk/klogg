@@ -265,10 +265,10 @@ TEST_CASE( "TShark's protocol list gives its filter names", "[previewroutes]" )
 TEST_CASE( "Apply warns about dissectors nothing declares", "[previewroutes]" )
 {
     previewroutes::Choices choices;
-    choices.lua = { { "C:/lua/my_proto.lua", { "my_proto" } },
-                    { "C:/lua/other_file.lua", { "other", "other_extra" } },
+    choices.lua = { { "C:/lua/my_proto.lua", { "my_proto" }, {} },
+                    { "C:/lua/other_file.lua", { "other", "other_extra" }, {} },
                     // Declares its name through a variable: nothing to read.
-                    { "C:/lua/dynamic.lua", {} } };
+                    { "C:/lua/dynamic.lua", {}, {} } };
     choices.python = { "python:org.example.alpha/summary" };
     choices.pythonModules = { "python:org.example.alpha/summary" };
     choices.tshark = { "data", "json" };
@@ -475,7 +475,7 @@ TEST_CASE( "Decoder settings offer the known route values", "[previewroutes]" )
         CHECK( items( fallback ) == QStringList{ "user_proto", "pack_proto" } );
         auto* status = dialog.findChild<QLabel*>( "decoderChoicesStatus" );
         REQUIRE( status );
-        CHECK( status->text().contains( "2 from Lua files" ) );
+        CHECK( status->text().contains( "2 from 2 Lua files" ) );
         CHECK( status->text().contains( "1 Python decoder" ) );
     }
     SECTION( "typed text is kept, and the PDML protocol follows the dissector" )
@@ -518,7 +518,9 @@ TEST_CASE( "Decoder settings offer the known route values", "[previewroutes]" )
         // and the text being typed keeps its selection (and so its cursor).
         scripts->setCurrentRow( 0 );
         remove->click();
-        REQUIRE( scripts->count() == 0 );
+        // The pack's Lua file stays listed (#258), read-only.
+        REQUIRE( scripts->count() == 1 );
+        CHECK( scripts->item( 0 )->text().startsWith( "pack_file.lua (pack " ) );
         CHECK( items( fallback ) == QStringList{ "pack_proto" } );
         CHECK( fallback->currentText() == "user_pr" );
         CHECK( fallback->lineEdit()->selectedText() == "ser" );
@@ -562,6 +564,99 @@ TEST_CASE( "Decoder settings offer the known route values", "[previewroutes]" )
         commit( previews, 1, 0, "Pack carrier" );
         commit( previews, 1, 1, "pack_proto" );
         CHECK( previews->item( 1, 2 )->text() == "pack_proto" );
+    }
+}
+
+TEST_CASE( "The Lua list shows the enabled packs' Lua files read-only", "[previewroutes]" )
+{
+    // Issue #258: an enabled pack's Lua (content.lua in the pack store) was loaded and counted
+    // but not listed. The folder outlives the restored settings (see above).
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    RestoreState restore;
+    const auto first = writeFile( dir, "content.lua",
+                                  "local a = Proto('pack_one', 'One')\n"
+                                  "local b = Proto('pack_two', 'Two')\n" );
+    const auto second = writeFile( dir, "extra.lua", "local c = Proto('pack_three', 'Three')\n" );
+    const auto userLua = writeFile( dir, "mine.lua", "local p = Proto('mine', 'Mine')\n" );
+    PreviewManager::instance().setPackPreviews( {} );
+    PreviewDecoderPacks packs;
+    packs.lua = { QVariantMap{ { "id", "org.example.luapack" },
+                               { "files", QStringList{ first, second } } } };
+    packs.luaPacks = { { "org.example.luapack",
+                         QVariantMap{ { "name", "Lua Pack" }, { "version", "1.2.3" } } } };
+    packs.key = "previewroutes-pack-lua-test";
+    PreviewDecoderSettings::instance().setPacks( packs );
+
+    SECTION( "with an empty user list, the pack's rows are listed, counted and not removable" )
+    {
+        REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+            { { "lua", QVariantList{} },
+              { "previewRoutes",
+                QVariantMap{ { "Frame", QVariantMap{ { "dissector", "pack_two" } } } } } } ) );
+        PreviewDecoderSettingsDialog dialog;
+        auto* scripts = dialog.findChild<QListWidget*>( "decoderLuaScripts" );
+        auto* remove = dialog.findChild<QPushButton*>( "decoderRemoveLua" );
+        auto* status = dialog.findChild<QLabel*>( "decoderChoicesStatus" );
+        auto* previews = dialog.findChild<QTableWidget*>( "decoderPreviewRoutes" );
+        REQUIRE( scripts );
+        REQUIRE( remove );
+        REQUIRE( status );
+        REQUIRE( previews );
+        REQUIRE( scripts->count() == 2 );
+        CHECK( scripts->item( 0 )->text() == "content.lua (pack Lua Pack 1.2.3, read-only)" );
+        CHECK( scripts->item( 1 )->text() == "extra.lua (pack Lua Pack 1.2.3, read-only)" );
+        const auto tip = scripts->item( 0 )->toolTip();
+        CHECK( tip.contains( QDir::toNativeSeparators( first ).toHtmlEscaped() ) );
+        CHECK( tip.contains( "It registers: pack_one, pack_two." ) );
+        CHECK( tip.contains( "Plugins and Packs" ) );
+        // The footer counts the rows shown.
+        CHECK( status->text().contains( "3 from 2 Lua files" ) );
+        // Remove selected is disabled for a pack's row, and does nothing if clicked anyway.
+        scripts->setCurrentRow( 0 );
+        CHECK_FALSE( remove->isEnabled() );
+        remove->click();
+        CHECK( scripts->count() == 2 );
+        // The route's dissector shows the pack file it comes from, in the cell and the drop-down.
+        CHECK( previews->item( 0, 1 )->toolTip().contains( "Lua Pack 1.2.3" ) );
+        CHECK( previews->item( 0, 1 )->toolTip().contains( "content.lua" ) );
+        auto* combo = editor( previews, 0, 1 );
+        const auto index = combo->findText( "pack_three" );
+        REQUIRE( index >= 0 );
+        CHECK( combo->itemData( index, Qt::ToolTipRole ).toString().contains( "extra.lua" ) );
+        CHECK( combo->itemData( index, Qt::ToolTipRole ).toString().contains( "Lua Pack" ) );
+        // Apply saves no pack file as the user's.
+        auto* buttons = dialog.findChild<QDialogButtonBox*>();
+        REQUIRE( buttons );
+        buttons->button( QDialogButtonBox::Apply )->click();
+        CHECK( PreviewDecoderSettings::instance().configuration().value( "lua" ).toList().isEmpty() );
+        CHECK( scripts->count() == 2 );
+    }
+    SECTION( "the user's rows come first and stay removable" )
+    {
+        REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+            { { "lua", QVariantList{ userLua } } } ) );
+        PreviewDecoderSettingsDialog dialog;
+        auto* scripts = dialog.findChild<QListWidget*>( "decoderLuaScripts" );
+        auto* remove = dialog.findChild<QPushButton*>( "decoderRemoveLua" );
+        auto* status = dialog.findChild<QLabel*>( "decoderChoicesStatus" );
+        REQUIRE( scripts );
+        REQUIRE( remove );
+        REQUIRE( status );
+        REQUIRE( scripts->count() == 3 );
+        CHECK( scripts->item( 0 )->text() == userLua );
+        CHECK( status->text().contains( "4 from 3 Lua files" ) );
+        scripts->setCurrentRow( 2 );
+        CHECK_FALSE( remove->isEnabled() );
+        scripts->setCurrentRow( 0 );
+        CHECK( remove->isEnabled() );
+        remove->click();
+        REQUIRE( scripts->count() == 2 );
+        CHECK( status->text().contains( "3 from 2 Lua files" ) );
+        auto* buttons = dialog.findChild<QDialogButtonBox*>();
+        REQUIRE( buttons );
+        buttons->button( QDialogButtonBox::Apply )->click();
+        CHECK( PreviewDecoderSettings::instance().configuration().value( "lua" ).toList().isEmpty() );
     }
 }
 

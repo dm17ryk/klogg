@@ -3064,7 +3064,7 @@
             },
             {
               "id": "UT02a2",
-              "status": "in_review",
+              "status": "completed",
               "scope": "Attach to the checked serial owner (bounded RX bridge, StreamSession state/page/resize).",
               "issue": "https://github.com/dm17ryk/klogg/issues/273",
               "evidence": [
@@ -3073,7 +3073,12 @@
                 "../../tests/packaging/test_shared_serial_writer_gate.py"
               ],
               "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: 8 [terminal][UT02a][serial] cases RED with the worker attachment disabled (8/8 failed at the attach wait), then GREEN; with all [serial] and [D01c-owner] cases 73 pass; full unit suite 729 cases and UI suite 375 cases pass; gate script tests 11 pass (3 new RED first); terminal tests 47 pass.",
-              "pullRequest": "https://github.com/dm17ryk/klogg/pull/281"
+              "integrationState": "merged",
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/281",
+              "testedHead": "234609136197876011f0d4168578cf49bc32f59d",
+              "mergeCommit": "069ae1d3e4322c3f8897461ba9ff7e982d9b0714",
+              "review": "Independent fresh-context review of 5feba41 (2 P2 fixed: raw RX admitted before the capture write; multi-delivery and stale-notice tests) and Codex (page fencing by attachment id fixed); Codex clean on the merged head.",
+              "ci": "28/28 jobs green including Mac arm64; the flags-ON gate timed out an existing D01c backpressure test on attempt 1 (issue https://github.com/dm17ryk/klogg/issues/283) and passed on re-run."
             },
             {
               "id": "UT02a3",
@@ -3086,7 +3091,7 @@
                 "../../tests/ui/terminalscreenview_test.cpp",
                 "../../tests/mcp/workbench_terminal.py"
               ],
-              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: cilogg_tests [UT02a],[commander] 65 cases and cilogg_itests [UT02a] 3 GUI cases pass on a fake serial port (offscreen); full unit suite 729 and UI suite 375 cases passed before the last master merge; tests/mcp parity unit tests pass. The CLI/MCP/Python parity case runs in CI (G03 and UT02 tasks).",
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: cilogg_tests [UT02a],[commander] 65 cases and cilogg_itests [UT02a] 3 GUI cases pass on a fake serial port (offscreen); full unit suite 729 and UI suite 375 cases passed before the latest master merge; tests/mcp parity unit tests pass. The CLI/native-MCP/Python parity case runs in CI (G03 and UT02 tasks).",
               "limitations": [
                 "Native GUI focus, IME and installed-package acceptance are not run (offscreen only).",
                 "Typing, replies, canonical raw events and the derived transcript remain later work (UT03, formal UT02)."
