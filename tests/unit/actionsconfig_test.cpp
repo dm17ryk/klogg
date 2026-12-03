@@ -625,6 +625,16 @@ TEST_CASE( "The public schema accepts capture placeholders in a response's hex p
     CHECK( responseHex.match( "AA ${1} {name} BB" ).hasMatch() );
     CHECK( responseHex.match( "AA BB" ).hasMatch() );
     CHECK_FALSE( responseHex.match( "AA ZZ" ).hasMatch() );
+    // Every form the decoder reads (Codex review of #277): an odd digit count, 0x, _ between
+    // bytes; nothing but 0x, or no digit at all, is not hex.
+    for ( const auto* accepted : { "ABC", "0x0102", "01_02", "A${1}", "  01 02  " } ) {
+        INFO( accepted );
+        CHECK( responseHex.match( QString::fromLatin1( accepted ) ).hasMatch() );
+    }
+    for ( const auto* refused : { "0x", "", "  ", "__", "0xZZ" } ) {
+        INFO( refused );
+        CHECK_FALSE( responseHex.match( QString::fromLatin1( refused ) ).hasMatch() );
+    }
     const QRegularExpression plainHex(
         defs.value( "hexString" ).toObject().value( "pattern" ).toString() );
     CHECK_FALSE( plainHex.match( "AA ${1}" ).hasMatch() );
