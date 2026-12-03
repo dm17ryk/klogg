@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -82,25 +83,69 @@ void setError( QString* errorMessage, const QString& message )
     }
 }
 
+// A process step's fields (#259b), every one written, so equal steps serialize the same.
+void processStepToVariantMap( const ResponseProcessStep& process, QVariantMap* map )
+{
+    map->insert( QStringLiteral( "program" ), process.program );
+    map->insert( QStringLiteral( "arguments" ), process.arguments );
+    map->insert( QStringLiteral( "working_directory" ), process.workingDirectory );
+    map->insert( QStringLiteral( "wait" ), process.wait );
+    map->insert( QStringLiteral( "timeout_ms" ), process.timeoutMs );
+    map->insert( QStringLiteral( "capture" ), process.capture );
+    map->insert( QStringLiteral( "capture_stderr" ), process.captureStderr );
+    map->insert( QStringLiteral( "filter" ),
+                 QVariantMap{ { QStringLiteral( "pattern" ), process.filter.pattern },
+                              { QStringLiteral( "invert" ), process.filter.invert },
+                              { QStringLiteral( "case_insensitive" ),
+                                process.filter.caseInsensitive },
+                              { QStringLiteral( "group" ), process.filter.group } } );
+    map->insert( QStringLiteral( "stop_on_failure" ), process.stopOnFailure );
+}
+
+// The fields of a process step map, each with its default when absent.
+ResponseProcessStep processStepFromVariantMap( const QVariantMap& map )
+{
+    ResponseProcessStep process;
+    process.program = map.value( QStringLiteral( "program" ) ).toString();
+    for ( const auto& argument : map.value( QStringLiteral( "arguments" ) ).toList() ) {
+        process.arguments.append( argument.toString() );
+    }
+    process.workingDirectory = map.value( QStringLiteral( "working_directory" ) ).toString();
+    process.wait = map.value( QStringLiteral( "wait" ), true ).toBool();
+    process.timeoutMs
+        = map.value( QStringLiteral( "timeout_ms" ), ResponseProcessStep::DefaultTimeoutMs )
+              .toInt();
+    process.capture = map.value( QStringLiteral( "capture" ), false ).toBool();
+    process.captureStderr = map.value( QStringLiteral( "capture_stderr" ), false ).toBool();
+    const auto filter = map.value( QStringLiteral( "filter" ) ).toMap();
+    process.filter.pattern = filter.value( QStringLiteral( "pattern" ) ).toString();
+    process.filter.invert = filter.value( QStringLiteral( "invert" ), false ).toBool();
+    process.filter.caseInsensitive
+        = filter.value( QStringLiteral( "case_insensitive" ), false ).toBool();
+    process.filter.group = filter.value( QStringLiteral( "group" ) ).toString();
+    process.stopOnFailure = map.value( QStringLiteral( "stop_on_failure" ), false ).toBool();
+    return process;
+}
+
 void normalizeResponseAction( ResponseActionDefinition* responseAction )
 {
     if ( responseAction == nullptr ) {
         return;
     }
 
-    // A step that names a pack action stays while no enabled pack has it (E16c3); an inline step
-    // runs no action, so it has no action id to lose.
+    // A step that names a pack action stays while no enabled pack has it (E16c3); an inline or a
+    // process step runs no action, so it has no action id to lose.
     responseAction->steps.erase(
         std::remove_if( responseAction->steps.begin(), responseAction->steps.end(),
                         []( const ResponseActionStep& step ) {
-                            return !step.isInline() && step.actionId < 0
+                            return step.runsAction() && step.actionId < 0
                                    && step.packAction.isEmpty();
                         } ),
         responseAction->steps.end() );
 
     const auto hasActionStep
         = std::any_of( responseAction->steps.cbegin(), responseAction->steps.cend(),
-                       []( const ResponseActionStep& step ) { return !step.isInline(); } );
+                       []( const ResponseActionStep& step ) { return step.runsAction(); } );
     if ( !hasActionStep && responseAction->hasActionId && responseAction->actionId >= 0 ) {
         responseAction->steps.push_back( { responseAction->actionId, 0 } );
     }
@@ -113,13 +158,16 @@ void normalizeResponseAction( ResponseActionDefinition* responseAction )
 
     // Each kind keeps only what it uses, so two equal responses compare and serialize the same.
     for ( auto& step : responseAction->steps ) {
-        if ( step.isInline() ) {
+        if ( !step.runsAction() ) {
             step.actionId = -1;
             step.parameters.clear();
             step.packAction.clear();
         }
-        else {
+        if ( !step.isInline() ) {
             step.inlineAction = {};
+        }
+        if ( !step.isProcess() ) {
+            step.process = {};
         }
     }
 
@@ -1164,6 +1212,95 @@ bool validateResponseInlineStep( const QString& name, const ActionSequence& sequ
     return validateActionDefinition( inlineAction, errorMessage );
 }
 
+bool validateResponseProcessStep( const ResponseProcessStep& process, QString* errorMessage )
+{
+    if ( process.program.trimmed().isEmpty() ) {
+        setError( errorMessage, QStringLiteral( "Response process step needs a program." ) );
+        return false;
+    }
+    if ( process.timeoutMs < 0 ) {
+        setError( errorMessage,
+                  QStringLiteral( "Response process step timeout must be non-negative." ) );
+        return false;
+    }
+    if ( !process.filter.pattern.isEmpty() ) {
+        const QRegularExpression regex( process.filter.pattern );
+        if ( !regex.isValid() ) {
+            setError( errorMessage,
+                      QStringLiteral( "Response process step filter is not a valid regular "
+                                      "expression: %1" )
+                          .arg( regex.errorString() ) );
+            return false;
+        }
+    }
+    return true;
+}
+
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QString& line,
+                                 QString* kept )
+{
+    if ( filter.pattern.isEmpty() ) {
+        if ( kept != nullptr ) {
+            *kept = line;
+        }
+        return true;
+    }
+    const QRegularExpression regex( filter.pattern,
+                                    filter.caseInsensitive
+                                        ? QRegularExpression::CaseInsensitiveOption
+                                        : QRegularExpression::NoPatternOption );
+    const auto match = regex.match( line );
+    // An inverted filter keeps the lines it does not match, so there is no group to take.
+    if ( filter.invert ) {
+        if ( match.hasMatch() ) {
+            return false;
+        }
+        if ( kept != nullptr ) {
+            *kept = line;
+        }
+        return true;
+    }
+    if ( !match.hasMatch() ) {
+        return false;
+    }
+    if ( kept != nullptr ) {
+        const auto group = filter.group.trimmed();
+        bool numbered = false;
+        const auto number = group.toInt( &numbered );
+        *kept = group.isEmpty() ? line
+                : numbered      ? match.captured( number )
+                                : match.captured( group );
+    }
+    return true;
+}
+
+QString resolveResponseProcessText( const QString& text, const QMap<QString, QString>& values,
+                                    QStringList* missing )
+{
+    static const QRegularExpression placeholder( QStringLiteral( R"(\$\{([^}]+)\})" ) );
+    QString result;
+    qsizetype cursor = 0;
+    auto match = placeholder.match( text );
+    while ( match.hasMatch() ) {
+        result += text.mid( cursor, match.capturedStart() - cursor );
+        const auto key = match.captured( 1 ).trimmed();
+        const auto value = values.constFind( key );
+        if ( value == values.constEnd() ) {
+            if ( missing != nullptr && !missing->contains( key ) ) {
+                missing->push_back( key );
+            }
+            result += match.captured( 0 );
+        }
+        else {
+            result += value.value();
+        }
+        cursor = match.capturedEnd();
+        match = placeholder.match( text, cursor );
+    }
+    result += text.mid( cursor );
+    return result;
+}
+
 bool validateResponseDefinition( const ResponseDefinition& response, QString* errorMessage )
 {
     if ( response.name.trimmed().isEmpty() ) {
@@ -1188,7 +1325,7 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
     for ( const auto& step : steps ) {
         // A step that names a configuration pack's action no enabled pack has runs nothing
         // (E16c3); the actions manager says which.
-        if ( !step.isInline() && step.actionId < 0 && step.packAction.isEmpty() ) {
+        if ( step.runsAction() && step.actionId < 0 && step.packAction.isEmpty() ) {
             setError( errorMessage, QStringLiteral( "Response linked action id is invalid." ) );
             return false;
         }
@@ -1201,6 +1338,9 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
             if ( !validateResponseInlineStep( response.name, step.inlineAction, errorMessage ) ) {
                 return false;
             }
+        }
+        if ( step.isProcess() && !validateResponseProcessStep( step.process, errorMessage ) ) {
+            return false;
         }
     }
 
@@ -1237,18 +1377,33 @@ void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses )
 
 QString responseStepKindToString( ResponseStepKind kind )
 {
-    return kind == ResponseStepKind::Inline ? QStringLiteral( "inline" )
-                                            : QStringLiteral( "action" );
+    switch ( kind ) {
+    case ResponseStepKind::Inline:
+        return QStringLiteral( "inline" );
+    case ResponseStepKind::Process:
+        return QStringLiteral( "process" );
+    case ResponseStepKind::Action:
+        break;
+    }
+    return QStringLiteral( "action" );
 }
 
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
 {
     const auto normalized = text.trimmed().toLower();
-    const bool inlineKind = normalized == QLatin1String( "inline" );
     if ( ok != nullptr ) {
-        *ok = inlineKind || normalized == QLatin1String( "action" );
+        *ok = true;
     }
-    return inlineKind ? ResponseStepKind::Inline : ResponseStepKind::Action;
+    if ( normalized == QLatin1String( "inline" ) ) {
+        return ResponseStepKind::Inline;
+    }
+    if ( normalized == QLatin1String( "process" ) ) {
+        return ResponseStepKind::Process;
+    }
+    if ( ok != nullptr ) {
+        *ok = normalized == QLatin1String( "action" );
+    }
+    return ResponseStepKind::Action;
 }
 
 QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefinition& response )
@@ -1273,21 +1428,62 @@ void syncResponseActionId( ResponseActionDefinition* response )
     }
     const auto first
         = std::find_if( response->steps.cbegin(), response->steps.cend(),
-                        []( const ResponseActionStep& step ) { return !step.isInline(); } );
+                        []( const ResponseActionStep& step ) { return step.runsAction(); } );
     response->hasActionId = first != response->steps.cend();
     response->actionId = response->hasActionId ? first->actionId : -1;
 }
 
 bool responseNeedsStepKinds( const ResponseDefinition& response )
 {
+    if ( response.response.skipIfRunning ) {
+        return true;
+    }
     const auto steps = effectiveResponseSteps( response.response );
     for ( qsizetype index = 0; index < steps.size(); ++index ) {
         const auto& step = steps.at( index );
-        if ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) {
+        if ( step.isProcess() || ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) ) {
             return true;
         }
     }
     return false;
+}
+
+QStringList responseProcessPrograms( const ResponseDefinition& response )
+{
+    QStringList programs;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( step.isProcess() ) {
+            programs.append( step.process.program );
+        }
+    }
+    return programs;
+}
+
+QString responseProcessFingerprint( const ResponseDefinition& response )
+{
+    // Each part is length-prefixed, so no two different step lists hash the same text.
+    QByteArray text;
+    const auto add = [ &text ]( const QString& part ) {
+        const auto bytes = part.toUtf8();
+        text += QByteArray::number( bytes.size() ) + ':' + bytes;
+    };
+    bool any = false;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        any = true;
+        add( QStringLiteral( "step" ) );
+        add( step.process.program );
+        add( QString::number( step.process.arguments.size() ) );
+        for ( const auto& argument : step.process.arguments ) {
+            add( argument );
+        }
+        add( step.process.workingDirectory );
+    }
+    return any ? QString::fromLatin1(
+                     QCryptographicHash::hash( text, QCryptographicHash::Sha256 ).toHex() )
+               : QString{};
 }
 
 int actionsFileVersionFor( const QVector<ResponseDefinition>& responses )
@@ -1394,13 +1590,13 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
         legacyInline = allSteps.front().inlineAction;
         allSteps.removeFirst();
     }
-    const bool hasInlineStep
+    const bool hasOtherStep
         = legacyInline.has_value()
           || std::any_of( allSteps.cbegin(), allSteps.cend(),
-                          []( const ResponseActionStep& step ) { return step.isInline(); } );
+                          []( const ResponseActionStep& step ) { return !step.runsAction(); } );
 
     QVariantMap responseAction;
-    if ( response.response.hasActionId && !hasInlineStep ) {
+    if ( response.response.hasActionId && !hasOtherStep ) {
         responseAction.insert( QStringLiteral( "action_id" ), response.response.actionId );
     }
     QVariantList steps;
@@ -1412,6 +1608,11 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
         stepMap.insert( QStringLiteral( "delay_ms" ), step.delayMs );
         if ( step.isInline() ) {
             stepMap.insert( QStringLiteral( "action" ), sequenceMap( step.inlineAction ) );
+            steps.push_back( stepMap );
+            continue;
+        }
+        if ( step.isProcess() ) {
+            processStepToVariantMap( step.process, &stepMap );
             steps.push_back( stepMap );
             continue;
         }
@@ -1431,6 +1632,11 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     responseAction.insert( QStringLiteral( "snapshot" ), response.response.snapshot );
     responseAction.insert( QStringLiteral( "stop_communication" ),
                            response.response.stopCommunication );
+    // Only when set: older CILogg warns about a key it does not know (a pack takes that as an
+    // error), and a response without it is written as before.
+    if ( response.response.skipIfRunning ) {
+        responseAction.insert( QStringLiteral( "skip_if_running" ), true );
+    }
     if ( legacyInline ) {
         responseAction.insert( QStringLiteral( "action" ), sequenceMap( *legacyInline ) );
     }
@@ -1610,6 +1816,9 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
                           QStringLiteral( "Invalid response inline step action type." ) );
             }
         }
+        else if ( step.isProcess() ) {
+            step.process = processStepFromVariantMap( stepMap );
+        }
         else {
             step.actionId = stepMap.value( QStringLiteral( "action_id" ), -1 ).toInt();
             step.parameters = stepMap.value( QStringLiteral( "parameters" ) ).toMap();
@@ -1627,6 +1836,8 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     response.response.snapshot = responseAction.value( QStringLiteral( "snapshot" ), false ).toBool();
     response.response.stopCommunication
         = responseAction.value( QStringLiteral( "stop_communication" ), false ).toBool();
+    response.response.skipIfRunning
+        = responseAction.value( QStringLiteral( "skip_if_running" ), false ).toBool();
 
     const auto inlineActionMap = responseAction.value( QStringLiteral( "action" ) ).toMap();
     if ( !inlineActionMap.isEmpty() ) {

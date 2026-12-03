@@ -900,15 +900,32 @@ class KloggApp : public QApplication {
             return commanderSuccess();
         }
 
+        // #259b: "approve_processes": true in the payload (the CLI's --approve-processes) approves
+        // the programs the response's process steps start, as the Edit Response question does;
+        // without it such a response runs none of its steps until they are approved.
+        const auto approveSavedProcesses = [ &request ]( int id ) {
+            if ( !request.definitionPayload.value( QStringLiteral( "approve_processes" ) ).toBool() ) {
+                return;
+            }
+            if ( const auto* saved = ActionsManager::instance().findResponseById( id ) ) {
+                ActionsManager::instance().approveProcesses( *saved );
+            }
+        };
+
         if ( request.action == CommanderAction::CreateResponse ) {
             QString errorMessage;
-            const auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
+            auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
             if ( !errorMessage.isEmpty() ) {
                 return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
+            }
+            // The id it gets, to approve its programs by.
+            if ( response.id <= 0 ) {
+                response.id = ActionsManager::instance().nextResponseId();
             }
             if ( !ActionsManager::instance().createResponse( response, &errorMessage ) ) {
                 return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
             }
+            approveSavedProcesses( response.id );
             return commanderSuccess();
         }
 
@@ -925,6 +942,7 @@ class KloggApp : public QApplication {
             if ( !ActionsManager::instance().updateResponse( *request.entityId, response, &errorMessage ) ) {
                 return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
             }
+            approveSavedProcesses( *request.entityId );
             return commanderSuccess();
         }
 

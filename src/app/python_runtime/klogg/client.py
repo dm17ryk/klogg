@@ -643,6 +643,14 @@ def _entity(value: Union[int, str]) -> Dict[str, Any]:
     return {"entityId": int(value)}
 
 
+def _with_approval(definition: Dict[str, Any], approve_processes: bool) -> Dict[str, Any]:
+    """A response definition with "approve_processes": true when asked (#259b); the caller's
+    dict is not changed."""
+    if not approve_processes:
+        return definition
+    return {**definition, "approve_processes": True}
+
+
 def _pane_selector(pane_id: Optional[str], window_index: Optional[int],
                    pane_index: Optional[int]) -> Dict[str, Any]:
     """A pane by id (any window) or by layout-order index in a window (the active one by default)."""
@@ -1128,13 +1136,20 @@ class Application:
     def delete_action(self, action_id: Union[int, str]) -> Dict[str, Any]:
         return _get_client().command("delete_action", **_entity(action_id))
 
-    def create_response(self, definition: Dict[str, Any]) -> Dict[str, Any]:
-        return _get_client().command("create_response", definitionPayload=definition)
+    # approve_processes (#259b): allow the programs the response's process steps start; without
+    # it such a response runs none of its steps until they are approved (Edit Response asks).
+    def create_response(self, definition: Dict[str, Any],
+                        approve_processes: bool = False) -> Dict[str, Any]:
+        return _get_client().command("create_response",
+                                     definitionPayload=_with_approval(definition,
+                                                                      approve_processes))
 
     def update_response(self, response_id: Union[int, str],
-                        definition: Dict[str, Any]) -> Dict[str, Any]:
+                        definition: Dict[str, Any],
+                        approve_processes: bool = False) -> Dict[str, Any]:
         return _get_client().command("update_response", **_entity(response_id),
-                                     definitionPayload=definition)
+                                     definitionPayload=_with_approval(definition,
+                                                                      approve_processes))
 
     def delete_response(self, response_id: Union[int, str]) -> Dict[str, Any]:
         return _get_client().command("delete_response", **_entity(response_id))

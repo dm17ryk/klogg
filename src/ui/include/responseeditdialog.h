@@ -59,6 +59,7 @@ class ResponseEditDialog : public QDialog {
     QCheckBox* timestampCheck_ = nullptr;
     QCheckBox* snapshotCheck_ = nullptr;
     QCheckBox* stopCommunicationCheck_ = nullptr;
+    QCheckBox* skipIfRunningCheck_ = nullptr;
     QVector<ResponseActionStep> steps_;
     bool syncingLiteralEditors_ = false;
 };

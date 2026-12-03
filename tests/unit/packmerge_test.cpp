@@ -20,8 +20,11 @@
 #include <functional>
 #include <tuple>
 
+#include "actionsmanager.h"
 #include "packcanonical.h"
 #include "packmerge.h"
+#include "persistentinfo.h"
+#include "pluginsandpacks.h"
 #include "packstore.h"
 #include "pluginmanager.h"
 
@@ -981,6 +984,88 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
     QString refused;
     CHECK( packcanonical::fromActions( withSteps( mixed, 6 ), &refused ).isEmpty() );
     CHECK( refused.contains( "version" ) );
+}
+
+TEST_CASE( "Pack actions files take process response steps, and such a pack asks for trust",
+           "[packmerge][E16]" )
+{
+    // #259b: a process step starts a program, so it runs no action of the file either.
+    const auto withSteps = []( const QJsonArray& steps, bool skip ) {
+        return actionsJson( [ &steps, skip ]( QJsonObject& root ) {
+            root[ "version" ] = 5;
+            auto responses = root[ "responses" ].toArray();
+            auto item = responses.first().toObject();
+            QJsonObject run{ { "steps", steps } };
+            if ( skip ) {
+                run[ "skip_if_running" ] = true;
+            }
+            item[ "response" ] = run;
+            responses[ 0 ] = item;
+            root[ "responses" ] = responses;
+        } );
+    };
+    const QJsonObject processStep{ { "kind", "process" },
+                                   { "program", "notify" },
+                                   { "arguments", QJsonArray{ "${port}", "two words" } },
+                                   { "wait", false },
+                                   { "delay_ms", 10 } };
+    const QJsonArray steps{ QJsonObject{ { "kind", "action" }, { "action_id", 3 } }, processStep };
+    QString error;
+    const auto files = packcanonical::fromActions( withSteps( steps, true ), &error );
+    INFO( error.toStdString() );
+    REQUIRE( error.isEmpty() );
+    const auto json = packcanonical::toActions( files, &error );
+    REQUIRE( error.isEmpty() );
+    const auto back = QJsonDocument::fromJson( json ).object();
+    CHECK( back.value( "version" ) == 5 );
+    const auto run = listed( back, "responses", 3 ).value( "response" ).toObject();
+    CHECK( run.value( "steps" ) == QJsonValue( steps ) );
+    CHECK( run.value( "skip_if_running" ).toBool() );
+    // skip_if_running alone also needs version 5.
+    const auto skipOnly = packcanonical::fromActions(
+        withSteps( { QJsonObject{ { "action_id", 3 } } }, true ) );
+    REQUIRE( !skipOnly.isEmpty() );
+    CHECK( QJsonDocument::fromJson( packcanonical::toActions( skipOnly ) ).object().value( "version" )
+           == 5 );
+
+    // A process step needs its program and names no action.
+    const QVector<std::pair<const char*, QJsonArray>> bad{
+        { "a process step without a program", { QJsonObject{ { "kind", "process" } } } },
+        { "a process step with an action",
+          { QJsonObject{ { "kind", "process" }, { "program", "p" }, { "action_id", 3 } } } },
+    };
+    for ( const auto& [ why, badSteps ] : bad ) {
+        INFO( why );
+        QString refused;
+        CHECK( packcanonical::fromActions( withSteps( badSteps, false ), &refused ).isEmpty() );
+        CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
+    }
+
+    // The trust prompt: Lua, Python decoders, or responses that start programs.
+    CHECK_FALSE( pluginsui::packNeedsTrust( { "actions", "previews" }, {} ) );
+    CHECK( pluginsui::packNeedsTrust( { "actions" }, { "Notify: notify" } ) );
+    CHECK( pluginsui::packNeedsTrust( { "lua" }, {} ) );
+    CHECK( pluginsui::packNeedsTrust( { "python_decoders" }, {} ) );
+    ResponseDefinition starting;
+    starting.id = 3;
+    starting.name = QStringLiteral( "Notify" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.process.program = QStringLiteral( "notify" );
+    starting.response.steps = { step, step };
+    CHECK( pluginsui::packProgramLines( { starting } )
+           == QStringList{ QStringLiteral( "Notify: notify, notify" ) } );
+    // A trusted pack's programs count as approved while they stay the same.
+    auto& manager = ActionsManager::instance();
+    const auto packId = QStringLiteral( "test.process-trust" );
+    CHECK( manager.unapprovedPackProcesses( packId, { starting } ).size() == 1 );
+    manager.approvePackProcesses( packId, { starting } );
+    CHECK( manager.unapprovedPackProcesses( packId, { starting } ).isEmpty() );
+    auto changed = starting;
+    changed.response.steps[ 1 ].process.arguments = { QStringLiteral( "--more" ) };
+    CHECK( manager.unapprovedPackProcesses( packId, { changed } ).size() == 1 );
+    PersistentInfo::getSettings( app_settings{} )
+        .remove( QStringLiteral( "Actions/processApprovals/pack/%1" ).arg( packId ) );
 }
 
 TEST_CASE( "Pack items merge item by item and field by field", "[packmerge][E16]" )

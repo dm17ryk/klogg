@@ -77,6 +77,24 @@ int packItemId( QSettings& settings, const QString& packId, bool response, int l
     return next;
 }
 
+// Where the approval of a response's programs is kept (#259b).
+QString processApprovalKey( int responseId )
+{
+    return QStringLiteral( "Actions/processApprovals/%1" ).arg( responseId );
+}
+
+QString packProcessApprovalKey( const QString& packId, int localId )
+{
+    return QStringLiteral( "Actions/processApprovals/pack/%1/%2" ).arg( packId ).arg( localId );
+}
+
+bool approvalHolds( const QString& key, const ResponseDefinition& response )
+{
+    const auto fingerprint = responseProcessFingerprint( response );
+    return fingerprint.isEmpty()
+           || PersistentInfo::getSettings( app_settings{} ).value( key ).toString() == fingerprint;
+}
+
 // "<pack-id>/<local-id>" -> its parts; nothing when it is not one.
 std::optional<std::pair<QString, int>> splitNamespacedId( const QString& text )
 {
@@ -114,10 +132,11 @@ bool ActionsManager::validateResponseLinks( const ResponseDefinition& response,
     // The user's actions and the listed packs' (a response of the user's may run a pack action).
     // A step that names a pack action no enabled pack has stays as it is (it runs nothing until
     // that pack is enabled, as after an import), so the response can still be edited.
-    // An inline step sends its own sequence, so it links to nothing (#259).
+    // An inline step sends its own sequence, and a process step starts a program, so they link to
+    // nothing (#259).
     bool hasActionStep = false;
     for ( const auto& step : response.response.steps ) {
-        if ( step.isInline() ) {
+        if ( !step.runsAction() ) {
             continue;
         }
         hasActionStep = true;
@@ -164,7 +183,7 @@ QStringList ActionsManager::linkPackSteps( ResponseDefinition* response ) const
     QStringList missing;
     auto& run = response->response;
     for ( auto& step : run.steps ) {
-        if ( step.isInline() ) {
+        if ( !step.runsAction() ) {
             continue;
         }
         if ( !step.packAction.isEmpty() ) {
@@ -179,7 +198,7 @@ QStringList ActionsManager::linkPackSteps( ResponseDefinition* response ) const
         }
     }
     if ( std::any_of( run.steps.cbegin(), run.steps.cend(),
-                      []( const ResponseActionStep& step ) { return !step.isInline(); } ) ) {
+                      []( const ResponseActionStep& step ) { return step.runsAction(); } ) ) {
         syncResponseActionId( &run );
     }
     return missing;
@@ -474,7 +493,7 @@ bool ActionsManager::deleteAction( int id, QString* errorMessage )
         response.response.steps.erase(
             std::remove_if( response.response.steps.begin(), response.response.steps.end(),
                             [ id ]( const ResponseActionStep& step ) {
-                                return !step.isInline() && step.actionId == id;
+                                return step.runsAction() && step.actionId == id;
                             } ),
             response.response.steps.end() );
         syncResponseActionId( &response.response );
@@ -625,6 +644,8 @@ bool ActionsManager::deleteResponse( int id, QString* errorMessage )
         return false;
     }
 
+    // A new response may get this id: it asks again before it starts programs (#259b).
+    PersistentInfo::getSettings( app_settings{} ).remove( processApprovalKey( id ) );
     responses_ = std::move( updatedResponses );
     Q_EMIT responsesChanged();
     return true;
@@ -754,7 +775,7 @@ void ActionsManager::applyPackItems()
                 run.actionId = relink( run.actionId );
             }
             for ( auto& step : run.steps ) {
-                if ( step.isInline() ) {
+                if ( !step.runsAction() ) {
                     continue;
                 }
                 step.actionId = relink( step.actionId );
@@ -942,7 +963,7 @@ std::optional<int> ActionsManager::copyPackResponse( int id, QString* errorMessa
         run.actionId = copyLink( run.actionId );
     }
     for ( auto& step : run.steps ) {
-        if ( step.isInline() ) {
+        if ( !step.runsAction() ) {
             continue;
         }
         step.actionId = copyLink( step.actionId );
@@ -974,4 +995,59 @@ std::optional<int> ActionsManager::copyPackResponse( int id, QString* errorMessa
     }
     Q_EMIT responsesChanged();
     return response.id;
+}
+
+bool ActionsManager::processesApproved( const ResponseDefinition& response ) const
+{
+    if ( responseProcessFingerprint( response ).isEmpty() ) {
+        return true;
+    }
+    if ( response.id >= PackItemIdBase ) {
+        // A pack's response: approved when the user trusted the pack with these programs.
+        const auto* listed = packResponse( response.id );
+        return listed != nullptr
+               && approvalHolds( packProcessApprovalKey( listed->packId, listed->localId ),
+                                 response );
+    }
+    return approvalHolds( processApprovalKey( response.id ), response );
+}
+
+void ActionsManager::approveProcesses( const ResponseDefinition& response )
+{
+    const auto fingerprint = responseProcessFingerprint( response );
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    if ( fingerprint.isEmpty() ) {
+        settings.remove( processApprovalKey( response.id ) );
+        return;
+    }
+    settings.setValue( processApprovalKey( response.id ), fingerprint );
+    LOG_INFO << "Response processes approved id=" << response.id
+             << " programs=" << responseProcessPrograms( response ).join( ", " ).toStdString();
+}
+
+void ActionsManager::approvePackProcesses( const QString& packId,
+                                           const QVector<ResponseDefinition>& responses )
+{
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    for ( const auto& response : responses ) {
+        const auto fingerprint = responseProcessFingerprint( response );
+        if ( !fingerprint.isEmpty() ) {
+            settings.setValue( packProcessApprovalKey( packId, response.id ), fingerprint );
+            LOG_INFO << "Pack response processes approved pack=" << packId.toStdString()
+                     << " local=" << response.id;
+        }
+    }
+}
+
+QVector<ResponseDefinition>
+ActionsManager::unapprovedPackProcesses( const QString& packId,
+                                         const QVector<ResponseDefinition>& responses ) const
+{
+    QVector<ResponseDefinition> unapproved;
+    for ( const auto& response : responses ) {
+        if ( !approvalHolds( packProcessApprovalKey( packId, response.id ), response ) ) {
+            unapproved.append( response );
+        }
+    }
+    return unapproved;
 }

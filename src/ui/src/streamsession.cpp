@@ -812,7 +812,8 @@ void StreamSession::handleIncomingLine( const QByteArray& lineBytes,
         }
 
         QString errorMessage;
-        if ( !executeResponseDefinition( this, response, match.captures, &errorMessage ) ) {
+        if ( !executeResponseDefinition( this, response, match.captures, &errorMessage,
+                                         match.lineText ) ) {
             LOG_WARNING << "Failed to execute response action for " << response.name.toStdString()
                         << ": " << errorMessage.toStdString();
         }

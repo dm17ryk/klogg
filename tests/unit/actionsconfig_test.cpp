@@ -636,3 +636,291 @@ TEST_CASE( "The public schema accepts capture placeholders in a response's hex p
                .value( "action" ).toObject().value( "$ref" ).toString()
            == "#/$defs/responseSequence" );
 }
+
+namespace {
+ResponseActionStep processStep( const QString& program, const QStringList& arguments )
+{
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.process.program = program;
+    step.process.arguments = arguments;
+    return step;
+}
+
+ResponseDefinition processResponse()
+{
+    ResponseDefinition response;
+    response.id = 31;
+    response.name = QStringLiteral( "runs" );
+    response.match.value = QStringLiteral( "READY" );
+    auto step = processStep( QStringLiteral( "tool.exe" ),
+                             { QStringLiteral( "${port}" ), QStringLiteral( "two words" ) } );
+    step.delayMs = 20;
+    step.process.workingDirectory = QStringLiteral( "C:/work" );
+    step.process.wait = false;
+    step.process.timeoutMs = 1500;
+    step.process.capture = true;
+    step.process.captureStderr = true;
+    step.process.filter.pattern = QStringLiteral( "^OK (\\d+)" );
+    step.process.filter.invert = false;
+    step.process.filter.caseInsensitive = true;
+    step.process.filter.group = QStringLiteral( "1" );
+    step.process.stopOnFailure = true;
+    response.response.steps = { inlineStep( QStringLiteral( "PING" ), 0 ), step };
+    response.response.skipIfRunning = true;
+    return response;
+}
+
+void checkProcessResponse( const ResponseDefinition& response )
+{
+    CHECK( response.response.skipIfRunning );
+    REQUIRE( response.response.steps.size() == 2 );
+    CHECK( response.response.steps.at( 0 ).isInline() );
+    const auto& step = response.response.steps.at( 1 );
+    REQUIRE( step.isProcess() );
+    CHECK_FALSE( step.runsAction() );
+    CHECK( step.actionId == -1 );
+    CHECK( step.delayMs == 20 );
+    CHECK( step.process.program == QStringLiteral( "tool.exe" ) );
+    CHECK( step.process.arguments
+           == QStringList{ QStringLiteral( "${port}" ), QStringLiteral( "two words" ) } );
+    CHECK( step.process.workingDirectory == QStringLiteral( "C:/work" ) );
+    CHECK_FALSE( step.process.wait );
+    CHECK( step.process.timeoutMs == 1500 );
+    CHECK( step.process.capture );
+    CHECK( step.process.captureStderr );
+    CHECK( step.process.filter.pattern == QStringLiteral( "^OK (\\d+)" ) );
+    CHECK_FALSE( step.process.filter.invert );
+    CHECK( step.process.filter.caseInsensitive );
+    CHECK( step.process.filter.group == QStringLiteral( "1" ) );
+    CHECK( step.process.stopOnFailure );
+}
+} // namespace
+
+TEST_CASE( "Process response steps roundtrip through variant maps and actions files (#259b)",
+           "[actionsconfig][actions][responses]" )
+{
+    const auto response = processResponse();
+    CHECK( responseNeedsStepKinds( response ) );
+    QString errorMessage;
+    CHECK( validateResponseDefinition( response, &errorMessage ) );
+
+    const auto map = responseDefinitionToVariantMap( response );
+    const auto run = map.value( QStringLiteral( "response" ) ).toMap();
+    CHECK( run.value( QStringLiteral( "skip_if_running" ) ).toBool() );
+    const auto steps = run.value( QStringLiteral( "steps" ) ).toList();
+    REQUIRE( steps.size() == 2 );
+    const auto stepMap = steps.at( 1 ).toMap();
+    CHECK( stepMap.value( "kind" ) == QStringLiteral( "process" ) );
+    CHECK_FALSE( stepMap.contains( QStringLiteral( "action_id" ) ) );
+    CHECK_FALSE( stepMap.contains( QStringLiteral( "action" ) ) );
+    CHECK( stepMap.value( "program" ) == QStringLiteral( "tool.exe" ) );
+    const auto restored = responseDefinitionFromVariantMap( map, &errorMessage );
+    INFO( errorMessage.toStdString() );
+    REQUIRE( errorMessage.isEmpty() );
+    checkProcessResponse( restored );
+
+    // An actions file with one is version 5, and the parser reads it back without a warning.
+    const auto bytes = ActionsRepository::serialize( {}, { response } );
+    CHECK( QJsonDocument::fromJson( bytes ).object().value( "version" ).toInt() == 5 );
+    CHECK( actionsFileVersionFor( { response } ) == 5 );
+    const auto parsed = ActionsConfigParser().parseJson( bytes );
+    INFO( "errors=" << parsed.errors.join( "; " ).toStdString()
+                    << " warnings=" << parsed.warnings.join( "; " ).toStdString() );
+    REQUIRE( parsed.errors.isEmpty() );
+    REQUIRE( parsed.warnings.isEmpty() );
+    REQUIRE( parsed.responses.size() == 1 );
+    checkProcessResponse( parsed.responses.front() );
+
+    // skip_if_running alone needs version 5 too; without it and process steps a response is 4.
+    auto plain = response;
+    plain.response.steps = { inlineStep( QStringLiteral( "PING" ), 0 ) };
+    CHECK( responseNeedsStepKinds( plain ) );
+    plain.response.skipIfRunning = false;
+    CHECK_FALSE( responseNeedsStepKinds( plain ) );
+    CHECK_FALSE( responseDefinitionToVariantMap( plain )
+                     .value( "response" )
+                     .toMap()
+                     .contains( QStringLiteral( "skip_if_running" ) ) );
+}
+
+TEST_CASE( "A process step's fields default as documented (#259b)", "[actionsconfig][responses]" )
+{
+    const QByteArray payload = R"JSON({"version":5,"actions":[],
+        "responses":[{"id":5,"enabled":true,"hidden":false,"name":"minimal",
+                      "match":{"type":"string","value":"READY"},
+                      "response":{"steps":[{"kind":"process","program":"tool"}]}}]})JSON";
+    const auto parsed = ActionsConfigParser().parseJson( payload );
+    REQUIRE( parsed.errors.isEmpty() );
+    REQUIRE( parsed.warnings.isEmpty() );
+    REQUIRE( parsed.responses.size() == 1 );
+    const auto& response = parsed.responses.front();
+    CHECK_FALSE( response.response.skipIfRunning );
+    REQUIRE( response.response.steps.size() == 1 );
+    const auto& process = response.response.steps.front().process;
+    CHECK( process.program == QStringLiteral( "tool" ) );
+    CHECK( process.arguments.isEmpty() );
+    CHECK( process.workingDirectory.isEmpty() );
+    CHECK( process.wait );
+    CHECK( process.timeoutMs == 30000 );
+    CHECK_FALSE( process.capture );
+    CHECK_FALSE( process.captureStderr );
+    CHECK( process.filter.pattern.isEmpty() );
+    CHECK_FALSE( process.filter.invert );
+    CHECK_FALSE( process.filter.caseInsensitive );
+    CHECK( process.filter.group.isEmpty() );
+    CHECK_FALSE( process.stopOnFailure );
+    QString error;
+    CHECK( validateResponseDefinition( response, &error ) );
+    // A numeric group is read as its number.
+    const auto numbered = ActionsConfigParser().parseJson( QByteArray( payload ).replace(
+        R"("program":"tool")", R"x("program":"tool","filter":{"pattern":"(a)","group":1})x" ) );
+    REQUIRE( numbered.warnings.isEmpty() );
+    REQUIRE( numbered.responses.size() == 1 );
+    CHECK( numbered.responses.front().response.steps.front().process.filter.group
+           == QStringLiteral( "1" ) );
+}
+
+TEST_CASE( "Process steps are validated and the parser warns about bad fields (#259b)",
+           "[actionsconfig][responses]" )
+{
+    auto response = processResponse();
+    QString error;
+    REQUIRE( validateResponseDefinition( response, &error ) );
+    auto& process = response.response.steps[ 1 ].process;
+    process.program = QStringLiteral( "  " );
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    CHECK( error.contains( "program" ) );
+    process.program = QStringLiteral( "tool" );
+    process.timeoutMs = -1;
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    CHECK( error.contains( "timeout" ) );
+    process.timeoutMs = 0;
+    process.filter.pattern = QStringLiteral( "(unclosed" );
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    CHECK( error.contains( "filter" ) );
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+
+    // The parser: a step without a program is left out with a warning; a field of the wrong type
+    // or an unknown one is a warning (a pack takes it as an error).
+    const auto parse = []( const char* step ) {
+        return ActionsConfigParser().parseJson(
+            QByteArray( R"({"version":5,"actions":[],"responses":[{"id":1,"name":"r",)"
+                        R"("match":{"type":"string","value":"X"},"response":{"steps":[)" )
+            + step + "]}}]}" );
+    };
+    const auto noProgram = parse( R"({"kind":"process","arguments":["a"]})" );
+    CHECK_FALSE( noProgram.warnings.isEmpty() );
+    CHECK( ( noProgram.responses.isEmpty()
+             || noProgram.responses.front().response.steps.isEmpty() ) );
+    CHECK_FALSE( parse( R"({"kind":"process","program":"t","arguments":"a b"})" ).warnings.isEmpty() );
+    CHECK_FALSE( parse( R"({"kind":"process","program":"t","timeout_ms":-5})" ).warnings.isEmpty() );
+    CHECK_FALSE( parse( R"({"kind":"process","program":"t","wait":"yes"})" ).warnings.isEmpty() );
+    CHECK_FALSE( parse( R"({"kind":"process","program":"t","shell":true})" ).warnings.isEmpty() );
+    CHECK_FALSE(
+        parse( R"({"kind":"process","program":"t","filter":{"regex":"x"}})" ).warnings.isEmpty() );
+    CHECK( parse( R"({"kind":"process","program":"t","arguments":["a b","c"]})" ).warnings.isEmpty() );
+}
+
+TEST_CASE( "A process step's filter keeps lines plainly, inverted, case-insensitively or by group",
+           "[actionsconfig][responses]" )
+{
+    ResponseProcessFilter filter;
+    QString kept;
+    // An empty pattern keeps every line whole.
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "anything" ), &kept ) );
+    CHECK( kept == QStringLiteral( "anything" ) );
+
+    filter.pattern = QStringLiteral( "ERROR (\\d+)" );
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "x ERROR 42 y" ), &kept ) );
+    CHECK( kept == QStringLiteral( "x ERROR 42 y" ) );
+    CHECK_FALSE( responseProcessFilterKeeps( filter, QStringLiteral( "error 42" ), &kept ) );
+
+    filter.caseInsensitive = true;
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "error 42" ), &kept ) );
+
+    filter.group = QStringLiteral( "1" );
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "x ERROR 42 y" ), &kept ) );
+    CHECK( kept == QStringLiteral( "42" ) );
+
+    filter.pattern = QStringLiteral( "code=(?<code>\\w+)" );
+    filter.group = QStringLiteral( "code" );
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "a code=E7 b" ), &kept ) );
+    CHECK( kept == QStringLiteral( "E7" ) );
+
+    // Inverted: the lines it does not match, whole (a group means nothing there).
+    filter.invert = true;
+    CHECK_FALSE( responseProcessFilterKeeps( filter, QStringLiteral( "a code=E7 b" ), &kept ) );
+    CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "plain" ), &kept ) );
+    CHECK( kept == QStringLiteral( "plain" ) );
+}
+
+TEST_CASE( "Process step placeholders are replaced per argument (#259b)",
+           "[actionsconfig][responses]" )
+{
+    const QMap<QString, QString> values{ { QStringLiteral( "1" ), QStringLiteral( "first value" ) },
+                                         { QStringLiteral( "name" ), QStringLiteral( "N" ) } };
+    QStringList missing;
+    CHECK( resolveResponseProcessText( QStringLiteral( "--x=${1}" ), values, &missing )
+           == QStringLiteral( "--x=first value" ) );
+    CHECK( resolveResponseProcessText( QStringLiteral( "${name}-${ name }" ), values, &missing )
+           == QStringLiteral( "N-N" ) );
+    // Only the ${name} form: other braces stay as they are.
+    CHECK( resolveResponseProcessText( QStringLiteral( "{name} {\"a\":1}" ), values, &missing )
+           == QStringLiteral( "{name} {\"a\":1}" ) );
+    CHECK( missing.isEmpty() );
+    CHECK( resolveResponseProcessText( QStringLiteral( "${nope}" ), values, &missing )
+           == QStringLiteral( "${nope}" ) );
+    CHECK( missing == QStringList{ QStringLiteral( "nope" ) } );
+}
+
+TEST_CASE( "A process approval fingerprint follows the programs, arguments and directories",
+           "[actionsconfig][responses]" )
+{
+    auto response = processResponse();
+    const auto fingerprint = responseProcessFingerprint( response );
+    CHECK_FALSE( fingerprint.isEmpty() );
+    CHECK( responseProcessPrograms( response ) == QStringList{ QStringLiteral( "tool.exe" ) } );
+    // What it does with the output, or its delay, does not change what it starts.
+    auto other = response;
+    other.response.steps[ 1 ].process.capture = false;
+    other.response.steps[ 1 ].delayMs = 999;
+    other.name = QStringLiteral( "renamed" );
+    CHECK( responseProcessFingerprint( other ) == fingerprint );
+    other.response.steps[ 1 ].process.arguments.append( QStringLiteral( "more" ) );
+    CHECK( responseProcessFingerprint( other ) != fingerprint );
+    other = response;
+    other.response.steps[ 1 ].process.workingDirectory = QStringLiteral( "C:/elsewhere" );
+    CHECK( responseProcessFingerprint( other ) != fingerprint );
+    // Two arguments are not one with a space.
+    other = response;
+    other.response.steps[ 1 ].process.arguments
+        = QStringList{ QStringLiteral( "${port} two" ), QStringLiteral( "words" ) };
+    CHECK( responseProcessFingerprint( other ) != fingerprint );
+    // None for a response that starts nothing.
+    other.response.steps = { inlineStep( QStringLiteral( "PING" ), 0 ) };
+    CHECK( responseProcessFingerprint( other ).isEmpty() );
+    CHECK( responseProcessPrograms( other ).isEmpty() );
+}
+
+TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig][responses]" )
+{
+    QFile file( QStringLiteral( CILOGG_ACTIONS_SCHEMA_PATH ) );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto defs = QJsonDocument::fromJson( file.readAll() ).object().value( "$defs" ).toObject();
+    const auto step = defs.value( "responseStep" ).toObject();
+    const auto properties = step.value( "properties" ).toObject();
+    CHECK( properties.value( "kind" ).toObject().value( "enum" ).toArray().contains( "process" ) );
+    for ( const auto* key : { "program", "arguments", "working_directory", "wait", "timeout_ms",
+                              "capture", "capture_stderr", "filter", "stop_on_failure" } ) {
+        CAPTURE( key );
+        CHECK( properties.contains( QLatin1String( key ) ) );
+    }
+    CHECK( properties.value( "timeout_ms" ).toObject().value( "default" ).toInt() == 30000 );
+    CHECK( step.value( "oneOf" ).toArray().size() == 3 );
+    CHECK( defs.value( "responseInstruction" )
+               .toObject()
+               .value( "properties" )
+               .toObject()
+               .contains( "skip_if_running" ) );
+}

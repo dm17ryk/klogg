@@ -108,6 +108,21 @@ class ActionsManager : public QObject {
     std::optional<int> copyPackAction( int id, QString* errorMessage = nullptr );
     std::optional<int> copyPackResponse( int id, QString* errorMessage = nullptr );
 
+    // Process steps (#259b): a response starts its programs only while the user's approval of
+    // exactly those programs, arguments and working directories is kept in the settings
+    // ("Actions/processApprovals/<id>"; a pack's response's under "pack/<pack-id>/<local-id>",
+    // given when the user trusts the pack). A response without process steps needs none.
+    bool processesApproved( const ResponseDefinition& response ) const;
+    // Approves the user's response `response` (by its id) as it is now.
+    void approveProcesses( const ResponseDefinition& response );
+    // Approves the process steps of a pack's responses, as read from the pack (pack-local ids).
+    void approvePackProcesses( const QString& packId,
+                               const QVector<ResponseDefinition>& responses );
+    // A pack's responses (pack-local ids) whose programs are not approved.
+    QVector<ResponseDefinition>
+    unapprovedPackProcesses( const QString& packId,
+                             const QVector<ResponseDefinition>& responses ) const;
+
   Q_SIGNALS:
     void actionsChanged();
     void responsesChanged();

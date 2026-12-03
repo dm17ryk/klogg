@@ -35,19 +35,23 @@ constexpr char ResponseOrderFile[] = "responses/order.txt";
 constexpr char JsonSuffix[] = ".json";
 constexpr char SetSuffix[] = ".set";
 // The actions file's version this CILogg writes (ActionsRepository) when no response needs step
-// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline response steps, and a file is
-// written as 5 only when a response has one, so older CILogg keeps reading the others.
+// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline and process (#259b) response steps
+// and "skip_if_running", and a file is written as 5 only when a response has one, so older CILogg
+// keeps reading the others.
 constexpr int ActionsVersion = 4;
 constexpr int ActionsStepKindsVersion = 5;
 
-// Whether a response item (as the actions file holds it) has an inline step: only a file of
-// version 5 can hold it.
-bool hasInlineStep( const QJsonObject& response )
+// Whether a response item (as the actions file holds it) has an inline or a process step, or
+// "skip_if_running": only a file of version 5 can hold it.
+bool needsStepKinds( const QJsonObject& response )
 {
-    const auto steps = response.value( "response" ).toObject().value( "steps" ).toArray();
-    return std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
-        return step.toObject().value( "kind" ).toString() == QLatin1String( "inline" );
-    } );
+    const auto run = response.value( "response" ).toObject();
+    const auto steps = run.value( "steps" ).toArray();
+    return run.contains( "skip_if_running" )
+           || std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
+                  const auto kind = step.toObject().value( "kind" ).toString();
+                  return kind == QLatin1String( "inline" ) || kind == QLatin1String( "process" );
+              } );
 }
 // The filters file's group and the newest version this CILogg writes (PredefinedFiltersCollection).
 constexpr char FiltersGroup[] = "PredefinedFiltersCollection";
@@ -261,7 +265,8 @@ std::optional<QVector<std::pair<int, QJsonObject>>> actionList( const QJsonArray
 // Why a response runs an action that is not in `actions`, or an empty string: its "action_id" (an
 // action of the file, or -1 for none) and the "action_id" of each step (an action of the file:
 // CILogg drops a step that runs none, so the pack would change), except an inline step ("kind":
-// "inline" with an "action" object), which runs none. A pack's response runs its own pack's
+// "inline" with an "action" object) or a process step ("kind": "process" with a "program", #259b),
+// which run none. A pack's response runs its own pack's
 // actions, so no step names another's ("pack_action").
 QString responseLinkError( int id, const QJsonObject& response, const QSet<int>& actions )
 {
@@ -283,6 +288,20 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
             if ( kind == QLatin1String( "inline" ) ) {
                 if ( !object.value( "action" ).isObject() ) {
                     return QStringLiteral( "response %1 has an inline step without an action." )
+                        .arg( id );
+                }
+                continue;
+            }
+            // A process step starts a program (#259b): it runs no action either. The pack is
+            // trusted before its programs run (the pack trust prompt).
+            if ( kind == QLatin1String( "process" ) ) {
+                if ( !object.value( "program" ).isString()
+                     || object.value( "program" ).toString().trimmed().isEmpty() ) {
+                    return QStringLiteral( "response %1 has a process step without a program." )
+                        .arg( id );
+                }
+                if ( object.contains( "action_id" ) || object.contains( "pack_action" ) ) {
+                    return QStringLiteral( "response %1 has a process step that names an action." )
                         .arg( id );
                 }
                 continue;
@@ -1010,7 +1029,7 @@ QByteArray toActions( const PackFiles& files, QString* error )
             auto item = ordered.at( index ).second;
             item[ "id" ] = ordered.at( index ).first;
             item[ "order" ] = static_cast<int>( index );
-            if ( list.kind == QLatin1String( "response" ) && hasInlineStep( item ) ) {
+            if ( list.kind == QLatin1String( "response" ) && needsStepKinds( item ) ) {
                 root[ "version" ] = ActionsStepKindsVersion;
             }
             array.append( item );

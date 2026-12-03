@@ -310,7 +310,20 @@ void runPackAwareInstall( QWidget* parent, QPointer<cilogg::plugins::PluginManag
                           Executor executor, const CommanderRequest& request, const QString& name,
                           const std::function<void( const QVariantMap& )>& done )
 {
-    runWithMerge( parent, manager, executor, request, name, done, {} );
+    // #259b: an install or update of an enabled pack may bring responses that start programs;
+    // the package is only known once installed, so they are asked about then.
+    const QPointer<QWidget> owner( parent );
+    const auto packId = request.pluginId;
+    runWithMerge( parent, manager, executor, request, name,
+                  [ owner, manager, packId, name, done ]( const QVariantMap& job ) {
+                      if ( job.value( "state" ) == "completed" && manager ) {
+                          confirmInstalledPackPrograms( owner, manager, packId, name );
+                      }
+                      if ( done ) {
+                          done( job );
+                      }
+                  },
+                  {} );
 }
 
 QString mergeToolCommand()

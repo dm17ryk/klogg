@@ -161,14 +161,15 @@ bool configurationBytes( ConfigurationExportKind kind, const QVector<int>& rows,
         for ( const auto& response : sourceResponses ) {
             // A step that runs a configuration pack's action names it ("pack_action", E16c3): the
             // file carries the name, and an import runs that pack's action there.
-            // An inline step sends its own sequence and needs no action (#259).
+            // An inline step sends its own sequence and a process step starts a program: they
+            // need no action (#259).
             const auto linked = [ &ids ]( const ResponseActionStep& step ) {
-                return step.isInline() || ids.contains( step.actionId )
+                return !step.runsAction() || ids.contains( step.actionId )
                        || !step.packAction.isEmpty();
             };
             const auto hasActionStep = std::any_of(
                 response.response.steps.cbegin(), response.response.steps.cend(),
-                []( const ResponseActionStep& step ) { return !step.isInline(); } );
+                []( const ResponseActionStep& step ) { return step.runsAction(); } );
             bool complete
                 = !hasActionStep
                       ? !response.response.hasActionId || ids.contains( response.response.actionId )

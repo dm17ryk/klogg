@@ -3,6 +3,7 @@
 #include <functional>
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QMap>
 #include <QString>
 #include <QVariantMap>
@@ -45,7 +46,19 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& actio
                            QString* errorMessage, bool* lastSendDeferred,
                            std::function<void()> afterLastSend,
                            std::function<bool()> stillWanted = {} );
+// `lineText` is the line that matched: process steps (#259b) get it as ${line}.
 bool executeResponseDefinition( StreamSession* session,
                                 const ResponseDefinition& response,
                                 const QMap<QString, QString>& captures = {},
-                                QString* errorMessage = nullptr );
+                                QString* errorMessage = nullptr,
+                                const QString& lineText = {} );
+// The placeholders a response's process steps (#259b) resolve in their program, arguments and
+// working directory: the match's captures (${1}, ${name}), ${line}, ${match} (the matched
+// text), ${port} (the tab's port or source), ${tab} (the tab: its capture file's name, else the
+// port) and ${timestamp} (local time, ISO 8601 with milliseconds).
+QMap<QString, QString> responseProcessPlaceholders( const ResponseDefinition& response,
+                                                    const QMap<QString, QString>& captures,
+                                                    const QString& lineText,
+                                                    const QString& port,
+                                                    const QString& tab,
+                                                    const QDateTime& time );

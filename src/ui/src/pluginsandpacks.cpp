@@ -1,5 +1,8 @@
 #include "pluginsandpacks.h"
 
+#include "actionsconfigparser.h"
+#include "actionsmanager.h"
+#include "configpack.h"
 #include "log.h"
 #include "packeditors.h"
 #include <QComboBox>
@@ -8,6 +11,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFile>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -736,13 +740,82 @@ QWidget* createAvailableTab( QWidget* parent, cilogg::plugins::PluginManager* ma
     return tab;
 }
 
+bool packNeedsTrust( const QStringList& contents, const QStringList& programs )
+{
+    return contents.contains( QStringLiteral( "lua" ) )
+           || contents.contains( QStringLiteral( "python_decoders" ) ) || !programs.isEmpty();
+}
+
+QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManager* manager,
+                                                    const QString& id )
+{
+    if ( !manager ) {
+        return {};
+    }
+    // The pack's responses as the pack registry reads them (its effective content, with the
+    // user's edits); a file that cannot be read starts nothing, so there is nothing to ask.
+    cilogg::plugins::PackContent content;
+    const auto manifest = manager->manifest( id );
+    if ( !cilogg::plugins::validatePackManifest( manifest, &content ).isEmpty()
+         || content.actions.isEmpty() ) {
+        return {};
+    }
+    QFile file( QDir( manager->packContentDirectory( id ) ).filePath( content.actions ) );
+    if ( !file.open( QIODevice::ReadOnly ) ) {
+        return {};
+    }
+    const auto parsed = ActionsConfigParser().parseJson( file.read( cilogg::plugins::MaxPackFileBytes ) );
+    QVector<ResponseDefinition> starting;
+    for ( const auto& response : parsed.responses ) {
+        if ( !responseProcessPrograms( response ).isEmpty() ) {
+            starting.append( response );
+        }
+    }
+    return ActionsManager::instance().unapprovedPackProcesses( id, starting );
+}
+
+QStringList packProgramLines( const QVector<ResponseDefinition>& responses )
+{
+    QStringList lines;
+    for ( const auto& response : responses ) {
+        lines.append( QStringLiteral( "%1: %2" ).arg(
+            response.name, responseProcessPrograms( response ).join( QStringLiteral( ", " ) ) ) );
+    }
+    return lines;
+}
+
+void confirmInstalledPackPrograms( QWidget* parent, cilogg::plugins::PluginManager* manager,
+                                   const QString& id, const QString& name )
+{
+    if ( !manager || id.isEmpty() || !manager->enabledPacks().contains( id ) ) {
+        return;
+    }
+    const auto unapproved = unapprovedPackPrograms( manager, id );
+    if ( unapproved.isEmpty() ) {
+        return;
+    }
+    const auto label = name.isEmpty() ? id : name;
+    if ( confirm( parent, tr( "Configuration Pack Programs" ),
+                  tr( "\"%1\" has responses that start programs on this computer, with your "
+                      "permissions, whenever they match (once you turn them on):\n\n%2\n\nAllow "
+                      "them only if you trust its source. If you do not, these responses run "
+                      "nothing until you disable and enable the pack and allow them." )
+                      .arg( label, packProgramLines( unapproved ).join( QLatin1Char( '\n' ) ) ) ) ) {
+        ActionsManager::instance().approvePackProcesses( id, unapproved );
+    }
+    else {
+        LOG_INFO << "Pack programs not approved pack=" << id.toStdString();
+    }
+}
+
 bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, const QString& id,
-                     const QString& name, const QStringList& contents, bool enabling )
+                     const QString& name, const QStringList& contents, bool enabling,
+                     const QStringList& programs )
 {
     const bool lua = contents.contains( QStringLiteral( "lua" ) );
     // MD03b: a pack's Python decoders are local code too (design 4.4).
     const bool python = contents.contains( QStringLiteral( "python_decoders" ) );
-    if ( !manager || ( !lua && !python ) ) {
+    if ( !manager || !packNeedsTrust( contents, programs ) ) {
         return true;
     }
     // A pack that is not enabled runs no code: installing or updating it is asked about when it
@@ -751,6 +824,21 @@ bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, c
         return true;
     }
     const auto label = name.isEmpty() ? id : name;
+    // #259b: the programs its responses start, named, after what the code question says.
+    const auto programsText
+        = programs.isEmpty()
+              ? QString{}
+              : tr( "\n\nIts responses start programs on this computer, with your permissions, "
+                    "whenever they match (once you turn them on):\n\n%1" )
+                    .arg( programs.join( QLatin1Char( '\n' ) ) );
+    if ( !lua && !python ) {
+        return confirm( parent, tr( "Configuration Pack Programs" ),
+                        ( enabling ? tr( "Enable \"%1\" only if you trust its source." )
+                                   : tr( "Install this version of \"%1\" only if you trust its "
+                                         "source." ) )
+                                .arg( label )
+                            + programsText );
+    }
     if ( !python ) {
         return confirm( parent, tr( "Configuration Pack Lua" ),
                         ( enabling ? tr( "\"%1\" contains Lua code that runs on this computer, with "
@@ -760,7 +848,8 @@ bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, c
                                          "this computer, with your permissions, whenever TShark "
                                          "decodes a preview, as soon as it is installed. Install "
                                          "it only if you trust its source." ) )
-                            .arg( label ) );
+                                .arg( label )
+                            + programsText );
     }
     const auto code = lua ? tr( "Lua and Python code" ) : tr( "Python code" );
     return confirm( parent, lua ? tr( "Configuration Pack Code" ) : tr( "Configuration Pack Python" ),
@@ -771,7 +860,8 @@ bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, c
                                      "computer, with your permissions, whenever it decodes a "
                                      "preview, as soon as it is installed. Install it only if "
                                      "you trust its source." ) )
-                        .arg( label, code ) );
+                            .arg( label, code )
+                        + programsText );
 }
 
 QString pythonDecodersState( const QVariantMap& plugin, const QVariantMap& hostFeatures )

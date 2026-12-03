@@ -961,8 +961,17 @@ lost on the way to the store. In the store each action is `actions/<id>.json` an
 and `responses/order.txt`; items merge field by field like filters (the `id` is the identity,
 compared as a number, so no edit or resolution changes it), the orders as text (edited, never
 deleted), and `toActions` writes the content folder's actions file back (version 4, or 5 when a
-response has an inline step, `order` from the list order). A response step of kind `inline` (an
-`action` object and no `action_id`, #259) runs no action, so it links to none. An edit, a merge result or a reset must leave every item one CILogg reads back the
+response has an inline or a process step or `skip_if_running`, `order` from the list order). A response step of kind `inline` (an
+`action` object and no `action_id`, #259) runs no action, so it links to none; nor does a step of
+kind `process` (a `program`, #259b), which starts a program on the user's computer. A pack whose
+responses start programs is trusted as one with Lua: enabling it asks (the trust prompt names
+each response and its programs), and so does an install or update of an enabled pack, once the
+package is installed. Trusting it approves those programs, kept as
+`Actions/processApprovals/pack/<pack-id>/<local-id>` (a hash of the programs, arguments and
+working directories); a response whose programs are not approved, or have changed since (an
+update or an edit of the pack), runs none of its steps until the pack is disabled and enabled and
+trusted again. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
+programs do not run until it is trusted in the GUI. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action
 7"). Stores from before E16c3 kept the actions file under `files/<path>`: `fromLegacyDocuments`

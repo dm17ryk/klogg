@@ -1,8 +1,14 @@
 #include <catch2/catch.hpp>
 
+#include <algorithm>
 #include <memory>
 
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QProcess>
+#include <QRegularExpression>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -1388,4 +1394,339 @@ TEST_CASE( "Delayed inline response steps stop when the tab or automatic respons
     }
     REQUIRE( waitForActionTimers() );
     CHECK( journaledSends().size() == ( change == 0 ? 1 : 0 ) );
+}
+
+namespace {
+// #259b: a process step that runs the test fixture with `arguments`.
+ResponseActionStep fixtureStep( const QStringList& arguments, bool wait = true, int delayMs = 0 )
+{
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.delayMs = delayMs;
+    step.process.program = QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH );
+    step.process.arguments = arguments;
+    step.process.wait = wait;
+    return step;
+}
+
+// The response journal entries with `outcome`, in order; an entry the journal folded (identical
+// to a recent one) counts once for each time it was recorded.
+QVector<cilogg::diagnostics::JournalEntry> responseEntries( const QString& outcome )
+{
+    QVector<cilogg::diagnostics::JournalEntry> found;
+    for ( const auto& entry : cilogg::diagnostics::ActivityJournal::entries() ) {
+        if ( entry.category == "response" && entry.data.value( "outcome" ).toString() == outcome ) {
+            for ( int repeat = 0; repeat < entry.repeats; ++repeat ) {
+                found.push_back( entry );
+            }
+        }
+    }
+    return found;
+}
+
+QStringList keptOutput()
+{
+    QStringList lines;
+    for ( const auto& entry : responseEntries( QStringLiteral( "process_output" ) ) ) {
+        lines.push_back( entry.data.value( "line" ).toString() );
+    }
+    return lines;
+}
+
+// Approves the response's programs for the test, and forgets the approval after it.
+class ScopedProcessApproval {
+public:
+    explicit ScopedProcessApproval( const ResponseDefinition& response )
+        : response_( response )
+    {
+        ActionsManager::instance().approveProcesses( response_ );
+    }
+    ~ScopedProcessApproval()
+    {
+        auto none = response_;
+        none.response.steps.clear();
+        ActionsManager::instance().approveProcesses( none );
+    }
+
+private:
+    ResponseDefinition response_;
+};
+
+// Waits until no program the fixture started for `session` still runs.
+bool waitForPrograms( StreamSession& session )
+{
+    return QTest::qWaitFor(
+        [ &session ] {
+            const auto processes = session.findChildren<QProcess*>();
+            return std::none_of( processes.cbegin(), processes.cend(), []( const QProcess* process ) {
+                return process->state() != QProcess::NotRunning;
+            } );
+        },
+        15000 );
+}
+} // namespace
+
+TEST_CASE( "A process step that waits holds the next step until its program exits (#259b)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const bool waits = GENERATE( true, false );
+    CAPTURE( waits );
+    auto response = testResponse( 7501 );
+    response.response.steps = { fixtureStep( { "--sleep", "400" }, waits ),
+                                inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_WAIT" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( error.isEmpty() );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    if ( waits ) {
+        // The inline step goes out only after the program's exit.
+        CHECK( journaledSends().isEmpty() );
+        REQUIRE( QTest::qWaitFor( [] { return !journaledSends().isEmpty(); }, 15000 ) );
+        CHECK( elapsed.elapsed() >= 390 );
+        CHECK( responseEntries( QStringLiteral( "process_exited" ) ).size() == 1 );
+    }
+    else {
+        // At once, while the program still runs.
+        CHECK( journaledSends().size() == 1 );
+        CHECK( responseEntries( QStringLiteral( "process_exited" ) ).isEmpty() );
+    }
+    REQUIRE( waitForPrograms( session ) );
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().size() == 1 );
+    CHECK( responseEntries( QStringLiteral( "process_exited" ) ).size() == 1 );
+}
+
+TEST_CASE( "A process step fails on a timeout or an exit code, and stops the run only when asked",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const bool timeout = GENERATE( true, false );
+    const bool stop = GENERATE( true, false );
+    CAPTURE( timeout, stop );
+    auto step = timeout ? fixtureStep( { "--sleep", "20000" } ) : fixtureStep( { "--exit", "3" } );
+    // Long enough for a loaded machine to start the program, far below its sleep.
+    step.process.timeoutMs = timeout ? 1500 : 15000;
+    step.process.stopOnFailure = stop;
+    auto response = testResponse( 7502 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_FAIL" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_failed" ) ).isEmpty(); }, 15000 ) );
+    const auto failed = responseEntries( QStringLiteral( "process_failed" ) ).front();
+    if ( timeout ) {
+        // Killed at its timeout, long before its own end.
+        CHECK( failed.text.contains( "timed out" ) );
+        CHECK( elapsed.elapsed() < 15000 );
+    }
+    else {
+        CHECK( failed.data.value( "exitCode" ).toInt() == 3 );
+    }
+    CHECK( failed.data.value( "program" ).toString() == QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    REQUIRE( waitForPrograms( session ) );
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().size() == ( stop ? 0 : 1 ) );
+}
+
+TEST_CASE( "A process step's arguments get the placeholders, each staying one argument",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto record = folder.filePath( "args.json" );
+    auto response = testResponse( 7503 );
+    response.match.type = ResponseMatchType::Regex;
+    response.match.value = QStringLiteral( "READY (?<who>\\w+) (\\d+)" );
+    response.match.compiled = QRegularExpression( response.match.value );
+    response.response.steps = { fixtureStep( { "--record", record, "${line}", "${match}",
+                                               "two ${who} words", "${2}", "${port}", "${tab}",
+                                               "${timestamp}", "{who} stays" } ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_ARGS" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    const auto line = QStringLiteral( "boot: READY alice 42 now" );
+    const auto match = matchResponseDefinition( response, line.toLatin1(), line );
+    REQUIRE( match.matched );
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, match.captures, &error, line ) );
+    REQUIRE( waitForPrograms( session ) );
+    QFile file( record );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto recorded = file.readAll();
+    CAPTURE( recorded.toStdString() );
+    const auto arguments = QJsonDocument::fromJson( recorded ).array();
+    REQUIRE( arguments.size() == 10 );
+    CHECK( arguments.at( 2 ).toString() == line );
+    CHECK( arguments.at( 3 ).toString() == QStringLiteral( "READY alice 42" ) );
+    CHECK( arguments.at( 4 ).toString() == QStringLiteral( "two alice words" ) );
+    CHECK( arguments.at( 5 ).toString() == QStringLiteral( "42" ) );
+    CHECK( arguments.at( 6 ).toString() == QStringLiteral( "TEST_PROCESS_ARGS" ) );
+    CHECK( arguments.at( 7 ).toString() == QStringLiteral( "logical-actions-test.log" ) );
+    CHECK( QDateTime::fromString( arguments.at( 8 ).toString(), Qt::ISODateWithMs ).isValid() );
+    CHECK( arguments.at( 9 ).toString() == QStringLiteral( "{who} stays" ) );
+
+    // A placeholder with no value runs nothing.
+    response.response.steps = { fixtureStep( { "${nothing}" } ) };
+    ScopedProcessApproval again( response );
+    cilogg::diagnostics::ActivityJournal::clear();
+    CHECK_FALSE( executeResponseDefinition( &session, response, match.captures, &error, line ) );
+    CHECK( error.contains( "nothing" ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+
+    // And the plain placeholders of a string match: the text as the line spells it.
+    ResponseDefinition plain = testResponse( 7504 );
+    const auto values = responseProcessPlaceholders( plain, {}, QStringLiteral( "x ready y" ),
+                                                     "P", "T", QDateTime::currentDateTime() );
+    CHECK( values.value( "match" ) == QStringLiteral( "ready" ) );
+    CHECK( values.value( "port" ) == QStringLiteral( "P" ) );
+    CHECK( values.value( "tab" ) == QStringLiteral( "T" ) );
+}
+
+TEST_CASE( "A process step keeps the output lines its filter keeps (#259b)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const auto mode = GENERATE( 0, 1, 2, 3, 4, 5 );
+    CAPTURE( mode );
+    auto step = fixtureStep( { "--print", "OK 1", "--print", "skip me", "--stderr", "ok 2 err",
+                               "--print", "OK 3" } );
+    step.process.capture = true;
+    QStringList expected;
+    switch ( mode ) {
+    case 0: // no filter: every stdout line
+        expected = { "OK 1", "skip me", "OK 3" };
+        break;
+    case 1: // plain
+        step.process.filter.pattern = QStringLiteral( "^OK" );
+        expected = { "OK 1", "OK 3" };
+        break;
+    case 2: // inverted
+        step.process.filter.pattern = QStringLiteral( "^OK" );
+        step.process.filter.invert = true;
+        expected = { "skip me" };
+        break;
+    case 3: // case-insensitive, with stderr
+        step.process.captureStderr = true;
+        step.process.filter.pattern = QStringLiteral( "^ok" );
+        step.process.filter.caseInsensitive = true;
+        expected = { "OK 1", "ok 2 err", "OK 3" };
+        break;
+    case 4: // a capture group
+        step.process.filter.pattern = QStringLiteral( "^OK (\\d)" );
+        step.process.filter.group = QStringLiteral( "1" );
+        expected = { "1", "3" };
+        break;
+    default: // not captured: nothing is kept
+        step.process.capture = false;
+        break;
+    }
+    auto response = testResponse( 7505 );
+    response.response.steps = { step };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_OUTPUT" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    // Stdout and stderr are separate pipes unless merged: compare as sets when merged.
+    auto kept = keptOutput();
+    if ( mode == 3 ) {
+        kept.sort();
+        expected.sort();
+    }
+    CHECK( kept == expected );
+}
+
+TEST_CASE( "A response skips while its program still runs, and runs nothing unapproved (#259b)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    auto response = testResponse( 7506 );
+    response.response.steps = { fixtureStep( { "--sleep", "800" }, false ),
+                                inlineResponseStep( QStringLiteral( "SENT" ), 0 ) };
+    response.response.skipIfRunning = true;
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_SKIP" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    {
+        // Not approved: none of its steps runs, not even the inline one.
+        CHECK_FALSE( executeResponseDefinition( &session, response, {}, &error ) );
+        CHECK( error.contains( "not approved" ) );
+        CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).size() == 1 );
+        CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+        CHECK( journaledSends().isEmpty() );
+        // An approval of other arguments does not count.
+        auto other = response;
+        other.response.steps[ 0 ].process.arguments = { "--sleep", "1" };
+        ScopedProcessApproval approvedOther( other );
+        CHECK_FALSE( ActionsManager::instance().processesApproved( response ) );
+        CHECK_FALSE( executeResponseDefinition( &session, response, {}, &error ) );
+    }
+    ScopedProcessApproval approval( response );
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    // While its program runs, a second match starts no run.
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( responseEntries( QStringLiteral( "skipped_running" ) ).size() == 1 );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    CHECK( journaledSends().size() == 1 );
+    REQUIRE( waitForPrograms( session ) );
+    // Once it has exited, it runs again; without skip_if_running it would not have waited.
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 2 );
+    response.response.skipIfRunning = false;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 3 );
+    REQUIRE( waitForPrograms( session ) );
+}
+
+TEST_CASE( "Turning automatic responses off stops a run after its program, not the program",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto step = fixtureStep( { "--sleep", "400", "--print", "LATE" } );
+    step.process.capture = true;
+    auto response = testResponse( 7507 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_OFF" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    manager.setAutoResponsesEnabled( false );
+    // The program is not killed: it runs to its end; its output and end do nothing for the run.
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().isEmpty() );
+    CHECK( keptOutput().isEmpty() );
 }

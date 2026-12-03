@@ -2,7 +2,11 @@
 #include <catch2/catch.hpp>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QTest>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
@@ -13,6 +17,7 @@
 #include <QTimer>
 #include <functional>
 
+#include "actionsmanager.h"
 #include "responseeditdialog.h"
 
 namespace {
@@ -192,4 +197,122 @@ TEST_CASE( "An inline response step can be added before any saved action exists 
     REQUIRE( edited.steps.size() == 1 );
     CHECK( edited.steps.front().isInline() );
     CHECK_FALSE( edited.hasActionId );
+}
+
+TEST_CASE( "The response editor adds a process step and asks to allow its programs (#259b)",
+           "[actions][ui][responses][process]" )
+{
+    const bool allow = GENERATE( true, false );
+    CAPTURE( allow );
+    ResponseDefinition response;
+    response.id = 777;
+    response.name = QStringLiteral( "Runs a tool" );
+    response.match.value = QStringLiteral( "READY" );
+    const auto forget = [ &response ] {
+        auto none = response;
+        none.response.steps.clear();
+        ActionsManager::instance().approveProcesses( none );
+    };
+    forget();
+
+    ResponseEditDialog dialog;
+    dialog.setResponse( response, {} );
+    dialog.show();
+
+    bool opened = false;
+    whenOpen( QStringLiteral( "responseStepDialog" ), [ &opened ]( QWidget* stepDialog ) {
+        opened = true;
+        selectData( childOf<QComboBox>( stepDialog, "responseStepKindCombo" ),
+                    QStringLiteral( "process" ) );
+        CHECK( childOf<QWidget>( stepDialog, "responseStepProcessPanel" )->isVisible() );
+        childOf<QLineEdit>( stepDialog, "responseStepProcessProgram" )
+            ->setText( QStringLiteral( "tool.exe" ) );
+        childOf<QPlainTextEdit>( stepDialog, "responseStepProcessArguments" )
+            ->setPlainText( QStringLiteral( "--port\n${port}\n\ntwo words\n" ) );
+        childOf<QLineEdit>( stepDialog, "responseStepProcessWorkingDirectory" )
+            ->setText( QStringLiteral( "C:/work" ) );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessWait" )->setChecked( true );
+        childOf<QSpinBox>( stepDialog, "responseStepProcessTimeout" )->setValue( 5000 );
+        // The filter applies only to captured output.
+        auto* pattern = childOf<QLineEdit>( stepDialog, "responseStepProcessFilterPattern" );
+        CHECK_FALSE( pattern->isEnabled() );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessCapture" )->setChecked( true );
+        CHECK( pattern->isEnabled() );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessCaptureStderr" )->setChecked( true );
+        pattern->setText( QStringLiteral( "^OK (\\d+)" ) );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessFilterInvert" )->setChecked( false );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessFilterCaseInsensitive" )
+            ->setChecked( true );
+        childOf<QLineEdit>( stepDialog, "responseStepProcessFilterGroup" )
+            ->setText( QStringLiteral( "1" ) );
+        childOf<QCheckBox>( stepDialog, "responseStepProcessStopOnFailure" )->setChecked( true );
+        childOf<QSpinBox>( stepDialog, "responseStepDelaySpin" )->setValue( 15 );
+        qobject_cast<QDialog*>( stepDialog )->accept();
+    } );
+    childOf<QPushButton>( &dialog, "responseAddStepButton" )->click();
+    REQUIRE( opened );
+    auto* table = childOf<QTableWidget>( &dialog, "responseStepsTable" );
+    REQUIRE( table->rowCount() == 1 );
+    CHECK( table->item( 0, 0 )->text()
+           == QStringLiteral( "Run: tool.exe --port ${port} two words" ) );
+    childOf<QCheckBox>( &dialog, "responseSkipIfRunningCheck" )->setChecked( true );
+
+    // Saving asks whether its programs may run.
+    bool asked = false;
+    whenOpen( QStringLiteral( "responseProcessApprovalBox" ), [ &asked, allow ]( QWidget* box ) {
+        asked = true;
+        auto* message = qobject_cast<QMessageBox*>( box );
+        REQUIRE( message );
+        CHECK( message->text().contains( QStringLiteral( "tool.exe" ) ) );
+        message->button( allow ? QMessageBox::Yes : QMessageBox::No )->click();
+    } );
+    static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
+    CHECK( asked );
+    // It is saved either way; only an allowed one runs its programs.
+    CHECK( dialog.result() == QDialog::Accepted );
+    const auto edited = dialog.response();
+    CHECK( edited.response.skipIfRunning );
+    REQUIRE( edited.response.steps.size() == 1 );
+    const auto& step = edited.response.steps.front();
+    REQUIRE( step.isProcess() );
+    CHECK( step.delayMs == 15 );
+    CHECK( step.process.program == QStringLiteral( "tool.exe" ) );
+    CHECK( step.process.arguments
+           == QStringList{ QStringLiteral( "--port" ), QStringLiteral( "${port}" ),
+                           QStringLiteral( "two words" ) } );
+    CHECK( step.process.workingDirectory == QStringLiteral( "C:/work" ) );
+    CHECK( step.process.wait );
+    CHECK( step.process.timeoutMs == 5000 );
+    CHECK( step.process.capture );
+    CHECK( step.process.captureStderr );
+    CHECK( step.process.filter.pattern == QStringLiteral( "^OK (\\d+)" ) );
+    CHECK_FALSE( step.process.filter.invert );
+    CHECK( step.process.filter.caseInsensitive );
+    CHECK( step.process.filter.group == QStringLiteral( "1" ) );
+    CHECK( step.process.stopOnFailure );
+    CHECK( ActionsManager::instance().processesApproved( edited ) == allow );
+
+    // Saved again unchanged once allowed: no question.
+    if ( allow ) {
+        ResponseEditDialog again;
+        again.setResponse( edited, {} );
+        // A watcher that ends with this scope (whenOpen's would outlive it and answer the next
+        // test's question).
+        bool askedAgain = false;
+        QTimer watcher;
+        watcher.setInterval( 20 );
+        QObject::connect( &watcher, &QTimer::timeout, [ &askedAgain ] {
+            auto* box = qobject_cast<QMessageBox*>( QApplication::activeModalWidget() );
+            if ( box && box->objectName() == QStringLiteral( "responseProcessApprovalBox" ) ) {
+                askedAgain = true;
+                box->button( QMessageBox::No )->click();
+            }
+        } );
+        watcher.start();
+        static_cast<QDialog&>( again ).accept();
+        CHECK( again.result() == QDialog::Accepted );
+        QTest::qWait( 100 );
+        CHECK_FALSE( askedAgain );
+    }
+    forget();
 }

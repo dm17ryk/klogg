@@ -125,6 +125,44 @@ delay. A response whose only inline step is that first step is still written in 
 an actions file of `version` 4 that older CILogg reads; a file with any other inline step is written
 as `version` 5.
 
+A step can also **Run program** (`"kind": "process"`, `version` 5): it starts a program directly,
+never through a shell (unless the program is one), with its arguments as a list:
+
+```json
+{"kind": "process", "program": "C:/Tools/notify.exe", "arguments": ["${port}", "got ${1}"],
+ "working_directory": "", "wait": true, "timeout_ms": 30000, "capture": true,
+ "capture_stderr": false, "filter": {"pattern": "^OK (\\d+)", "invert": false,
+ "case_insensitive": false, "group": "1"}, "stop_on_failure": false, "delay_ms": 0}
+```
+
+- In the program, each argument and the working directory, `${line}` (the matched line),
+  `${match}` (the matched text), `${1}`.. and named captures, `${port}` (the tab's port or source),
+  `${tab}` (the tab's capture file name) and `${timestamp}` (local time, ISO 8601) are replaced.
+  Each argument stays one argument, spaces included. A placeholder with no value runs nothing.
+- **Wait for exit** (`wait`, default on): the next step starts after the program exits; after
+  `timeout_ms` (default 30000, 0 for no limit) it is killed and the step fails. Off: the run goes on
+  at once.
+- A failed start, an exit code other than 0, or a timeout is a failure: it is logged (debug log
+  and the diagnostic activity journal, `process_failed`) and ends the run only with **Stop on
+  failure** (`stop_on_failure`).
+- **Capture output** (`capture`, stdout; `capture_stderr` adds stderr): the lines the **Filter**
+  keeps go to the debug log and the activity journal (`process_output`), as they come. An empty
+  pattern keeps every line; `invert` keeps the lines it does not match; `group` (a number or name)
+  keeps only that capture group's text. Without capture the output is discarded.
+- The program belongs to the tab: a new match never kills it, and turning automatic responses off
+  (or a new connection, or a pack change) stops only the run's further steps, not the program.
+  Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match
+  start no run while a program an earlier run started on that tab still runs.
+- **Approval.** A response runs its programs only after you allowed exactly those programs,
+  arguments and working directories: **Edit Response** asks when you save a response whose
+  programs are new or changed (No saves it, but it runs none of its steps until you allow them).
+  Commander `create_response` / `update_response` take `"approve_processes": true` in the payload
+  (CLI `--approve-processes`, Python `create_response(definition, approve_processes=True)`, MCP
+  through `cilogg_execute`); without it such a response does not run until it is approved. The
+  Responses window marks these responses "[starts programs]" and lists the programs in the
+  tooltip. A configuration pack's responses with programs are asked about by the pack trust prompt
+  (see [Configuration packs](docs/plugin-repositories.md)).
+
 - [Commander and serial workflows](README.md#commander-automation)
 - [Routing actions across multiple serial tabs](docs/multiple-action-tabs.md)
 - [Automatic response controls and counters](docs/automatic-responses.md)

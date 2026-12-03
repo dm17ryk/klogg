@@ -1136,6 +1136,36 @@ TEST_CASE( "Commander CLI loads send_action parameters from JSON", "[commander][
              == QVariantList{ 1, 4 } );
 }
 
+TEST_CASE( "The CLI approves a response's programs only when asked (#259b)",
+           "[commander][cli][actions]" )
+{
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto path = directory.filePath( "response.json" );
+    QFile file( path );
+    REQUIRE( file.open( QIODevice::WriteOnly ) );
+    REQUIRE( file.write( R"({"name":"r","match":{"type":"string","value":"X"},)"
+                         R"("response":{"steps":[{"kind":"process","program":"tool"}]}})" )
+             > 0 );
+    file.close();
+
+    CliParameters plain( { "cilogg", "command", "--action", "create_response", "--json-file",
+                           path } );
+    REQUIRE_FALSE( plain.parse_error );
+    REQUIRE( plain.commander_request.has_value() );
+    CHECK_FALSE( plain.commander_request->definitionPayload.contains( "approve_processes" ) );
+
+    CliParameters approved( { "cilogg", "command", "--action", "update_response", "--id", "4",
+                              "--json-file", path, "--approve-processes" } );
+    REQUIRE_FALSE( approved.parse_error );
+    REQUIRE( approved.commander_request.has_value() );
+    CHECK( approved.commander_request->definitionPayload.value( "approve_processes" ).toBool() );
+
+    CliParameters wrong( { "cilogg", "command", "--action", "create_action", "--json-file", path,
+                           "--approve-processes" } );
+    CHECK( wrong.parse_error );
+}
+
 TEST_CASE( "Commander and the CLI name a pack's action or response as <pack-id>/<local-id>",
            "[commander][cli][actions][E16]" )
 {

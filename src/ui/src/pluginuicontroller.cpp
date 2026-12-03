@@ -1,4 +1,5 @@
 #include "pluginuicontroller.h"
+#include "actionsmanager.h"
 #include "analysissource.h"
 #include "configpack.h"
 #include "log.h"
@@ -483,8 +484,16 @@ bool PluginUiController::confirmPackLua( QWidget* parent, const QString& id ) co
     for ( const auto& value : manager_->plugins() ) {
         const auto p = value.toMap();
         if ( p.value( "id" ) == id ) {
-            return pluginsui::confirmPackLua( parent, manager_, id, p.value( "name" ).toString(),
-                                              p.value( "contents" ).toStringList(), true );
+            // #259b: the programs its responses start, when they are not approved yet; trusting
+            // the pack approves them.
+            const auto programs = pluginsui::unapprovedPackPrograms( manager_, id );
+            if ( !pluginsui::confirmPackLua( parent, manager_, id, p.value( "name" ).toString(),
+                                             p.value( "contents" ).toStringList(), true,
+                                             pluginsui::packProgramLines( programs ) ) ) {
+                return false;
+            }
+            ActionsManager::instance().approvePackProcesses( id, programs );
+            return true;
         }
     }
     return true;

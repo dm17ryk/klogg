@@ -449,7 +449,7 @@
         "responseStep": {
             "type": "object",
             "additionalProperties": false,
-            "description": "One step of a response, run in order. delay_ms counts from the previous step (or from the match for the first step). A step of kind \"action\" (the default when kind is absent) sends a saved action; a step of kind \"inline\" sends its own inline action.",
+            "description": "One step of a response, run in order. delay_ms counts from the previous step (or from the match for the first step; for a step after a process step that waits, from the program's exit). A step of kind \"action\" (the default when kind is absent) sends a saved action; a step of kind \"inline\" sends its own inline action; a step of kind \"process\" starts a program.",
             "oneOf": [
                 {
                     "required": [
@@ -460,11 +460,22 @@
                             "const": "action"
                         }
                     },
-                    "not": {
-                        "required": [
-                            "action"
-                        ]
-                    }
+                    "allOf": [
+                        {
+                            "not": {
+                                "required": [
+                                    "action"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "program"
+                                ]
+                            }
+                        }
+                    ]
                 },
                 {
                     "required": [
@@ -497,6 +508,54 @@
                                     "parameters"
                                 ]
                             }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "program"
+                                ]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "required": [
+                        "kind",
+                        "program"
+                    ],
+                    "properties": {
+                        "kind": {
+                            "const": "process"
+                        }
+                    },
+                    "allOf": [
+                        {
+                            "not": {
+                                "required": [
+                                    "action_id"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "pack_action"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "parameters"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "action"
+                                ]
+                            }
                         }
                     ]
                 }
@@ -505,10 +564,82 @@
                 "kind": {
                     "enum": [
                         "action",
-                        "inline"
+                        "inline",
+                        "process"
                     ],
                     "default": "action",
-                    "description": "What the step sends: a saved action (action_id) or an inline action (action). Steps of kind \"inline\" need version 5."
+                    "description": "What the step does: send a saved action (action_id) or an inline action (action), or start a program (program). Steps of kind \"inline\" or \"process\" need version 5."
+                },
+                "program": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one). Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}."
+                },
+                "arguments": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced."
+                },
+                "working_directory": {
+                    "type": "string",
+                    "default": "",
+                    "description": "The program's working directory (placeholders allowed); empty for CILogg's own."
+                },
+                "wait": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "The next step starts after the program exits (or times out); false starts it at once."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 30000,
+                    "description": "While waiting: a program still running after this long is killed and the step fails. 0 waits without a limit."
+                },
+                "capture": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Read the program's output (stdout); without it the output is discarded."
+                },
+                "capture_stderr": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Read stderr too, merged with stdout."
+                },
+                "filter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Which captured output lines are kept: all while pattern is empty; else the lines the regular expression matches (or, inverted, those it does not), whole or only the group's text.",
+                    "properties": {
+                        "pattern": {
+                            "type": "string",
+                            "default": ""
+                        },
+                        "invert": {
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "case_insensitive": {
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "group": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ],
+                            "default": "",
+                            "description": "The capture group to keep, by number or name; empty keeps the whole line."
+                        }
+                    }
+                },
+                "stop_on_failure": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "A program that fails to start, exits with a code other than 0 or times out ends the response's run; else the failure is only logged."
                 },
                 "action_id": {
                     "type": "integer",
@@ -587,6 +718,11 @@
                 "stop_communication": {
                     "type": "boolean",
                     "default": false
+                },
+                "skip_if_running": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "A match while a program an earlier run of this response started on the tab still runs starts no new run. Needs version 5."
                 }
             },
             "allOf": [

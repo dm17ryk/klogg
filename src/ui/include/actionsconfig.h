@@ -114,10 +114,48 @@ struct ResponseMatchDefinition {
     QRegularExpression compiled;
 };
 
-// What a response step sends (#259): a saved action (by its id) or an inline sequence of its own.
-enum class ResponseStepKind { Action, Inline };
+// What a response step does (#259): send a saved action (by its id) or an inline sequence of its
+// own, or start a program (#259b).
+enum class ResponseStepKind { Action, Inline, Process };
 QString responseStepKindToString( ResponseStepKind kind );
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok = nullptr );
+
+// Which lines of a process step's output are kept (#259b): every line while the pattern is empty;
+// else the lines it matches (or, inverted, those it does not), each whole or, with a group (its
+// number or name), only that group's text.
+struct ResponseProcessFilter {
+    QString pattern;
+    bool invert = false;
+    bool caseInsensitive = false;
+    QString group;
+};
+
+// A step that starts a program (#259b). The program, each argument and the working directory may
+// use the match placeholders; the arguments go to the program as a list, never through a shell.
+struct ResponseProcessStep {
+    static constexpr int DefaultTimeoutMs = 30000;
+
+    QString program;
+    QStringList arguments;
+    QString workingDirectory;
+    // The run goes on after the program exits (or after timeoutMs, when it is killed and the step
+    // fails; 0 waits without a limit), else at once.
+    bool wait = true;
+    int timeoutMs = DefaultTimeoutMs;
+    bool capture = false;
+    bool captureStderr = false;
+    ResponseProcessFilter filter;
+    // A failure (a start that fails, an exit code other than 0, a timeout) ends the run.
+    bool stopOnFailure = false;
+};
+
+// The output line a filter keeps, in `kept` (the whole line, or its group's text), or false.
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QString& line,
+                                 QString* kept );
+// `text` with each ${name} replaced by its value; a name without one is added to `missing` and
+// left as it is. Only the ${name} form: an argument may hold braces of its own.
+QString resolveResponseProcessText( const QString& text, const QMap<QString, QString>& values,
+                                    QStringList* missing = nullptr );
 
 struct ResponseActionStep {
     int actionId = -1;
@@ -128,14 +166,25 @@ struct ResponseActionStep {
     // PC ("pack_action"); empty for the user's own action. actionId is that action's run-time id
     // here, or none while no enabled pack has it.
     QString packAction{};
-    // An Inline step sends inlineAction (with the match's captures substituted) and has no
-    // action id, parameters or pack action; an Action step ignores inlineAction.
+    // An Inline step sends inlineAction (with the match's captures substituted) and a Process
+    // step starts `process`; neither has an action id, parameters or pack action. Each kind
+    // ignores the other kinds' fields.
     ResponseStepKind kind = ResponseStepKind::Action;
     ActionSequence inlineAction{};
+    ResponseProcessStep process{};
 
     bool isInline() const
     {
         return kind == ResponseStepKind::Inline;
+    }
+    bool isProcess() const
+    {
+        return kind == ResponseStepKind::Process;
+    }
+    // Whether it runs a saved action (and so links to one).
+    bool runsAction() const
+    {
+        return kind == ResponseStepKind::Action;
     }
 };
 
@@ -167,6 +216,9 @@ struct ResponseActionDefinition {
     bool timestamp = false;
     bool snapshot = false;
     bool stopCommunication = false;
+    // A match while a program an earlier run of this response started (on the same tab) still
+    // runs starts no new run (#259b).
+    bool skipIfRunning = false;
 };
 
 struct ResponseDefinition {
@@ -203,6 +255,10 @@ bool validateResponseDefinition( const ResponseDefinition& response,
 // (${1}, ${name}, {name}) are allowed in hex, since they are substituted when it is sent.
 bool validateResponseInlineStep( const QString& name, const ActionSequence& sequence,
                                  QString* errorMessage = nullptr );
+// A process step (#259b), as a response and the step editor check it: a program, a timeout of 0
+// or more, and a filter pattern that compiles.
+bool validateResponseProcessStep( const ResponseProcessStep& process,
+                                  QString* errorMessage = nullptr );
 void normalizeActionDefinitions( QVector<ActionDefinition>* actions );
 void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses );
 // The steps a response runs, in order: its steps, after a legacy inline action that is not yet
@@ -211,9 +267,15 @@ QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefiniti
 // Sets hasActionId and actionId from the first Action-kind step (none clears them).
 void syncResponseActionId( ResponseActionDefinition* response );
 // Whether the response can only be written with step kinds (actions file version 5): an inline
-// step that is not the first step, a first inline step with a delay, or more than one inline step.
-// Every other response is written in the legacy form older CILogg reads (version 4).
+// step that is not the first step, a first inline step with a delay, more than one inline step, a
+// process step, or "skip_if_running". Every other response is written in the legacy form older
+// CILogg reads (version 4).
 bool responseNeedsStepKinds( const ResponseDefinition& response );
+// The programs a response's process steps start, in step order (#259b); empty when it has none.
+QStringList responseProcessPrograms( const ResponseDefinition& response );
+// A hash of what the response's process steps start (program, arguments, working directory), or
+// an empty string when it has none: an approval to run them holds while it is the same (#259b).
+QString responseProcessFingerprint( const ResponseDefinition& response );
 // The actions file version for these responses: 5 when one needs step kinds, else 4.
 int actionsFileVersionFor( const QVector<ResponseDefinition>& responses );
 QVariantMap actionDefinitionToVariantMap( const ActionDefinition& action );

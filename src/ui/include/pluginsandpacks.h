@@ -1,5 +1,6 @@
 #pragma once
 
+#include "actionsconfig.h"
 #include "commander.h"
 #include "pluginmanager.h"
 #include <QPointer>
@@ -29,8 +30,25 @@ QString repositoryStateText( const QVariantMap& repository );
 // with a version that has them. `contents` lists the content types of the package being enabled
 // or installed (catalog `contents`, or those of its manifest). True when there is nothing to ask
 // or the user agrees.
+// A pack whose responses start programs (#259b) is asked about the same way: `programs` lists them
+// ("<response>: <program>", from packProgramLines), and they are named in the question.
 bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, const QString& id,
-                     const QString& name, const QStringList& contents, bool enabling );
+                     const QString& name, const QStringList& contents, bool enabling,
+                     const QStringList& programs = {} );
+// Whether a pack with these content types and these programs is asked about before it is enabled
+// or installed over an enabled one: when it has Lua, Python decoders or programs to start.
+bool packNeedsTrust( const QStringList& contents, const QStringList& programs );
+// The responses (pack-local ids) of the installed pack `id` that start programs the user has not
+// approved (#259b): a trusted pack's programs count as approved, as long as they stay the same.
+QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManager* manager,
+                                                    const QString& id );
+// "<response name>: <program>, <program>" for each response.
+QStringList packProgramLines( const QVector<ResponseDefinition>& responses );
+// After an install or update of the enabled pack `id`: asks about the programs its responses start
+// that are not approved yet (an install cannot tell before it has the package). Yes approves them;
+// No leaves those responses unable to run until the pack is trusted again (disable and enable).
+void confirmInstalledPackPrograms( QWidget* parent, cilogg::plugins::PluginManager* manager,
+                                   const QString& id, const QString& name );
 // The Installed tab's text for a pack's Python decoders (get_plugins `pythonDecoders` and
 // `pythonDecodersActive`), following the host's `python_decoders` feature in `hostFeatures`
 // (MD03b): "requires a newer CILogg" without it, the decoders' IDs from the manifest's

@@ -1,6 +1,7 @@
 #include "actionsconfigparser.h"
 
 #include <cmath>
+#include <limits>
 
 #include <QFile>
 #include <QJsonArray>
@@ -357,6 +358,117 @@ bool parseAction( const QJsonObject& object,
     return true;
 }
 
+// A process step (#259b). Every field but the program has a default; a field of the wrong type is
+// a warning (a pack takes it as an error) and keeps its default. False, with a warning, when the
+// step has no program: it is left out.
+bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStringList* warnings,
+                       const QString& context )
+{
+    const auto warn = [ warnings, &context ]( const QString& what ) {
+        if ( warnings ) {
+            warnings->push_back( QString( "%1 for %2." ).arg( what, context ) );
+        }
+    };
+    const QSet<QString> knownKeys = { "kind",           "delay_ms", "program",
+                                      "arguments",      "working_directory",
+                                      "wait",           "timeout_ms",
+                                      "capture",        "capture_stderr",
+                                      "filter",         "stop_on_failure" };
+    for ( const auto& key : unknownKeys( object, knownKeys ) ) {
+        warn( QString( "Unknown process step property '%1'" ).arg( key ) );
+    }
+    const auto program = object.value( "program" );
+    if ( !program.isString() || program.toString().trimmed().isEmpty() ) {
+        warn( QStringLiteral( "Missing program in process step" ) );
+        return false;
+    }
+    out->program = program.toString();
+    if ( object.contains( "arguments" ) ) {
+        const auto arguments = object.value( "arguments" );
+        bool allText = arguments.isArray();
+        for ( const auto& argument : arguments.toArray() ) {
+            allText = allText && argument.isString();
+            out->arguments.append( argument.toString() );
+        }
+        if ( !allText ) {
+            out->arguments.clear();
+            warn( QStringLiteral( "Process step arguments must be a list of strings" ) );
+        }
+    }
+    const auto text = [ & ]( const char* key, QString* value ) {
+        if ( object.contains( key ) ) {
+            if ( object.value( key ).isString() ) {
+                *value = object.value( key ).toString();
+            }
+            else {
+                warn( QString( "Invalid process step %1" ).arg( QLatin1String( key ) ) );
+            }
+        }
+    };
+    const auto flag = [ & ]( const QJsonObject& from, const char* key, bool* value ) {
+        if ( from.contains( key ) ) {
+            if ( from.value( key ).isBool() ) {
+                *value = from.value( key ).toBool();
+            }
+            else {
+                warn( QString( "Invalid process step %1" ).arg( QLatin1String( key ) ) );
+            }
+        }
+    };
+    text( "working_directory", &out->workingDirectory );
+    flag( object, "wait", &out->wait );
+    flag( object, "capture", &out->capture );
+    flag( object, "capture_stderr", &out->captureStderr );
+    flag( object, "stop_on_failure", &out->stopOnFailure );
+    if ( object.contains( "timeout_ms" ) ) {
+        const auto timeout = object.value( "timeout_ms" );
+        if ( timeout.isDouble() && timeout.toDouble() >= 0
+             && timeout.toDouble() == std::floor( timeout.toDouble() )
+             && timeout.toDouble() <= std::numeric_limits<int>::max() ) {
+            out->timeoutMs = timeout.toInt();
+        }
+        else {
+            warn( QStringLiteral( "Invalid process step timeout_ms" ) );
+        }
+    }
+    if ( object.contains( "filter" ) ) {
+        if ( !object.value( "filter" ).isObject() ) {
+            warn( QStringLiteral( "Invalid process step filter" ) );
+            return true;
+        }
+        const auto filter = object.value( "filter" ).toObject();
+        const QSet<QString> filterKeys = { "pattern", "invert", "case_insensitive", "group" };
+        for ( const auto& key : unknownKeys( filter, filterKeys ) ) {
+            warn( QString( "Unknown process step filter property '%1'" ).arg( key ) );
+        }
+        if ( filter.contains( "pattern" ) ) {
+            if ( filter.value( "pattern" ).isString() ) {
+                out->filter.pattern = filter.value( "pattern" ).toString();
+            }
+            else {
+                warn( QStringLiteral( "Invalid process step filter pattern" ) );
+            }
+        }
+        flag( filter, "invert", &out->filter.invert );
+        flag( filter, "case_insensitive", &out->filter.caseInsensitive );
+        // The group by its number or its name.
+        if ( filter.contains( "group" ) ) {
+            const auto group = filter.value( "group" );
+            if ( group.isString() ) {
+                out->filter.group = group.toString();
+            }
+            else if ( group.isDouble() && group.toDouble() >= 0
+                      && group.toDouble() == std::floor( group.toDouble() ) ) {
+                out->filter.group = QString::number( group.toInt() );
+            }
+            else {
+                warn( QStringLiteral( "Invalid process step filter group" ) );
+            }
+        }
+    }
+    return true;
+}
+
 bool parseResponse( const QJsonObject& object,
                     ResponseDefinition* out,
                     QStringList* errors,
@@ -476,7 +588,7 @@ bool parseResponse( const QJsonObject& object,
     const auto responseObj = responseValue.toObject();
     const QSet<QString> responseKeys = { "action_id", "action", "comment", "linebreak",
                                          "timestamp", "snapshot", "stop_communication",
-                                         "steps" };
+                                         "steps", "skip_if_running" };
     const auto responseExtraKeys = unknownKeys( responseObj, responseKeys );
     for ( const auto& key : responseExtraKeys ) {
         if ( warnings ) {
@@ -561,6 +673,15 @@ bool parseResponse( const QJsonObject& object,
                     out->response.steps.push_back( step );
                     continue;
                 }
+                if ( step.isProcess() ) {
+                    if ( parseProcessStep( stepObj, &step.process, warnings,
+                                           QString( "response '%1' step %2" )
+                                               .arg( out->name )
+                                               .arg( stepIndex ) ) ) {
+                        out->response.steps.push_back( step );
+                    }
+                    continue;
+                }
                 if ( stepObj.value( "action_id" ).isDouble() ) {
                     step.actionId = stepObj.value( "action_id" ).toInt();
                 }
@@ -630,6 +751,15 @@ bool parseResponse( const QJsonObject& object,
     if ( responseObj.contains( "stop_communication" ) ) {
         out->response.stopCommunication
             = responseObj.value( "stop_communication" ).toBool( false );
+    }
+    if ( responseObj.contains( "skip_if_running" ) ) {
+        if ( responseObj.value( "skip_if_running" ).isBool() ) {
+            out->response.skipIfRunning = responseObj.value( "skip_if_running" ).toBool();
+        }
+        else if ( warnings ) {
+            warnings->push_back(
+                QString( "Invalid skip_if_running for response '%1'." ).arg( out->name ) );
+        }
     }
 
     // normalizeResponseDefinitions (at the end of parseJson) turns a legacy "action_id" without
