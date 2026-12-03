@@ -179,6 +179,22 @@ class ReportThrottle {
 
 QString environmentSummary();
 
+// ------------------------------------------------------------------ exception reports
+
+// Where code without a GUI (the log data workers) sends an exception report (#295). The GUI
+// application installs IssueReporter::reportException, which writes a report and may show a
+// notice. Without a reporter (the command-line cilogg_grep) the problem is journaled and logged.
+// Call reportException() on the main thread.
+using ExceptionReporter = std::function<void( const ReportRequest& )>;
+void setExceptionReporter( ExceptionReporter reporter );
+void reportException( const ReportRequest& request );
+
+// The same for an error the user must see (for example a file that cannot be indexed): the GUI
+// application installs a message box, without one the message is logged. Main thread.
+using UserErrorNotifier = std::function<void( const QString& message )>;
+void setUserErrorNotifier( UserErrorNotifier notifier );
+void notifyUserError( const QString& message );
+
 } // namespace cilogg::diagnostics
 
 #endif

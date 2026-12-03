@@ -316,6 +316,7 @@ target_link_libraries(
          klogg_plugins
          klogg_lab
          klogg_logdata
+         klogg_crash_handler_gui
          klogg_versioncheck
          klogg_karchive
          Qt${QT_VERSION_MAJOR}::Widgets

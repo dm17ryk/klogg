@@ -63,7 +63,7 @@ target_link_libraries(
          project_warnings
          klogg_crash_handler
          klogg_settings
-         klogg_utils
+         klogg_utils_core
          klogg_regex
          klogg_filewatch
          Qt${QT_VERSION_MAJOR}::Core
