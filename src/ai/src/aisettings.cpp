@@ -31,8 +31,13 @@ QString urlWithoutUserInfo( const QString& text )
             queryStart = found;
         }
     }
+    // Only a "//" with nothing but a scheme before it (no '/' or '@') opens the authority: one
+    // later in a path ("host/v1//models") does not.
     const auto slashes = text.left( queryStart ).indexOf( QLatin1String( "//" ) );
-    const qsizetype authorityStart = slashes < 0 ? 0 : slashes + 2;
+    const auto prefix = slashes < 0 ? QString{} : text.left( slashes );
+    const bool marksAuthority = slashes >= 0 && !prefix.contains( QLatin1Char( '/' ) )
+                                && !prefix.contains( QLatin1Char( '@' ) );
+    const qsizetype authorityStart = marksAuthority ? slashes + 2 : 0;
     auto authorityEnd = queryStart;
     const auto pathStart = text.indexOf( QLatin1Char( '/' ), authorityStart );
     if ( pathStart >= 0 && pathStart < authorityEnd ) {
