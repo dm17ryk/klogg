@@ -371,7 +371,7 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     void createAiAsk();
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
-    CommanderResult navigateToAiLine( const QString& tabId, quint64 line );
+    CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );
     CommanderResult commanderRegexLab( const CommanderRequest& request );

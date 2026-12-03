@@ -39,11 +39,20 @@ struct ScopeLines {
     QString tabName;
     std::vector<ScopeLine> lines;
     quint64 totalLines = 0; // lines in the scope, read or not
+    // The scope itself is incomplete: a search that stopped at its match limit.
+    bool scopeLimited = false;
+    // Which load of which source the lines come from (SourceSnapshot), never sent: a citation is
+    // not followed once that source was reloaded or replaced.
+    QString sourceId;
+    quint64 sourceGeneration = 0;
 };
 
-// Reads the 0-based inclusive line ranges through `read(first, count)` (0-based) and stops once the raw
-// text exceeds `maxBytes` (the line that crosses it is not kept).
-using LineReader = std::function<std::vector<QString>( quint64 first, quint64 count )>;
+// Reads the 0-based inclusive line ranges through `read(first, count, maxBytes)` (0-based) and
+// stops once the raw text exceeds `maxBytes` (the line that crosses it is not kept). A reader may
+// return fewer lines than asked when the next one would not fit in `maxBytes`, the raw bytes left
+// in the budget: it then never materializes more than that.
+using LineReader
+    = std::function<std::vector<QString>( quint64 first, quint64 count, qint64 maxBytes )>;
 
 // The raw text to read for a scope with this size cap: more than the cap, because redaction runs
 // first and can shrink lines (a long secret becomes <SECRET>); the cap applies to what is sent.
@@ -112,6 +121,9 @@ struct AskPreview {
     // The file behind the tab, never sent: an ask waiting for its provider is not sent once this
     // file is marked "never send".
     QString sourcePath;
+    QString sourceId; // ScopeLines::sourceId and sourceGeneration, never sent
+    quint64 sourceGeneration = 0;
+    bool scopeLimited = false; // the search behind the scope stopped at its match limit
     QString text; // the redacted log lines as sent, "L<n>: <text>" per line
     std::vector<quint64> sentLines;
     quint64 totalLines = 0;
@@ -149,6 +161,8 @@ struct HistoryEntry {
     QString scopeKind;
     QString tabId;
     QString tabName;
+    QString sourceId; // the source load the cited lines belong to
+    quint64 sourceGeneration = 0;
     quint64 sentLineCount = 0;
     quint64 totalLines = 0;
     qint64 bytes = 0;

@@ -22,7 +22,8 @@ class AiAskDock : public QDockWidget {
     Q_OBJECT
 public:
     using Executor = std::function<CommanderResult( const CommanderRequest& )>;
-    using LineOpener = std::function<void( const QString& tabId, quint64 line )>;
+    // Opens a cited line of a stored answer; returns a note to show (empty when there is none).
+    using LineOpener = std::function<QString( const QString& entryId, quint64 line )>;
     // The current tab: its id and whether it is marked "never send".
     using CurrentTab = std::function<QString()>;
     using NeverSend = std::function<void( const QString& tabId, bool neverSend )>;

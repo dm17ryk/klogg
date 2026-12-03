@@ -114,6 +114,9 @@ class LogData : public AbstractLogData {
     bool isSourceSnapshotCurrent( const SourceSnapshot& snapshot ) const;
     AnalysisRawBlock readAnalysisBlock( const SourceSnapshot& snapshot, quint64 firstLine,
                                        const AnalysisLimits& limits ) const;
+    // How many lines from `first` (at most `maxLines`) fit in `maxBytes` raw bytes, from the
+    // line index alone: nothing is read, so a caller can bound a read before it allocates.
+    quint64 linesFittingBytes( quint64 first, quint64 maxLines, qint64 maxBytes ) const;
 
     void setPrefilter(const QString& prefilterPattern);
 

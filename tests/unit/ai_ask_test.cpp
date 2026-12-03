@@ -40,7 +40,7 @@ std::vector<QString> fileLines( int count )
 
 LineReader readerOf( const std::vector<QString>& lines )
 {
-    return [ lines ]( quint64 first, quint64 count ) {
+    return [ lines ]( quint64 first, quint64 count, qint64 ) {
         std::vector<QString> result;
         for ( auto i = first; i < first + count && i < lines.size(); ++i ) {
             result.push_back( lines[ i ] );
@@ -79,9 +79,9 @@ TEST_CASE( "ai ask reads the ranges of a scope up to a byte budget", "[ai]" )
     const std::vector<QString> huge( 512, QString( 100 * 1024, QLatin1Char( 'x' ) ) );
     std::vector<quint64> requested;
     const auto hugeReader = readerOf( huge );
-    const auto counting = [ & ]( quint64 first, quint64 count ) {
+    const auto counting = [ & ]( quint64 first, quint64 count, qint64 budget ) {
         requested.push_back( count );
-        return hugeReader( first, count );
+        return hugeReader( first, count, budget );
     };
     scope = readScope( scope::Tab, { { 0, 511 } }, counting, 400 * 1024 );
     CHECK( scope.lines.size() == 3 ); // the fourth line crosses the budget
@@ -95,13 +95,35 @@ TEST_CASE( "ai ask reads the ranges of a scope up to a byte budget", "[ai]" )
     // Short lines still go in full chunks.
     requested.clear();
     const auto manyReader = readerOf( fileLines( 2000 ) );
-    const auto countingMany = [ & ]( quint64 first, quint64 count ) {
+    const auto countingMany = [ & ]( quint64 first, quint64 count, qint64 budget ) {
         requested.push_back( count );
-        return manyReader( first, count );
+        return manyReader( first, count, budget );
     };
     scope = readScope( scope::Tab, { { 0, 1999 } }, countingMany, 1 << 20 );
     CHECK( scope.lines.size() == 2000 );
     CHECK( requested.size() < 10 );
+    // A reader that sizes reads from the line index (as the GUI's does) never materializes more
+    // than the budget left, even when a short first line is followed by huge ones.
+    std::vector<QString> mixed{ QStringLiteral( "short" ) };
+    mixed.insert( mixed.end(), 511, QString( 100 * 1024, QLatin1Char( 'y' ) ) );
+    qint64 materialized = 0;
+    const auto indexed = [ & ]( quint64 first, quint64 count, qint64 budget ) {
+        std::vector<QString> result;
+        qint64 used = 0;
+        for ( auto i = first; i < first + count && i < mixed.size(); ++i ) {
+            const auto size = static_cast<qint64>( mixed[ i ].size() ) + 1;
+            if ( used + size > budget ) {
+                break;
+            }
+            used += size;
+            result.push_back( mixed[ i ] );
+        }
+        materialized += used;
+        return result;
+    };
+    scope = readScope( scope::Tab, { { 0, 511 } }, indexed, 400 * 1024 );
+    CHECK( scope.lines.size() == 4 );
+    CHECK( materialized <= 400 * 1024 );
 }
 
 TEST_CASE( "ai ask redaction rules", "[ai]" )
@@ -255,6 +277,17 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
     CHECK( secretPreview.text == "L1: password=<SECRET>\n" );
     CHECK( readBudgetFor( small.maxSendBytes ) > small.maxSendBytes );
 
+    // A search that stopped at its match limit makes the scope partial, says so to the user and
+    // to the model, and is part of the digest.
+    auto limited = scope;
+    limited.scopeLimited = true;
+    const auto limitedPreview = buildPreview( limited, "why?", AskSettings{} );
+    CHECK( limitedPreview.partial );
+    CHECK( limitedPreview.partialNote.contains( "match limit" ) );
+    CHECK( askRequest( limitedPreview ).messages[ 0 ].text.contains( "match limit" ) );
+    CHECK( limitedPreview.digest != buildPreview( scope, "why?", AskSettings{} ).digest );
+    CHECK( previewToVariantMap( limitedPreview, false ).value( "scopeLimited" ).toBool() );
+
     const auto map = previewToVariantMap( preview, false );
     CHECK_FALSE( map.contains( "text" ) );
     CHECK( map.value( "partial" ).toBool() );
@@ -289,6 +322,8 @@ TEST_CASE( "ai ask history persists and keeps never-send tabs", "[ai]" )
         entry.question = "q";
         entry.answer = QString( AiHistory::MaxAnswerChars + 10, QLatin1Char( 'a' ) );
         entry.citedLines = { 1, 2 };
+        entry.sourceId = "source-" + QString::number( i );
+        entry.sourceGeneration = static_cast<quint64>( i ) + 7;
         history.put( entry );
     }
     CHECK( history.entries().size() == AiHistory::MaxEntries );
@@ -303,6 +338,9 @@ TEST_CASE( "ai ask history persists and keeps never-send tabs", "[ai]" )
     const auto* entry = loaded.find( "10" );
     REQUIRE( entry );
     CHECK( entry->citedLines == std::vector<quint64>{ 1, 2 } );
+    // The source load the citations belong to is kept, so a reloaded log is noticed later.
+    CHECK( entry->sourceId == "source-10" );
+    CHECK( entry->sourceGeneration == 17 );
     CHECK( loaded.isNeverSend( "C:/logs/private.log" ) );
     CHECK_FALSE( loaded.isNeverSend( "C:/logs/other.log" ) );
 }

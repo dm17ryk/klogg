@@ -34,7 +34,9 @@ void MainWindow::createAiAsk()
 {
     aiAskDock_ = new AiAskDock(
         this, [ this ]( const CommanderRequest& request ) { return executeDockRequest( request ); },
-        [ this ]( const QString& tabId, quint64 line ) { navigateToAiLine( tabId, line ); },
+        [ this ]( const QString& entryId, quint64 line ) {
+            return navigateToAiLine( entryId, line ).message;
+        },
         [ this ] {
             auto* crawler = currentCrawlerWidget();
             return crawler ? paneArea_->tabIdAt( paneArea_->indexOf( crawler ) ) : QString{};
@@ -89,12 +91,18 @@ void MainWindow::showAiAskForSelection()
     aiAskDock_->prepare( scope::Selection );
 }
 
-CommanderResult MainWindow::navigateToAiLine( const QString& tabId, quint64 line )
+CommanderResult MainWindow::navigateToAiLine( const QString& entryId, quint64 line )
 {
+    const auto* entry = AiService::instance().history().find( entryId );
+    if ( !entry ) {
+        return aiFailure( "not_found", tr( "This answer is no longer stored." ),
+                          CommanderResultCode::NotFound );
+    }
+    const auto tabId = entry->tabId;
     QPointer<CrawlerWidget> crawler = crawlerWidgetByTabId( tabId );
     if ( !crawler && windowForTab_ ) {
         if ( auto* owner = windowForTab_( tabId ); owner && owner != this ) {
-            const auto result = owner->navigateToAiLine( tabId, line );
+            const auto result = owner->navigateToAiLine( entryId, line );
             if ( result.ok() ) {
                 owner->raise();
                 owner->activateWindow();
@@ -106,6 +114,31 @@ CommanderResult MainWindow::navigateToAiLine( const QString& tabId, quint64 line
         return aiFailure( "source_not_found", tr( "The tab of this answer is closed." ),
                           CommanderResultCode::NotFound );
     }
+    // A citation names a line of the log as it was sent. Reloaded or replaced since (same
+    // source, new generation), that line holds other text: it is not shown as the evidence.
+    // Opened again (another source, e.g. a later session), nothing can be checked: the line is
+    // shown with a warning.
+    QString note;
+    if ( !entry->sourceId.isEmpty() ) {
+        QString error;
+        if ( const auto current = crawler->analysisRequest( QStringLiteral( "whole_file" ), &error ) ) {
+            const auto currentId = current->snapshot.sourceId.toString( QUuid::WithoutBraces );
+            if ( currentId == entry->sourceId
+                 && current->snapshot.generation != entry->sourceGeneration ) {
+                LOG_INFO << "Ask AI citation refused: source changed tab=" << tabId
+                         << " line=" << line;
+                return aiFailure( "source_changed",
+                                  tr( "The log was reloaded or replaced after this answer: line %1 "
+                                      "now holds other text, so it is not shown." )
+                                      .arg( line ) );
+            }
+            if ( currentId != entry->sourceId ) {
+                note = tr( "This answer is about an earlier opening of this log: line %1 may hold "
+                           "other text now." )
+                           .arg( line );
+            }
+        }
+    }
     paneArea_->setCurrentWidget( crawler );
     auto* view = crawler->findChild<LogMainView*>();
     if ( !view ) {
@@ -115,7 +148,7 @@ CommanderResult MainWindow::navigateToAiLine( const QString& tabId, quint64 line
     view->selectAndDisplayLine( LineNumber( line - 1 ) );
     view->setFocus();
     LOG_DEBUG << "Ask AI citation activated tab=" << tabId << " line=" << line;
-    return commanderSuccess();
+    return commanderSuccess( note );
 }
 
 CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
@@ -226,13 +259,23 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
     const auto logData = source->source;
     auto lines = readScope(
         kind, ranges,
-        [ logData ]( quint64 first, quint64 count ) {
-            const auto read = logData->getLines( LineNumber( first ), LinesCount( count ) );
+        [ logData ]( quint64 first, quint64 count, qint64 maxBytes ) {
+            // Sized from the line index before anything is read: never more than the budget left.
+            const auto fitting = logData->linesFittingBytes( first, count, maxBytes );
+            if ( fitting == 0 ) {
+                return std::vector<QString>{};
+            }
+            const auto read = logData->getLines(
+                LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
+                LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
             return std::vector<QString>( read.begin(), read.end() );
         },
         readBudgetFor( askSettings.maxSendBytes ) );
     lines.tabId = tabId;
     lines.tabName = paneArea_->tabDisplayNameAt( index );
+    lines.scopeLimited = source->scopeLimited;
+    lines.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );
+    lines.sourceGeneration = source->snapshot.generation;
     auto preview = buildPreview( lines, question, askSettings, service.destination() );
     preview.sourcePath = session_.getFilename( crawler );
 

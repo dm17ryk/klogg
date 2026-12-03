@@ -201,6 +201,8 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     entry.scopeKind = preview.scopeKind;
     entry.tabId = preview.tabId;
     entry.tabName = preview.tabName;
+    entry.sourceId = preview.sourceId;
+    entry.sourceGeneration = preview.sourceGeneration;
     entry.sentLineCount = preview.sentLines.size();
     entry.totalLines = preview.totalLines;
     entry.bytes = preview.bytes;

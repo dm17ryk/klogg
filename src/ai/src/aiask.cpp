@@ -48,7 +48,7 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
                                      : static_cast<quint64>( std::max<qint64>(
                                            1, remaining / longestLine ) );
             const auto count = std::min( { MaxChunk, fitting, range.second - first + 1 } );
-            const auto texts = read( first, count );
+            const auto texts = read( first, count, remaining );
             for ( size_t i = 0; i < texts.size(); ++i ) {
                 const auto lineBytes = static_cast<qint64>( texts[ i ].toUtf8().size() ) + 1;
                 longestLine = std::max( longestLine, lineBytes );
@@ -180,6 +180,9 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     preview.scopeKind = scope.kind;
     preview.tabId = scope.tabId;
     preview.totalLines = scope.totalLines;
+    preview.sourceId = scope.sourceId;
+    preview.sourceGeneration = scope.sourceGeneration;
+    preview.scopeLimited = scope.scopeLimited;
     for ( const auto& rule : settings.redactionRules ) {
         if ( rule.enabled ) {
             preview.redactionRules.append( rule.name );
@@ -213,18 +216,21 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     }
     preview.text = text;
     preview.bytes = bytes;
-    preview.partial = preview.sentLines.size() < scope.totalLines;
+    const bool capped = preview.sentLines.size() < scope.totalLines;
+    preview.partial = capped || scope.scopeLimited;
     // Everything the request carries besides the question: where it goes, the tab context
-    // (name, scope, line counts) and the redacted lines.
+    // (name, scope, line counts, whether the search was cut) and the redacted lines.
     QCryptographicHash hash( QCryptographicHash::Sha256 );
     hash.addData( QStringList{ destination, scope.kind, scope.tabId, preview.tabName,
                                QString::number( scope.totalLines ),
                                QString::number( preview.sentLines.size() ),
-                               preview.partial ? QStringLiteral( "partial" ) : QString{}, text }
+                               preview.partial ? QStringLiteral( "partial" ) : QString{},
+                               scope.scopeLimited ? QStringLiteral( "search-limited" ) : QString{},
+                               text }
                       .join( QLatin1Char( '\n' ) )
                       .toUtf8() );
     preview.digest = QString::fromLatin1( hash.result().toHex() );
-    if ( preview.partial ) {
+    if ( capped ) {
         preview.partialNote
             = preview.sentLines.empty()
                   ? QStringLiteral( "No line fits in the size cap of %1 KB." ).arg( maxBytes / 1024 )
@@ -235,6 +241,14 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
                         .arg( preview.sentLines.size() )
                         .arg( scope.totalLines )
                         .arg( maxBytes / 1024 );
+    }
+    if ( scope.scopeLimited ) {
+        const auto searchNote = QStringLiteral(
+            "The search stopped at its match limit: lines after the last match were not "
+            "searched." );
+        preview.partialNote = preview.partialNote.isEmpty()
+                                  ? searchNote
+                                  : preview.partialNote + QLatin1Char( ' ' ) + searchNote;
     }
     return preview;
 }
@@ -280,6 +294,7 @@ QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText )
                      { QStringLiteral( "totalLines" ), static_cast<qulonglong>( preview.totalLines ) },
                      { QStringLiteral( "bytes" ), preview.bytes },
                      { QStringLiteral( "partial" ), preview.partial },
+                     { QStringLiteral( "scopeLimited" ), preview.scopeLimited },
                      { QStringLiteral( "partialNote" ), preview.partialNote },
                      { QStringLiteral( "redactions" ), counts( preview.redactions ) },
                      { QStringLiteral( "redactionRules" ), preview.redactionRules },
@@ -313,6 +328,10 @@ ChatRequest askRequest( const AskPreview& preview )
                           .arg( preview.totalLines );
     if ( preview.partial ) {
         context += QStringLiteral( " (partial)" );
+    }
+    if ( preview.scopeLimited ) {
+        context += QStringLiteral( "\nThe search behind these lines stopped at its match limit, so "
+                                   "matches later in the log are missing." );
     }
     request.messages.push_back(
         { ChatMessage::Role::User,
@@ -394,6 +413,8 @@ QVariantMap HistoryEntry::toVariantMap() const
              { QStringLiteral( "scope" ), scopeKind },
              { QStringLiteral( "tabId" ), tabId },
              { QStringLiteral( "tabName" ), tabName },
+             { QStringLiteral( "sourceId" ), sourceId },
+             { QStringLiteral( "sourceGeneration" ), static_cast<qulonglong>( sourceGeneration ) },
              { QStringLiteral( "sentLineCount" ), static_cast<qulonglong>( sentLineCount ) },
              { QStringLiteral( "totalLines" ), static_cast<qulonglong>( totalLines ) },
              { QStringLiteral( "bytes" ), bytes },
@@ -420,6 +441,8 @@ HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
     entry.scopeKind = map.value( QStringLiteral( "scope" ) ).toString();
     entry.tabId = map.value( QStringLiteral( "tabId" ) ).toString();
     entry.tabName = map.value( QStringLiteral( "tabName" ) ).toString();
+    entry.sourceId = map.value( QStringLiteral( "sourceId" ) ).toString();
+    entry.sourceGeneration = map.value( QStringLiteral( "sourceGeneration" ) ).toULongLong();
     entry.sentLineCount = map.value( QStringLiteral( "sentLineCount" ) ).toULongLong();
     entry.totalLines = map.value( QStringLiteral( "totalLines" ) ).toULongLong();
     entry.bytes = map.value( QStringLiteral( "bytes" ) ).toLongLong();

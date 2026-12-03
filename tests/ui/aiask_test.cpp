@@ -210,6 +210,24 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     Q_EMIT answer->anchorClicked( QUrl( "cilogg-line:3" ) );
     CHECK( view->getSelectedText() == "modem reset imei 356938035643809" );
 
+    // Once the log was reloaded or replaced (a new source generation), a citation is refused:
+    // line 3 would show other text as the answer's evidence.
+    {
+        const auto answeredId = entry.value( "id" ).toString();
+        REQUIRE( service.history().find( answeredId ) );
+        auto reloaded = *service.history().find( answeredId );
+        REQUIRE_FALSE( reloaded.sourceId.isEmpty() );
+        const auto generation = reloaded.sourceGeneration;
+        reloaded.sourceGeneration = generation + 1;
+        service.history().put( reloaded );
+        view->selectAndDisplayLine( LineNumber( 0 ) );
+        Q_EMIT answer->anchorClicked( QUrl( "cilogg-line:3" ) );
+        CHECK( view->getSelectedText() != "modem reset imei 356938035643809" );
+        CHECK( dock->state().value( "summary" ).toString().contains( "reloaded or replaced" ) );
+        reloaded.sourceGeneration = generation;
+        service.history().put( reloaded );
+    }
+
     // A tab marked "never send" is refused.
     auto* never = dock->findChild<QAbstractButton*>( "aiAskNeverSend" );
     REQUIRE( never );

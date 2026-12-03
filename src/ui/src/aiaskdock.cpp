@@ -129,11 +129,11 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
         if ( url.scheme() != LineScheme ) {
             return;
         }
-        const auto entry
-            = execute_( request( CommanderAction::AiHistory, { { "id", shownId_ } } ) )
-                  .payload.value( "entry" )
-                  .toMap();
-        openLine_( entry.value( "tabId" ).toString(), url.path().toULongLong() );
+        // The opener checks that the cited line still belongs to the log as it was sent.
+        const auto note = openLine_( shownId_, url.path().toULongLong() );
+        if ( !note.isEmpty() ) {
+            summary_->setText( note );
+        }
     } );
     connect( history_, &QListWidget::currentItemChanged, this, [ this ]( QListWidgetItem* item ) {
         if ( item ) {
@@ -244,7 +244,9 @@ void AiAskDock::cancel()
 void AiAskDock::refreshHistory()
 {
     const auto entries
-        = execute_( request( CommanderAction::AiHistory, {} ) ).payload.value( "entries" ).toList();
+        = execute_( request( CommanderAction::AiHistory, { { "limit", AiHistory::MaxEntries } } ) )
+              .payload.value( "entries" )
+              .toList();
     const QSignalBlocker blocker( history_ );
     history_->clear();
     for ( const auto& value : entries ) {
