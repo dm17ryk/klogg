@@ -690,6 +690,7 @@ class PreviewWorker:
         self.stage_started = time.monotonic()
         self.timings = {}
         self.tool_diagnostics = b""
+        self.engine_mark = 0
         self.env = os.environ.copy()
         for name in list(self.env):
             if name.startswith(("WIRESHARK_", "LUA_")):
@@ -814,10 +815,12 @@ class PreviewWorker:
         timings = dict(self.timings)
         key = STAGE_TIMINGS[self.stage]
         timings[key] = timings.get(key, 0) + int((time.monotonic() - self.stage_started) * 1000)
+        # What TShark wrote during this request only (review of #285): its stderr buffer holds the
+        # whole session's; a failure of text2pcap shows only text2pcap's own.
         engine = b""
-        if self.engine is not None:
+        if self.engine is not None and self.stage != STAGES[1]:
             with self.engine.condition:
-                engine = bytes(self.engine.buffers[1])
+                engine = bytes(self.engine.buffers[1][self.engine_mark:])
         return {
             "stage": self.stage,
             "timings": timings,
@@ -827,6 +830,11 @@ class PreviewWorker:
     def evaluate(self, request):
         started = time.monotonic()
         self.deadline, self.tool_diagnostics = None, b""
+        # Where this request's TShark diagnostics begin; a cold session's start them all.
+        self.engine_mark = 0
+        if self.engine is not None:
+            with self.engine.condition:
+                self.engine_mark = len(self.engine.buffers[1])
         self.stage, self.stage_started = STAGES[0], started
         self.timings = {"coldStart": self.engine is None}
         payload = validate_request(request)

@@ -808,7 +808,10 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
         # Without one, the timeout.
         self.assertLess(self.deadline_of(request(timeoutMs=100)), 0.2)
         # Warm: the timeout only; the session is started already.
-        self.session.engine = object()
+        # A warm session's engine, as far as evaluate() reads it before start().
+        self.session.engine = type(
+            "Engine", (), {"condition": threading.Condition(), "buffers": [bytearray(), bytearray()]}
+        )()
         try:
             self.assertLess(self.deadline_of(request(timeoutMs=100, startTimeoutMs=20000)), 0.2)
         finally:
@@ -913,6 +916,45 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(warm["timings"],
                          {"coldStart": False, "startMs": 0, "bridgeMs": 0, "decodeMs": 250})
         self.session.engine = None
+
+    def test_a_failure_shows_only_its_own_requests_diagnostics(self):
+        # Review of #285: TShark's stderr buffer holds the whole session's; a later failure must
+        # not show an earlier warning, and a text2pcap failure shows text2pcap's own text only.
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(b"old warning from the session start\n")]
+
+            def packet(self, deadline):
+                self.buffers[1].extend(b"this request's error\n")
+                raise wire.ProofError("lua_failure")
+
+        self.session.engine = Engine()
+        self.addCleanup(setattr, self.session, "engine", None)
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
+
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request())
+        self.assertEqual(self.session.failure_details()["diagnostics"], "this request's error")
+
+        # text2pcap fails without writing anything: no TShark text is shown for it.
+        def failing(arguments, deadline):
+            raise wire.ProofError("engine_failure")
+
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=failing):
+            with self.assertRaisesRegex(wire.ProofError, "engine_failure"):
+                self.session.evaluate(request(id="two"))
+        details = self.session.failure_details()
+        self.assertEqual(details["stage"], "bridge")
+        self.assertEqual(details["diagnostics"], "")
 
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
         self.assertEqual(worker.diagnostic_tail(b""), "")
