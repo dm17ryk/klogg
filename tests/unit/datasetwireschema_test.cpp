@@ -22,6 +22,7 @@
 
 #include <catch2/catch.hpp>
 
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <vector>
@@ -63,12 +64,18 @@ public:
     }
 
 private:
+    static int codePoints( const QString& text )
+    {
+        return static_cast<int>( text.toUcs4().size() );
+    }
+
     static bool isInteger( const QJsonValue& value )
     {
         if ( !value.isDouble() )
             return false;
+        // Every integer in the schema fits easily in +-2^53; anything larger is not one here.
         const auto number = value.toDouble();
-        return number == static_cast<double>( static_cast<qint64>( number ) );
+        return std::abs( number ) <= 9007199254740992.0 && std::floor( number ) == number;
     }
 
     static bool typeMatches( const QJsonValue& value, const QString& type )
@@ -116,23 +123,24 @@ private:
                     errors << path + QStringLiteral( ": not in the enumeration" );
             }
             else if ( keyword == QLatin1String( "pattern" ) ) {
-                // Every pattern in the schema is written ^...$. PCRE2's $ also matches before a
-                // final newline, which ECMA-262 (JSON Schema's dialect) does not: anchoring the
-                // whole subject (\A...\z) gives the ECMA result, so "7\n" is not a uint64.
+                // The schema's patterns are used as shipped, searched like the JSON Schema
+                // "pattern" keyword. Each starts with ^ and ends with (?![\s\S]) instead of $:
+                // $ also matches before a final newline in PCRE and Python, so "7\n" would pass.
                 const auto source = rule.toString();
                 REQUIRE( source.startsWith( QLatin1Char( '^' ) ) );
-                REQUIRE( source.endsWith( QLatin1Char( '$' ) ) );
-                const QRegularExpression pattern( QRegularExpression::anchoredPattern( source ) );
+                REQUIRE( source.endsWith( QStringLiteral( "(?![\\s\\S])" ) ) );
+                const QRegularExpression pattern( source );
                 REQUIRE( pattern.isValid() );
                 if ( value.isString() && !pattern.match( value.toString() ).hasMatch() )
                     errors << path + QStringLiteral( ": does not match " ) + rule.toString();
             }
             else if ( keyword == QLatin1String( "minLength" ) ) {
-                if ( value.isString() && value.toString().size() < rule.toInt() )
+                // JSON Schema lengths count code points (UTF-16 surrogate pairs count once).
+                if ( value.isString() && codePoints( value.toString() ) < rule.toInt() )
                     errors << path + QStringLiteral( ": too short" );
             }
             else if ( keyword == QLatin1String( "maxLength" ) ) {
-                if ( value.isString() && value.toString().size() > rule.toInt() )
+                if ( value.isString() && codePoints( value.toString() ) > rule.toInt() )
                     errors << path + QStringLiteral( ": too long" );
             }
             else if ( keyword == QLatin1String( "minimum" ) ) {
@@ -700,6 +708,157 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
     REQUIRE( columns.size() == DatasetSchemaLimits::MaxColumns + 1 );
     wire.insert( QStringLiteral( "columns" ), columns );
     reject( wire, QStringLiteral( "datasetSchema" ), schemaDecodes );
+
+    // Every control character the class excludes, at its edges, and a newline at the end.
+    for ( const auto control : { 0x00, 0x1f, 0x7f, 0x0a } ) {
+        wire = inlineWire;
+        origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+        origin.insert( QStringLiteral( "inlineSourceId" ),
+                       QStringLiteral( "job" ) + QChar( control ) );
+        wire.insert( QStringLiteral( "origin" ), origin );
+        reject( wire, QStringLiteral( "eventRef" ), event );
+    }
+
+    // Decimal bounds: scale, coefficient digits and a leading zero.
+    const auto decimalWith = [ & ]( const QString& coefficient, int scale ) {
+        auto changed = decimalWire;
+        changed.insert( QStringLiteral( "value" ),
+                        QVariantMap{ { QStringLiteral( "coefficient" ), coefficient },
+                                     { QStringLiteral( "scale" ), scale } } );
+        return changed;
+    };
+    reject( decimalWith( QStringLiteral( "15" ), 6145 ), QStringLiteral( "fieldValue" ), value );
+    reject( decimalWith( QStringLiteral( "15" ), -6145 ), QStringLiteral( "fieldValue" ), value );
+    reject( decimalWith( QStringLiteral( "1" ) + QString( 256, QLatin1Char( '0' ) ), 0 ),
+            QStringLiteral( "fieldValue" ), value );
+    reject( decimalWith( QStringLiteral( "015" ), 0 ), QStringLiteral( "fieldValue" ), value );
+
+    // Invalid reasons of 0 and 257 units; a raw lexeme and a string past 1048576 units.
+    for ( const auto& reason : { QString{}, QString( 257, QLatin1Char( 'r' ) ) } ) {
+        wire = invalidWire;
+        wire.insert( QStringLiteral( "value" ), QVariantMap{ { QStringLiteral( "reason" ), reason } } );
+        reject( wire, QStringLiteral( "fieldValue" ), value );
+    }
+    const auto overlong = QString( FieldValueLimits::MaxTextUnits + 1, QLatin1Char( 's' ) );
+    wire = uint64Wire;
+    wire.insert( QStringLiteral( "rawLexeme" ), overlong );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+    wire = encodeFieldValue( *makeFieldValue( QStringLiteral( "s" ) ).value );
+    wire.insert( QStringLiteral( "value" ), overlong );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+
+    // The value/bits branches: bits on a bool, a number as a string value, an extra decimal member.
+    wire = encodeFieldValue( *makeFieldValue( true ).value );
+    wire.insert( QStringLiteral( "bits" ), QStringLiteral( "3ff8000000000000" ) );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+    wire = encodeFieldValue( *makeFieldValue( QStringLiteral( "s" ) ).value );
+    wire.insert( QStringLiteral( "value" ), 5 );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+    wire = decimalWith( QStringLiteral( "15" ), 1 );
+    auto decimal = wire.value( QStringLiteral( "value" ) ).toMap();
+    decimal.insert( QStringLiteral( "extra" ), 1 );
+    wire.insert( QStringLiteral( "value" ), decimal );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+
+    // Bytes at the length limit: 1048576 bytes encode to 1398104 characters ending "==", and are
+    // valid; a string of that length ending otherwise holds more than 1 MiB.
+    // The whole base64 pattern cannot run on a 1.4 million character subject here: PCRE2 backtracks
+    // the repeated 4-character group with a heap frame per repetition and stops at its default
+    // heap limit, which QRegularExpression reports as no match (ECMA engines have no such limit).
+    // So this boundary is checked with the schema's own values directly: the length cap, the
+    // if/then length and the then-pattern, which is a plain character class and runs linearly.
+    const auto maximal
+        = encodeFieldValue( *makeFieldValue( QByteArray( FieldValueLimits::MaxBytes, 'b' ) ).value );
+    const auto maximalText = maximal.value( QStringLiteral( "value" ) ).toString();
+    REQUIRE( maximalText.size() == 1398104 );
+    REQUIRE( decodeFieldValue( toJson( maximal ).toVariantMap() ).value );
+    QJsonObject bytesValue;
+    for ( const auto& branch : validator.def( QStringLiteral( "fieldValue" ) )
+                                   .value( QStringLiteral( "oneOf" ) )
+                                   .toArray() ) {
+        const auto properties = branch.toObject().value( QStringLiteral( "properties" ) ).toObject();
+        if ( properties.value( QStringLiteral( "type" ) ).toObject().value( QStringLiteral( "const" ) )
+             == QJsonValue( QStringLiteral( "bytes" ) ) )
+            bytesValue = properties.value( QStringLiteral( "value" ) ).toObject();
+    }
+    REQUIRE( bytesValue.value( QStringLiteral( "maxLength" ) ).toInt() == 1398104 );
+    REQUIRE( bytesValue.value( QStringLiteral( "if" ) ).toObject().value( QStringLiteral( "minLength" ) ).toInt()
+             == 1398104 );
+    const QRegularExpression atLimit( bytesValue.value( QStringLiteral( "then" ) )
+                                          .toObject()
+                                          .value( QStringLiteral( "pattern" ) )
+                                          .toString() );
+    REQUIRE( atLimit.isValid() );
+    CHECK( atLimit.match( maximalText ).hasMatch() );
+    // One and two bytes past the limit encode to the same length, ending "=" or with no padding:
+    // only the "==" rule tells them apart.
+    for ( const auto overBy : { 1, 2 } ) {
+        const auto pastLimit = QString::fromLatin1(
+            QByteArray( FieldValueLimits::MaxBytes + overBy, 'b' ).toBase64() );
+        REQUIRE( pastLimit.size() == 1398104 );
+        CHECK_FALSE( atLimit.match( pastLimit ).hasMatch() );
+        wire = maximal;
+        wire.insert( QStringLiteral( "value" ), pastLimit );
+        CHECK_FALSE( decodeFieldValue( toJson( wire ).toVariantMap() ).value );
+    }
+
+    // Event identities and source IDs in the wrong form; a byte range with an extra member; a
+    // managed origin without its bytes.
+    wire = physicalWire;
+    wire.insert( QStringLiteral( "eventKey" ), QStringLiteral( "evt1:" ) + QString( 64, QLatin1Char( 'G' ) ) );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+    wire = physicalWire;
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    origin.insert( QStringLiteral( "sourceId" ), QStringLiteral( "813D99F8-C241-450F-9023-E891F2414C83" ) );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+    wire = physicalWire;
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    auto range = origin.value( QStringLiteral( "bytes" ) ).toMap();
+    range.insert( QStringLiteral( "length" ), QStringLiteral( "16" ) );
+    origin.insert( QStringLiteral( "bytes" ), range );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+    wire = encodeEventRef( sampleEvents().back() );
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    REQUIRE( origin.value( QStringLiteral( "kind" ) ).toString() == QLatin1String( "managed_bytes" ) );
+    origin.remove( QStringLiteral( "bytes" ) );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+
+    // Dataset schemas: a malformed identity and a shape metadata version 2.
+    wire = schemaWire;
+    wire.insert( QStringLiteral( "schemaId" ), QStringLiteral( "schema1:" ) + QString( 63, QLatin1Char( 'a' ) ) );
+    reject( wire, QStringLiteral( "datasetSchema" ), schemaDecodes );
+    wire = schemaWire;
+    wire.insert( QStringLiteral( "shapeMetadata" ), QVariantMap{ { QStringLiteral( "schemaVersion" ), 2 } } );
+    reject( wire, QStringLiteral( "datasetSchema" ), schemaDecodes );
+}
+
+TEST_CASE( "F01 wire schema documents its code-point gap", "[data][F01][wireschema]" )
+{
+    // JSON Schema maxLength counts code points; the codecs bound UTF-16 code units. A field ID of
+    // 100 astral characters (200 units) is within the schema's 128 but past the codec's 128
+    // units: the documented direction of the gap, schema-valid yet refused by the decoder.
+    const Validator validator( loadSchema() );
+    QString astral;
+    for ( int i = 0; i < 100; ++i )
+        astral += QString::fromUcs4( U"\U0001F600", 1 );
+    REQUIRE( astral.size() == 200 );
+    auto wire = encodeDatasetSchema( sampleSchema() );
+    auto columns = wire.value( QStringLiteral( "columns" ) ).toList();
+    auto column = columns.at( 1 ).toMap();
+    column.insert( QStringLiteral( "fieldId" ), astral );
+    columns[ 1 ] = column;
+    wire.insert( QStringLiteral( "columns" ), columns );
+    CHECK( validator.validate( toJson( wire ), QStringLiteral( "datasetSchema" ) ).isEmpty() );
+    // The codec refuses it for the length itself, not for a changed schema identity.
+    const auto made = makeDatasetSchema( { DatasetColumn{ astral, QStringLiteral( "Astral" ),
+                                                          FieldType::String, {},
+                                                          DatasetRole::Dimension, {}, true,
+                                                          false } } );
+    CHECK_FALSE( made.value );
+    CHECK( made.error.code == QLatin1String( "invalid_field_id" ) );
 }
 
 TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][F01][wireschema]" )

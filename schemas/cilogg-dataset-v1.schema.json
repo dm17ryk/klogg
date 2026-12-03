@@ -2,22 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dm17ryk/klogg/schemas/cilogg-dataset-v1.schema.json",
   "title": "CILogg dataset wire contract, version 1",
-  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata. Every envelope a decoder accepts is valid here, and the schema rejects each malformed form it can express: members, types, canonical forms, ranges, lengths and control characters. Consistency checks across members stay decoder-only: identity hashes (eventKey, schemaId), fieldId uniqueness, line and byte ranges against their counts, and manifest bindings. maxLength counts code points, the codecs UTF-16 units. tests/unit/datasetwireschema_test.cpp checks the schema against the codecs. Wide integers are canonical base-10 strings, never JSON numbers.",
+  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata. Every envelope a decoder accepts is valid here, and the schema rejects each malformed form it can express: members, types, canonical forms, ranges, lengths and control characters. Patterns end in (?![\\s\\S]) rather than $, so validators that search with $ still reject a trailing newline. Checks that compare members with each other or need a computation stay decoder-only (see docs/analysis-datasets.md, F01f, for the list), and maxLength counts code points where the codecs count UTF-16 units, so a schema-valid envelope can still fail to decode. tests/unit/datasetwireschema_test.cpp checks the schema against the codecs. Wide integers are canonical base-10 strings, never JSON numbers.",
   "$defs": {
     "uint64String": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)(?![\\s\\S])",
       "description": "A canonical base-10 integer in 0..18446744073709551615 (the native quint64 range)."
     },
     "int64String": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807|-([1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7]|9223372036854775808))$",
+      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807|-([1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7]|9223372036854775808))(?![\\s\\S])",
       "description": "A canonical base-10 integer in -9223372036854775808..9223372036854775807 (the native qint64 range); no -0."
     },
     "lineNumberString": {
       "description": "A one-based public line number: a canonical base-10 integer in 1..18446744073709551615.",
       "type": "string",
-      "pattern": "^([1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$"
+      "pattern": "^([1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)(?![\\s\\S])"
     },
     "byteRange": {
       "description": "A half-open range of original source bytes.",
@@ -68,7 +68,7 @@
         "value": {},
         "bits": {
           "type": "string",
-          "pattern": "^(?![7f]ff)[0-9a-f]{16}$",
+          "pattern": "^(?![7f]ff)[0-9a-f]{16}(?![\\s\\S])",
           "description": "The IEEE 754 binary64 bits of a finite value, as 16 lowercase hex digits; an all-ones exponent (infinity, NaN) is excluded."
         },
         "rawLexeme": {
@@ -170,7 +170,7 @@
               "properties": {
                 "coefficient": {
                   "type": "string",
-                  "pattern": "^(0|-?[1-9][0-9]{0,255})$"
+                  "pattern": "^(0|-?[1-9][0-9]{0,255})(?![\\s\\S])"
                 },
                 "scale": {
                   "type": "integer",
@@ -235,8 +235,15 @@
             },
             "value": {
               "type": "string",
-              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$",
-              "maxLength": 1398104
+              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])",
+              "maxLength": 1398104,
+              "if": {
+                "minLength": 1398104
+              },
+              "then": {
+                "pattern": "^[A-Za-z0-9+/]*==(?![\\s\\S])"
+              },
+              "description": "Canonical base64 of at most 1048576 bytes: at the maximum length (1398104 characters) only a value ending in == decodes to 1 MiB or less."
             }
           },
           "required": [
@@ -312,7 +319,7 @@
         },
         "sourceId": {
           "type": "string",
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])",
           "not": {
             "const": "00000000-0000-0000-0000-000000000000"
           }
@@ -391,7 +398,7 @@
         "platformFileId": {
           "description": "Up to 1024 bytes as lowercase hex.",
           "type": "string",
-          "pattern": "^([0-9a-f]{2}){0,1024}$"
+          "pattern": "^([0-9a-f]{2}){0,1024}(?![\\s\\S])"
         },
         "capturedSize": {
           "$ref": "#/$defs/uint64String"
@@ -404,7 +411,7 @@
         },
         "sha256Prefix": {
           "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])"
         },
         "encoding": {
           "$ref": "#/$defs/encodingText"
@@ -512,7 +519,7 @@
         },
         "eventKey": {
           "type": "string",
-          "pattern": "^evt1:[0-9a-f]{64}$"
+          "pattern": "^evt1:[0-9a-f]{64}(?![\\s\\S])"
         },
         "policy": {
           "$ref": "#/$defs/eventIdentityPolicy"
@@ -569,14 +576,14 @@
           "description": "1..128 UTF-16 code units, no control characters; unique within the schema (decoder-only check).",
           "type": "string",
           "maxLength": 128,
-          "pattern": "^[^\u0000-\u001f\u007f]*$",
+          "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])",
           "minLength": 1
         },
         "name": {
           "description": "1..256 UTF-16 code units, no control characters.",
           "type": "string",
           "maxLength": 256,
-          "pattern": "^[^\u0000-\u001f\u007f]*$",
+          "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])",
           "minLength": 1
         },
         "type": {
@@ -586,7 +593,7 @@
           "description": "0..64 UTF-16 code units, no control characters.",
           "type": "string",
           "maxLength": 64,
-          "pattern": "^[^\u0000-\u001f\u007f]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])"
         },
         "semanticRole": {
           "$ref": "#/$defs/datasetRole"
@@ -595,7 +602,7 @@
           "description": "0..256 UTF-16 code units, no control characters; required for a timestamp type or a time role.",
           "type": "string",
           "maxLength": 256,
-          "pattern": "^[^\u0000-\u001f\u007f]*$"
+          "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])"
         },
         "nullable": {
           "type": "boolean"
@@ -679,7 +686,7 @@
         },
         "schemaId": {
           "type": "string",
-          "pattern": "^schema1:[0-9a-f]{64}$"
+          "pattern": "^schema1:[0-9a-f]{64}(?![\\s\\S])"
         },
         "shape": {
           "const": "table"
@@ -777,27 +784,27 @@
     "nonNegativeInt64String": {
       "description": "A canonical base-10 integer in 0..9223372036854775807 (a non-negative qint64).",
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$"
+      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)(?![\\s\\S])"
     },
     "identifier": {
       "description": "An identifier: 1..256 UTF-16 code units, no control characters (U+0000..U+001F, U+007F).",
       "type": "string",
       "maxLength": 256,
-      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])",
       "minLength": 1
     },
     "pathText": {
       "description": "A canonical origin path: 1..4096 UTF-16 code units, no control characters.",
       "type": "string",
       "maxLength": 4096,
-      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])",
       "minLength": 1
     },
     "encodingText": {
       "description": "An encoding name: 1..128 UTF-16 code units, no control characters.",
       "type": "string",
       "maxLength": 128,
-      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "pattern": "^[^\\x00-\\x1f\\x7f]*(?![\\s\\S])",
       "minLength": 1
     }
   }
