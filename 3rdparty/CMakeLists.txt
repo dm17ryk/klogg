@@ -88,10 +88,14 @@ cpmaddpackage(
 )
 
 if(KLOGG_REGEX_BACKEND STREQUAL "hyperscan")
+  # DB_INTEGRITY_HMAC OFF: CILogg never serializes or deserializes databases, so it does not
+  # take upstream's OpenSSL dependency (#260; see the fork's src/db_hmac.h).
   set(_klogg_hs_options
       "BUILD_SHARED_LIBS OFF"
       "BUILD_STATIC_AND_SHARED OFF"
-      "BUILD_EXAMPLES OFF")
+      "BUILD_EXAMPLES OFF"
+      "BUILD_UNIT OFF"
+      "DB_INTEGRITY_HMAC OFF")
 
   set(_klogg_hs_fat_runtime OFF)
   set(_klogg_hs_build_avx512 OFF)
@@ -129,7 +133,8 @@ if(KLOGG_REGEX_BACKEND STREQUAL "hyperscan")
     GITHUB_REPOSITORY
     dm17ryk/hyperscan
     GIT_TAG
-    d458377e75546f3eb081d13f1a9b8f04f4493cfa
+    # intel/hyperscan security fixes to 017268f, BSD db_protect.c, optional HMAC (dm17ryk/hyperscan#2)
+    d1e2759b1af7d88100c3b62981eb9fe0e63cf2d2
     EXCLUDE_FROM_ALL
     YES
     OPTIONS
