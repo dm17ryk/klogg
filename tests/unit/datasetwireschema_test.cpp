@@ -464,10 +464,44 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
     wire.insert( QStringLiteral( "type" ), QStringLiteral( "uint128" ) );
     reject( wire, QStringLiteral( "fieldValue" ), value );
 
+    // Integers just outside the native ranges: the right digit count, but too large.
+    for ( const auto* outside : { "18446744073709551616", "99999999999999999999" } ) {
+        wire = uint64Wire;
+        wire.insert( QStringLiteral( "value" ), QString::fromLatin1( outside ) );
+        reject( wire, QStringLiteral( "fieldValue" ), value );
+    }
+    const auto int64Wire = encodeFieldValue( *makeFieldValue( qint64{ -7 } ).value );
+    for ( const auto* outside :
+          { "9223372036854775808", "-9223372036854775809", "9999999999999999999", "-0" } ) {
+        wire = int64Wire;
+        wire.insert( QStringLiteral( "value" ), QString::fromLatin1( outside ) );
+        reject( wire, QStringLiteral( "fieldValue" ), value );
+    }
+
     const auto floatWire = encodeFieldValue( *makeFieldValue( 1.5 ).value );
-    wire = floatWire;
-    wire.insert( QStringLiteral( "bits" ), QStringLiteral( "3FF8000000000000" ) );
+    // Uppercase digits, and the non-finite patterns (infinity, quiet NaN, negative infinity).
+    for ( const auto* bits :
+          { "3FF8000000000000", "7ff0000000000000", "7ff8000000000000", "fff0000000000000" } ) {
+        wire = floatWire;
+        wire.insert( QStringLiteral( "bits" ), QString::fromLatin1( bits ) );
+        reject( wire, QStringLiteral( "fieldValue" ), value );
+    }
+
+    const auto decimalWire
+        = encodeFieldValue( *makeFieldValue( DecimalValue{ QStringLiteral( "15" ), 1 } ).value );
+    wire = decimalWire;
+    wire.insert( QStringLiteral( "value" ),
+                 QVariantMap{ { QStringLiteral( "coefficient" ), QStringLiteral( "-0" ) },
+                              { QStringLiteral( "scale" ), 0 } } );
     reject( wire, QStringLiteral( "fieldValue" ), value );
+
+    // Base64 whose padding bits are not zero: it decodes, but re-encodes differently.
+    const auto bytesWire = encodeFieldValue( *makeFieldValue( QByteArray( "\x00", 1 ) ).value );
+    for ( const auto* text : { "AB==", "AAB=" } ) {
+        wire = bytesWire;
+        wire.insert( QStringLiteral( "value" ), QString::fromLatin1( text ) );
+        reject( wire, QStringLiteral( "fieldValue" ), value );
+    }
 
     const auto invalidWire = encodeFieldValue(
         *makeFieldValue( InvalidValue{ QStringLiteral( "bad" ) }, QStringLiteral( "x" ) ).value );
@@ -518,6 +552,13 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
     reject( wire, QStringLiteral( "datasetReference" ), []( const QVariantMap& map ) {
         return decodeDatasetReference( map ).value.has_value();
     } );
+
+    // A revision counter past the quint64 range.
+    wire = encodeDatasetRevision( sampleRevision( sampleSchema().schemaId() ) );
+    wire.insert( QStringLiteral( "datasetRevision" ), QStringLiteral( "18446744073709551616" ) );
+    reject( wire, QStringLiteral( "datasetRevision" ), []( const QVariantMap& map ) {
+        return decodeDatasetRevision( map ).value.has_value();
+    } );
 }
 
 TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][F01][wireschema]" )
@@ -541,5 +582,5 @@ TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][
         REQUIRE( decoded.value );
         CHECK( toJson( encodeFieldValue( *decoded.value ) ) == json );
     }
-    CHECK( lines == 16 );
+    CHECK( lines == 17 );
 }

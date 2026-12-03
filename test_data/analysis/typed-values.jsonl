@@ -1,6 +1,7 @@
 {"schemaVersion":1,"type":"uint64","value":"18446744073709551615","rawLexeme":"18446744073709551615"}
 {"schemaVersion":1,"type":"int64","value":"9007199254740993"}
 {"schemaVersion":1,"type":"int64","value":"-9223372036854775808"}
+{"schemaVersion":1,"type":"int64","value":"9223372036854775807"}
 {"schemaVersion":1,"type":"int64","value":"0","rawLexeme":"+000"}
 {"schemaVersion":1,"type":"decimal","value":{"coefficient":"1234567890123456789000100","scale":5},"rawLexeme":"12345678901234567890.00100"}
 {"schemaVersion":1,"type":"decimal","value":{"coefficient":"-15","scale":-2}}

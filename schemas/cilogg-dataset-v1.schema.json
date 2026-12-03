@@ -6,284 +6,698 @@
   "$defs": {
     "uint64String": {
       "type": "string",
-      "pattern": "^(0|[1-9][0-9]{0,19})$"
+      "pattern": "^(0|[1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$",
+      "description": "A canonical base-10 integer in 0..18446744073709551615 (the native quint64 range)."
     },
     "int64String": {
       "type": "string",
-      "pattern": "^(0|-?[1-9][0-9]{0,18})$"
+      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807|-([1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-7]|9223372036854775808))$",
+      "description": "A canonical base-10 integer in -9223372036854775808..9223372036854775807 (the native qint64 range); no -0."
     },
     "lineNumberString": {
-      "description": "A one-based public line number.",
+      "description": "A one-based public line number: a canonical base-10 integer in 1..18446744073709551615.",
       "type": "string",
-      "pattern": "^[1-9][0-9]{0,19}$"
+      "pattern": "^([1-9][0-9]{0,18}|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|18446744073709550[0-9]{3}|18446744073709551[0-5][0-9]{2}|1844674407370955160[0-9]|1844674407370955161[0-4]|18446744073709551615)$"
     },
     "byteRange": {
       "description": "A half-open range of original source bytes.",
       "type": "object",
       "properties": {
-        "begin": { "$ref": "#/$defs/uint64String" },
-        "endExclusive": { "$ref": "#/$defs/uint64String" }
+        "begin": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "endExclusive": {
+          "$ref": "#/$defs/uint64String"
+        }
       },
-      "required": [ "begin", "endExclusive" ],
+      "required": [
+        "begin",
+        "endExclusive"
+      ],
       "additionalProperties": false
     },
     "fieldType": {
       "description": "Value tags. timestamp, duration, array and object are reserved: decoding them returns unsupported_value_type.",
-      "enum": [ "missing", "null", "bool", "int64", "uint64", "decimal", "float64", "string",
-                "bytes", "timestamp", "duration", "array", "object", "invalid" ]
+      "enum": [
+        "missing",
+        "null",
+        "bool",
+        "int64",
+        "uint64",
+        "decimal",
+        "float64",
+        "string",
+        "bytes",
+        "timestamp",
+        "duration",
+        "array",
+        "object",
+        "invalid"
+      ]
     },
     "fieldValue": {
       "description": "An exact scalar value (F01a).",
       "type": "object",
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "type": { "$ref": "#/$defs/fieldType" },
+        "schemaVersion": {
+          "const": 1
+        },
+        "type": {
+          "$ref": "#/$defs/fieldType"
+        },
         "value": {},
-        "bits": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
-        "rawLexeme": { "type": "string", "maxLength": 1048576 }
+        "bits": {
+          "type": "string",
+          "pattern": "^(?![7f]ff)[0-9a-f]{16}$",
+          "description": "The IEEE 754 binary64 bits of a finite value, as 16 lowercase hex digits; an all-ones exponent (infinity, NaN) is excluded."
+        },
+        "rawLexeme": {
+          "type": "string",
+          "maxLength": 1048576
+        }
       },
-      "required": [ "schemaVersion", "type" ],
+      "required": [
+        "schemaVersion",
+        "type"
+      ],
       "additionalProperties": false,
       "oneOf": [
         {
-          "properties": { "type": { "enum": [ "missing", "null" ] } },
-          "not": { "anyOf": [ { "required": [ "value" ] }, { "required": [ "bits" ] } ] }
-        },
-        {
-          "properties": { "type": { "const": "bool" }, "value": { "type": "boolean" } },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
-        },
-        {
-          "properties": { "type": { "const": "int64" }, "value": { "$ref": "#/$defs/int64String" } },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
-        },
-        {
-          "properties": { "type": { "const": "uint64" }, "value": { "$ref": "#/$defs/uint64String" } },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
+          "properties": {
+            "type": {
+              "enum": [
+                "missing",
+                "null"
+              ]
+            }
+          },
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "value"
+                ]
+              },
+              {
+                "required": [
+                  "bits"
+                ]
+              }
+            ]
+          }
         },
         {
           "properties": {
-            "type": { "const": "decimal" },
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "int64"
+            },
+            "value": {
+              "$ref": "#/$defs/int64String"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "uint64"
+            },
+            "value": {
+              "$ref": "#/$defs/uint64String"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "decimal"
+            },
             "value": {
               "type": "object",
               "properties": {
-                "coefficient": { "type": "string", "pattern": "^-?(0|[1-9][0-9]{0,255})$" },
-                "scale": { "type": "integer", "minimum": -6144, "maximum": 6144 }
+                "coefficient": {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]{0,255})$"
+                },
+                "scale": {
+                  "type": "integer",
+                  "minimum": -6144,
+                  "maximum": 6144
+                }
               },
-              "required": [ "coefficient", "scale" ],
+              "required": [
+                "coefficient",
+                "scale"
+              ],
               "additionalProperties": false
             }
           },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
-        },
-        {
-          "properties": { "type": { "const": "float64" } },
-          "required": [ "bits" ],
-          "not": { "required": [ "value" ] }
-        },
-        {
-          "properties": { "type": { "const": "string" }, "value": { "type": "string", "maxLength": 1048576 } },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
         },
         {
           "properties": {
-            "type": { "const": "bytes" },
-            "value": { "type": "string", "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$" }
+            "type": {
+              "const": "float64"
+            }
           },
-          "required": [ "value" ],
-          "not": { "required": [ "bits" ] }
+          "required": [
+            "bits"
+          ],
+          "not": {
+            "required": [
+              "value"
+            ]
+          }
         },
         {
           "properties": {
-            "type": { "const": "invalid" },
+            "type": {
+              "const": "string"
+            },
+            "value": {
+              "type": "string",
+              "maxLength": 1048576
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "bytes"
+            },
+            "value": {
+              "type": "string",
+              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"
+            }
+          },
+          "required": [
+            "value"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "invalid"
+            },
             "value": {
               "type": "object",
-              "properties": { "reason": { "type": "string", "minLength": 1, "maxLength": 256 } },
-              "required": [ "reason" ],
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "reason"
+              ],
               "additionalProperties": false
             }
           },
-          "required": [ "value", "rawLexeme" ],
-          "not": { "required": [ "bits" ] }
+          "required": [
+            "value",
+            "rawLexeme"
+          ],
+          "not": {
+            "required": [
+              "bits"
+            ]
+          }
         }
       ]
     },
     "eventIdentityPolicy": {
       "type": "object",
       "properties": {
-        "formatId": { "type": "string" },
-        "formatRevision": { "$ref": "#/$defs/uint64String" },
-        "assemblyRevision": { "$ref": "#/$defs/uint64String" },
-        "occurrenceOrdinal": { "$ref": "#/$defs/uint64String" }
+        "formatId": {
+          "type": "string"
+        },
+        "formatRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "assemblyRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "occurrenceOrdinal": {
+          "$ref": "#/$defs/uint64String"
+        }
       },
-      "required": [ "formatId", "formatRevision", "assemblyRevision", "occurrenceOrdinal" ],
+      "required": [
+        "formatId",
+        "formatRevision",
+        "assemblyRevision",
+        "occurrenceOrdinal"
+      ],
       "additionalProperties": false
     },
     "physicalOrigin": {
       "type": "object",
       "properties": {
-        "kind": { "const": "physical" },
-        "sourceId": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
-        "generation": { "$ref": "#/$defs/uint64String" },
-        "revision": { "$ref": "#/$defs/uint64String" },
-        "indexedBytes": { "$ref": "#/$defs/uint64String" },
-        "lineCount": { "$ref": "#/$defs/uint64String" },
-        "completeLineCount": { "$ref": "#/$defs/uint64String" },
-        "provisionalLineStart": { "$ref": "#/$defs/uint64String" },
-        "firstLineNumber": { "$ref": "#/$defs/lineNumberString" },
-        "lastLineNumber": { "$ref": "#/$defs/lineNumberString" },
-        "bytes": { "$ref": "#/$defs/byteRange" }
+        "kind": {
+          "const": "physical"
+        },
+        "sourceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "generation": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "revision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "indexedBytes": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "lineCount": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "completeLineCount": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "provisionalLineStart": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "firstLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        },
+        "lastLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        },
+        "bytes": {
+          "$ref": "#/$defs/byteRange"
+        }
       },
-      "required": [ "kind", "sourceId", "generation", "revision", "indexedBytes", "lineCount",
-                    "completeLineCount", "firstLineNumber", "lastLineNumber" ],
+      "required": [
+        "kind",
+        "sourceId",
+        "generation",
+        "revision",
+        "indexedBytes",
+        "lineCount",
+        "completeLineCount",
+        "firstLineNumber",
+        "lastLineNumber"
+      ],
       "additionalProperties": false
     },
     "inlineOrigin": {
       "type": "object",
       "properties": {
-        "kind": { "const": "inline" },
-        "inlineSourceId": { "type": "string" },
-        "firstLineNumber": { "$ref": "#/$defs/lineNumberString" },
-        "lastLineNumber": { "$ref": "#/$defs/lineNumberString" }
+        "kind": {
+          "const": "inline"
+        },
+        "inlineSourceId": {
+          "type": "string"
+        },
+        "firstLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        },
+        "lastLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        }
       },
-      "required": [ "kind", "inlineSourceId", "firstLineNumber", "lastLineNumber" ],
+      "required": [
+        "kind",
+        "inlineSourceId",
+        "firstLineNumber",
+        "lastLineNumber"
+      ],
       "additionalProperties": false
     },
     "deferredVerification": {
       "type": "object",
       "properties": {
-        "canonicalOrigin": { "type": "string" },
-        "platformFileId": { "type": "string", "pattern": "^([0-9a-f]{2})*$" },
-        "capturedSize": { "$ref": "#/$defs/uint64String" },
-        "frozenBytes": { "$ref": "#/$defs/uint64String" },
-        "completeLineCount": { "$ref": "#/$defs/uint64String" },
-        "sha256Prefix": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
-        "encoding": { "type": "string" },
-        "decodingRevision": { "$ref": "#/$defs/uint64String" },
-        "provisionalLineStart": { "$ref": "#/$defs/uint64String" }
+        "canonicalOrigin": {
+          "type": "string"
+        },
+        "platformFileId": {
+          "type": "string",
+          "pattern": "^([0-9a-f]{2})*$"
+        },
+        "capturedSize": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "frozenBytes": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "completeLineCount": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "sha256Prefix": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "decodingRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "provisionalLineStart": {
+          "$ref": "#/$defs/uint64String"
+        }
       },
-      "required": [ "canonicalOrigin", "platformFileId", "capturedSize", "frozenBytes",
-                    "completeLineCount", "sha256Prefix", "encoding", "decodingRevision" ],
+      "required": [
+        "canonicalOrigin",
+        "platformFileId",
+        "capturedSize",
+        "frozenBytes",
+        "completeLineCount",
+        "sha256Prefix",
+        "encoding",
+        "decodingRevision"
+      ],
       "additionalProperties": false
     },
     "deferredFileOrigin": {
       "type": "object",
       "properties": {
-        "kind": { "const": "deferred_file" },
-        "manifestId": { "type": "string" },
-        "entryId": { "type": "string" },
-        "manifestRevision": { "$ref": "#/$defs/uint64String" },
-        "contentEpoch": { "$ref": "#/$defs/uint64String" },
-        "firstLineNumber": { "$ref": "#/$defs/lineNumberString" },
-        "lastLineNumber": { "$ref": "#/$defs/lineNumberString" },
-        "verification": { "$ref": "#/$defs/deferredVerification" },
-        "bytes": { "$ref": "#/$defs/byteRange" }
+        "kind": {
+          "const": "deferred_file"
+        },
+        "manifestId": {
+          "type": "string"
+        },
+        "entryId": {
+          "type": "string"
+        },
+        "manifestRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "contentEpoch": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "firstLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        },
+        "lastLineNumber": {
+          "$ref": "#/$defs/lineNumberString"
+        },
+        "verification": {
+          "$ref": "#/$defs/deferredVerification"
+        },
+        "bytes": {
+          "$ref": "#/$defs/byteRange"
+        }
       },
-      "required": [ "kind", "manifestId", "entryId", "manifestRevision", "contentEpoch",
-                    "firstLineNumber", "lastLineNumber", "verification" ],
+      "required": [
+        "kind",
+        "manifestId",
+        "entryId",
+        "manifestRevision",
+        "contentEpoch",
+        "firstLineNumber",
+        "lastLineNumber",
+        "verification"
+      ],
       "additionalProperties": false
     },
     "managedBytesOrigin": {
       "type": "object",
       "properties": {
-        "kind": { "const": "managed_bytes" },
-        "resolverKind": { "type": "string" },
-        "recordingId": { "type": "string" },
-        "segmentId": { "type": "string" },
-        "generation": { "$ref": "#/$defs/uint64String" },
-        "bytes": { "$ref": "#/$defs/byteRange" }
+        "kind": {
+          "const": "managed_bytes"
+        },
+        "resolverKind": {
+          "type": "string"
+        },
+        "recordingId": {
+          "type": "string"
+        },
+        "segmentId": {
+          "type": "string"
+        },
+        "generation": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "bytes": {
+          "$ref": "#/$defs/byteRange"
+        }
       },
-      "required": [ "kind", "resolverKind", "recordingId", "segmentId", "generation", "bytes" ],
+      "required": [
+        "kind",
+        "resolverKind",
+        "recordingId",
+        "segmentId",
+        "generation",
+        "bytes"
+      ],
       "additionalProperties": false
     },
     "eventRef": {
       "description": "An event reference with exactly one origin (F01c).",
       "type": "object",
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "eventKey": { "type": "string", "pattern": "^evt1:[0-9a-f]{64}$" },
-        "policy": { "$ref": "#/$defs/eventIdentityPolicy" },
+        "schemaVersion": {
+          "const": 1
+        },
+        "eventKey": {
+          "type": "string",
+          "pattern": "^evt1:[0-9a-f]{64}$"
+        },
+        "policy": {
+          "$ref": "#/$defs/eventIdentityPolicy"
+        },
         "origin": {
           "oneOf": [
-            { "$ref": "#/$defs/physicalOrigin" },
-            { "$ref": "#/$defs/inlineOrigin" },
-            { "$ref": "#/$defs/deferredFileOrigin" },
-            { "$ref": "#/$defs/managedBytesOrigin" }
+            {
+              "$ref": "#/$defs/physicalOrigin"
+            },
+            {
+              "$ref": "#/$defs/inlineOrigin"
+            },
+            {
+              "$ref": "#/$defs/deferredFileOrigin"
+            },
+            {
+              "$ref": "#/$defs/managedBytesOrigin"
+            }
           ]
         }
       },
-      "required": [ "schemaVersion", "eventKey", "policy", "origin" ],
+      "required": [
+        "schemaVersion",
+        "eventKey",
+        "policy",
+        "origin"
+      ],
       "additionalProperties": false
     },
     "datasetRole": {
-      "enum": [ "unspecified", "dimension", "measure", "time", "source", "event", "lower_bound",
-                "upper_bound", "count", "numerator", "denominator", "duration", "hierarchy_path",
-                "edge_source", "edge_target", "lineage" ]
+      "enum": [
+        "unspecified",
+        "dimension",
+        "measure",
+        "time",
+        "source",
+        "event",
+        "lower_bound",
+        "upper_bound",
+        "count",
+        "numerator",
+        "denominator",
+        "duration",
+        "hierarchy_path",
+        "edge_source",
+        "edge_target",
+        "lineage"
+      ]
     },
     "datasetColumn": {
       "type": "object",
       "properties": {
-        "fieldId": { "type": "string" },
-        "name": { "type": "string" },
-        "type": { "$ref": "#/$defs/fieldType" },
-        "unit": { "type": "string" },
-        "semanticRole": { "$ref": "#/$defs/datasetRole" },
-        "clockDomain": { "type": "string" },
-        "nullable": { "type": "boolean" },
-        "repeated": { "type": "boolean" }
+        "fieldId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/fieldType"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "semanticRole": {
+          "$ref": "#/$defs/datasetRole"
+        },
+        "clockDomain": {
+          "type": "string"
+        },
+        "nullable": {
+          "type": "boolean"
+        },
+        "repeated": {
+          "type": "boolean"
+        }
       },
-      "required": [ "fieldId", "name", "type", "unit", "semanticRole", "clockDomain", "nullable",
-                    "repeated" ],
+      "required": [
+        "fieldId",
+        "name",
+        "type",
+        "unit",
+        "semanticRole",
+        "clockDomain",
+        "nullable",
+        "repeated"
+      ],
       "additionalProperties": false
     },
     "datasetSchema": {
       "description": "A table dataset schema (F01d).",
       "type": "object",
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "schemaId": { "type": "string", "pattern": "^schema1:[0-9a-f]{64}$" },
-        "shape": { "const": "table" },
+        "schemaVersion": {
+          "const": 1
+        },
+        "schemaId": {
+          "type": "string",
+          "pattern": "^schema1:[0-9a-f]{64}$"
+        },
+        "shape": {
+          "const": "table"
+        },
         "shapeMetadata": {
           "type": "object",
-          "properties": { "schemaVersion": { "const": 1 } },
-          "required": [ "schemaVersion" ],
+          "properties": {
+            "schemaVersion": {
+              "const": 1
+            }
+          },
+          "required": [
+            "schemaVersion"
+          ],
           "additionalProperties": false
         },
-        "columns": { "type": "array", "items": { "$ref": "#/$defs/datasetColumn" } }
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/datasetColumn"
+          }
+        }
       },
-      "required": [ "schemaVersion", "schemaId", "shape", "shapeMetadata", "columns" ],
+      "required": [
+        "schemaVersion",
+        "schemaId",
+        "shape",
+        "shapeMetadata",
+        "columns"
+      ],
       "additionalProperties": false
     },
     "datasetRevision": {
       "description": "A dataset revision stamp (F01e).",
       "type": "object",
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "jobId": { "type": "string" },
-        "datasetRevision": { "$ref": "#/$defs/uint64String" },
-        "requestRevision": { "$ref": "#/$defs/uint64String" },
-        "sourceManifestRevision": { "$ref": "#/$defs/uint64String" },
-        "schemaId": { "type": "string" }
+        "schemaVersion": {
+          "const": 1
+        },
+        "jobId": {
+          "type": "string"
+        },
+        "datasetRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "requestRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "sourceManifestRevision": {
+          "$ref": "#/$defs/uint64String"
+        },
+        "schemaId": {
+          "type": "string"
+        }
       },
-      "required": [ "schemaVersion", "jobId", "datasetRevision", "requestRevision",
-                    "sourceManifestRevision", "schemaId" ],
+      "required": [
+        "schemaVersion",
+        "jobId",
+        "datasetRevision",
+        "requestRevision",
+        "sourceManifestRevision",
+        "schemaId"
+      ],
       "additionalProperties": false
     },
     "datasetReference": {
       "description": "A cursor or lineage reference bound to one dataset revision (F01e).",
       "type": "object",
       "properties": {
-        "schemaVersion": { "const": 1 },
-        "kind": { "enum": [ "cursor", "lineage" ] },
-        "revision": { "$ref": "#/$defs/datasetRevision" },
-        "token": { "type": "string" }
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "enum": [
+            "cursor",
+            "lineage"
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/datasetRevision"
+        },
+        "token": {
+          "type": "string"
+        }
       },
-      "required": [ "schemaVersion", "kind", "revision", "token" ],
+      "required": [
+        "schemaVersion",
+        "kind",
+        "revision",
+        "token"
+      ],
       "additionalProperties": false
     }
   }
