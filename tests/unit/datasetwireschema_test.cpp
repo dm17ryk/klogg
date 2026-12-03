@@ -981,6 +981,30 @@ TEST_CASE( "F01 wire schema limits match the codecs at the boundary", "[data][F0
                                            QString::fromLatin1( QByteArray( 1025, 'x' ).toHex() ) ),
                           QStringLiteral( "eventRef" ) ) );
     CHECK_FALSE( deferredAt( 4096, 128, 1025, 32 ).value );
+    // Empty texts where the codec requires one: the path and the encoding.
+    CHECK( schemaRejects( setVerification( QStringLiteral( "canonicalOrigin" ), QString{} ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( deferredAt( 0, 128, 1024, 32 ).value );
+    CHECK( schemaRejects( setVerification( QStringLiteral( "encoding" ), QString{} ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( deferredAt( 4096, 0, 1024, 32 ).value );
+    // Hex is lowercase and whole bytes: uppercase or an odd length is refused by both.
+    const auto upperDigest = QString( 64, QLatin1Char( 'A' ) );
+    for ( const auto& [ key, hex ] :
+          { std::pair{ QStringLiteral( "sha256Prefix" ), upperDigest },
+            std::pair{ QStringLiteral( "platformFileId" ),
+                       QStringLiteral( "ABCD" ) },
+            std::pair{ QStringLiteral( "platformFileId" ), QStringLiteral( "abc" ) } } ) {
+        const auto changed = setVerification( key, hex );
+        INFO( key.toStdString() << "=" << hex.toStdString() );
+        CHECK( schemaRejects( changed, QStringLiteral( "eventRef" ) ) );
+        CHECK_FALSE( decodeEventRef( toJson( changed ).toVariantMap() ).value );
+    }
+    auto upperKey = wire;
+    upperKey.insert( QStringLiteral( "eventKey" ),
+                     QStringLiteral( "evt1:" ) + QString( 64, QLatin1Char( 'A' ) ) );
+    CHECK( schemaRejects( upperKey, QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( decodeEventRef( toJson( upperKey ).toVariantMap() ).value );
     // The digest is exactly 32 bytes (64 hex digits).
     for ( const auto digest : { 31, 33 } ) {
         CHECK( schemaRejects( setVerification( QStringLiteral( "sha256Prefix" ),
@@ -1016,6 +1040,15 @@ TEST_CASE( "F01 wire schema limits match the codecs at the boundary", "[data][F0
     CHECK_FALSE( columnAt( 129, 256, 64, 256 ).value );
     CHECK( columnPast( QStringLiteral( "name" ), text( 257, 'n' ) ) );
     CHECK_FALSE( columnAt( 128, 257, 64, 256 ).value );
+    CHECK( columnPast( QStringLiteral( "name" ), QString{} ) );
+    CHECK_FALSE( columnAt( 128, 0, 64, 256 ).value );
+    // A schema identity in uppercase hex.
+    auto upperSchema = schemaWire;
+    upperSchema.insert( QStringLiteral( "schemaId" ),
+                        upperSchema.value( QStringLiteral( "schemaId" ) ).toString().toUpper().replace(
+                            QStringLiteral( "SCHEMA1:" ), QStringLiteral( "schema1:" ) ) );
+    CHECK( schemaRejects( upperSchema, QStringLiteral( "datasetSchema" ) ) );
+    CHECK_FALSE( decodeDatasetSchema( toJson( upperSchema ).toVariantMap() ).value );
     CHECK( columnPast( QStringLiteral( "unit" ), text( 65, 'u' ) ) );
     CHECK_FALSE( columnAt( 128, 256, 65, 256 ).value );
     CHECK( columnPast( QStringLiteral( "clockDomain" ), text( 257, 'c' ) ) );
@@ -1169,6 +1202,19 @@ TEST_CASE( "F01 wire schema integer ranges match exact arithmetic", "[data][F01]
                 }
             }
             candidates << bound + QLatin1Char( '0' ) << bound.left( bound.size() - 1 );
+        }
+        // Every length from one digit up: 10...0 and 99...9, with both signs where the range is
+        // signed, so a pattern that rejects short values (such as "-7") fails too.
+        const bool signedRange = range.minimum.startsWith( QLatin1Char( '-' ) );
+        const auto longest = range.maximum.size() + 1;
+        for ( int length = 1; length <= longest; ++length ) {
+            for ( const auto& magnitude :
+                  { QStringLiteral( "1" ) + QString( length - 1, QLatin1Char( '0' ) ),
+                    QString( length, QLatin1Char( '9' ) ) } ) {
+                candidates << magnitude;
+                if ( signedRange )
+                    candidates << QStringLiteral( "-" ) + magnitude;
+            }
         }
         for ( const auto& candidate : candidates ) {
             const bool expected = canonical( candidate ) && compare( candidate, range.minimum ) >= 0
