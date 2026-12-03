@@ -251,6 +251,15 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
                .ok() );
     never->click();
 
+    // Hidden, the panel follows no tab; shown again, it previews the tab that is current now.
+    REQUIRE( dock->state().value( "previewTabId" ) == otherTabId );
+    dock->hide();
+    tabs->setCurrentIndex( 0 );
+    dock->show();
+    REQUIRE( QTest::qWaitFor( [ & ] { return dock->state().value( "previewTabId" ) == tabId; },
+                              5000 ) );
+    CHECK_FALSE( dock->state().value( "summary" ).toString().contains( "other.log" ) );
+
     // Without the provider the feature is hidden again.
     service.setProviderOverride( nullptr );
     CHECK_FALSE( toggle->isVisible() );

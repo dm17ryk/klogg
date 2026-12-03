@@ -141,6 +141,13 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
         }
     } );
     connect( &AiService::instance(), &AiService::historyChanged, this, &AiAskDock::entryChanged );
+    // While hidden the panel follows no tab: shown again, it previews the tab that is current
+    // now, so Send never targets the tab it showed before.
+    connect( this, &QDockWidget::visibilityChanged, this, [ this ]( bool visible ) {
+        if ( visible ) {
+            refreshPreview();
+        }
+    } );
 }
 
 CommanderRequest AiAskDock::request( CommanderAction action, const QVariantMap& arguments ) const
@@ -295,5 +302,6 @@ QVariantMap AiAskDock::state() const
              { "question", question_->toPlainText() },
              { "summary", summary_->text() },
              { "sendEnabled", sendButton_->isEnabled() },
+             { "previewTabId", previewTabId_ },
              { "shownId", shownId_ } };
 }
