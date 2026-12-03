@@ -93,6 +93,10 @@ std::shared_ptr<AiKeyStore> createPlatformAiKeyStore();
 bool platformHasCredentialStore();
 } // namespace detail
 
+// `text` without a user name or password in its authority (saved settings never keep them).
+// Works on the text, so a URL that does not parse loses them too.
+QString urlWithoutUserInfo( const QString& text );
+
 // Builds the provider the settings describe, or returns nullptr with the reason.
 std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,
                                           QString* error );

@@ -4,6 +4,8 @@
 
 #include <QCoreApplication>
 #include <QHash>
+#include <QMutex>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QThread>
 
@@ -12,14 +14,22 @@
 
 namespace cilogg::ai {
 
-namespace {
 // A URL with a user name or password is refused as an endpoint, but it must not reach the
 // settings file either: the credentials are dropped when saving. This works on the text, so a
 // URL that does not parse (a bad port, a typo) loses them too.
-QString withoutUserInfo( const QString& text )
+QString urlWithoutUserInfo( const QString& text )
 {
-    const auto schemeEnd = text.indexOf( QLatin1String( "://" ) );
-    const auto authorityStart = schemeEnd < 0 ? 0 : schemeEnd + 3;
+    // The authority follows "scheme://" or a leading "//"; without either, the text starts with
+    // it ("user:pw@host:8000/v1"). A "://" later on (in a query) is not a scheme.
+    static const QRegularExpression scheme( QStringLiteral( "^[A-Za-z][A-Za-z0-9+.-]*://" ) );
+    const auto match = scheme.match( text );
+    qsizetype authorityStart = 0;
+    if ( match.hasMatch() ) {
+        authorityStart = match.capturedLength();
+    }
+    else if ( text.startsWith( QLatin1String( "//" ) ) ) {
+        authorityStart = 2;
+    }
     auto authorityEnd = text.size();
     for ( const auto delimiter : { QLatin1Char( '/' ), QLatin1Char( '?' ), QLatin1Char( '#' ) } ) {
         const auto found = text.indexOf( delimiter, authorityStart );
@@ -27,21 +37,23 @@ QString withoutUserInfo( const QString& text )
             authorityEnd = found;
         }
     }
-    const auto at = text.lastIndexOf( QLatin1Char( '@' ), authorityEnd - 1 );
-    if ( at < authorityStart ) {
+    // Only an '@' inside the authority separates user info; one in a path or query does not.
+    const auto at = text.mid( authorityStart, authorityEnd - authorityStart ).lastIndexOf( '@' );
+    if ( at < 0 ) {
         return text;
     }
-    return text.left( authorityStart ) + text.mid( at + 1 );
+    return text.left( authorityStart ) + text.mid( authorityStart + at + 1 );
 }
-} // namespace
 
 void AiConfiguration::saveToStorage( QSettings& settings ) const
 {
     settings.beginGroup( QStringLiteral( "ai" ) );
     settings.setValue( QStringLiteral( "provider" ), providerKindId( settings_.kind ) );
-    settings.setValue( QStringLiteral( "cloudBaseUrl" ), withoutUserInfo( settings_.cloudBaseUrl ) );
+    settings.setValue( QStringLiteral( "cloudBaseUrl" ),
+                       urlWithoutUserInfo( settings_.cloudBaseUrl ) );
     settings.setValue( QStringLiteral( "cloudModel" ), settings_.cloudModel );
-    settings.setValue( QStringLiteral( "localBaseUrl" ), withoutUserInfo( settings_.localBaseUrl ) );
+    settings.setValue( QStringLiteral( "localBaseUrl" ),
+                       urlWithoutUserInfo( settings_.localBaseUrl ) );
     settings.setValue( QStringLiteral( "localProtocol" ), protocolId( settings_.localProtocol ) );
     settings.setValue( QStringLiteral( "localModel" ), settings_.localModel );
     settings.setValue( QStringLiteral( "localTools" ), settings_.localTools );
@@ -138,13 +150,14 @@ void MemoryAiKeyStore::remove( const QString& slot, Done done )
 }
 
 // One queue of pending operations per slot; the head runs, and starts the next when it is done.
-// The queues belong to the application thread: work asked for or finished on another thread is
-// moved there, so the shared queues are never touched from two threads and every operation
-// starts on the thread the credential store's jobs belong to.
+// An operation joins its queue at once, under the lock, on the calling thread: the queue order is
+// the order of the calls, whichever thread made them. Operations start only on the application
+// thread, where the credential store's jobs belong.
 struct SerializedAiKeyStore::State {
     using Operation = std::function<void( std::function<void()> finished )>;
     std::shared_ptr<AiKeyStore> inner;
-    QHash<QString, std::deque<Operation>> queues;
+    QMutex mutex;
+    QHash<QString, std::deque<Operation>> queues; // guarded by mutex
 
     static void onApplicationThread( std::function<void()> work )
     {
@@ -159,32 +172,46 @@ struct SerializedAiKeyStore::State {
     static void enqueue( const std::shared_ptr<State>& state, const QString& slot,
                          Operation operation )
     {
-        onApplicationThread( [ state, slot, operation ] {
+        bool first = false;
+        {
+            const QMutexLocker locker( &state->mutex );
             auto& queue = state->queues[ slot ];
-            queue.push_back( operation );
-            if ( queue.size() == 1 ) {
-                runHead( state, slot );
-            }
-        } );
+            queue.push_back( std::move( operation ) );
+            first = queue.size() == 1;
+        }
+        if ( first ) {
+            onApplicationThread( [ state, slot ] { runHead( state, slot ); } );
+        }
     }
 
+    // On the application thread only.
     static void runHead( const std::shared_ptr<State>& state, const QString& slot )
     {
-        const auto found = state->queues.find( slot );
-        if ( found == state->queues.end() || found->empty() ) {
-            return;
+        Operation operation;
+        {
+            const QMutexLocker locker( &state->mutex );
+            const auto found = state->queues.constFind( slot );
+            if ( found == state->queues.constEnd() || found->empty() ) {
+                return;
+            }
+            operation = found->front();
         }
-        // A copy: the queue may change while the operation runs (it can finish at once).
-        const auto operation = found->front();
+        // Run unlocked: the operation can finish at once, or its callback can ask for more.
         operation( [ state, slot ] {
             onApplicationThread( [ state, slot ] {
-                auto& queue = state->queues[ slot ];
-                queue.pop_front();
-                if ( queue.empty() ) {
-                    state->queues.remove( slot );
-                    return;
+                bool more = false;
+                {
+                    const QMutexLocker locker( &state->mutex );
+                    auto& queue = state->queues[ slot ];
+                    queue.pop_front();
+                    more = !queue.empty();
+                    if ( !more ) {
+                        state->queues.remove( slot );
+                    }
                 }
-                runHead( state, slot );
+                if ( more ) {
+                    runHead( state, slot );
+                }
             } );
         } );
     }
