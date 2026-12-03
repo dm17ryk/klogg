@@ -238,10 +238,12 @@ TEST_CASE( "The terminal takes the log view's slot and gives it back after a clo
     CHECK( crawler->count() == children );
     CHECK( crawler->indexOf( logView ) == logSlot );
     CHECK( logView->isVisible() );
-    // Through automation too, without an identity or a permission.
+    // Automation gets no such shortcut: without an identity (and the permission) it is refused.
     CommanderTerminalFields log;
     log.mode = QStringLiteral( "log" );
-    CHECK( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
+    const auto blind = fixture.run( CommanderAction::SetTerminalMode, log );
+    CHECK_FALSE( blind.ok() );
+    CHECK( reasonOf( blind ) == QStringLiteral( "invalid_request" ) );
 }
 
 TEST_CASE( "Automation changes the display only with the runtime permission",
@@ -326,7 +328,12 @@ TEST_CASE( "Automation changes the display only with the runtime permission",
     tooMany.cellCount = 16385;
     CHECK_FALSE( fixture.run( CommanderAction::GetTerminalScreen, tooMany ).ok() );
 
-    // Back to the log revokes the permission with the attachment.
+    // Automation cannot switch back to the log without the identity either.
+    CommanderTerminalFields blindLog;
+    blindLog.mode = QStringLiteral( "log" );
+    CHECK( reasonOf( fixture.run( CommanderAction::SetTerminalMode, blindLog ) )
+           == QStringLiteral( "invalid_request" ) );
+    // Back to the log (with identity and permission) revokes the permission with the attachment.
     auto log = fixture.epoch();
     log.mode = QStringLiteral( "log" );
     REQUIRE( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );

@@ -148,8 +148,8 @@ without the feature they fail with reason `feature_disabled`.
 Mutations need `endpoint_id` and `connection_generation` from `get_terminal_state`
 (`stale_generation` after a reconnect). `set_terminal_mode` (to `inspect`) and
 `resize_terminal` from the CLI, MCP or Python also need the session's automation permission
-(`permission_denied`); the GUI toolbar control does not. Switching back to `log` needs
-neither and also works after the connection closed. Generations and revisions are decimal strings. A failure
+(`permission_denied`); the GUI toolbar control does not, and it can always switch back to
+`log`, also after the connection closed. Generations and revisions are decimal strings. A failure
 keeps the error signal and returns the Commander envelope with a stable `reason` and the
 current `state`. Nothing here sends bytes to the device: device queries are counted as
 suppressed replies.
