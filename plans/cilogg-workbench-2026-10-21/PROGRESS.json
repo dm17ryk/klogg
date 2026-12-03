@@ -1653,7 +1653,7 @@
             "A test-only validator implements exactly the keywords the schema uses and fails on any other keyword, so the schema cannot grow beyond what is checked.",
             "No new dependency: no JSON Schema library in the product or CI."
           ],
-          "localVerification": "MSVC/Qt6.10.1 RelWithDebInfo: [data][F01][wireschema] 4 cases, 1508 assertions passed. Mutation checks: dropping fieldValue.rawLexeme fails 2 cases (7 assertions); allowing extra fieldValue members fails the malformed-envelope case.",
+          "localVerification": "MSVC/Qt6.10.1 RelWithDebInfo: [data][F01][wireschema] 4 cases, 5549 assertions passed. Mutation checks: dropping fieldValue.rawLexeme fails 2 cases; allowing extra fieldValue members fails the malformed-envelope case. Review rounds: the Codex bot found 4 schema-wider-than-decoder gaps (integer ranges, non-finite bits, -0, base64 padding); an independent Claude review found 7 more (text limits and control characters, indexedBytes, time-column rules, nil UUID, PCRE $ newline, optional-member coverage, overclaims). All are fixed with schema-and-decoder rejection cases; each earlier schema fails 12 of the new assertions.",
           "limitations": [
             "No consumer publishes these shapes yet: describe_dataset / typed get_analysis_results GUI/CLI/MCP parity, revision-cursor issuance and query selectors remain F01 work.",
             "JSON Schema maxLength counts code points while the codecs bound UTF-16 code units; the codecs' tighter bounds apply.",

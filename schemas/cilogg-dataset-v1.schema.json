@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dm17ryk/klogg/schemas/cilogg-dataset-v1.schema.json",
   "title": "CILogg dataset wire contract, version 1",
-  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata; tests/unit/datasetwireschema_test.cpp checks that the members, required members and names here match what the codecs produce and accept. Wide integers are canonical base-10 strings, never JSON numbers.",
+  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata. Every envelope a decoder accepts is valid here, and the schema rejects each malformed form it can express: members, types, canonical forms, ranges, lengths and control characters. Consistency checks across members stay decoder-only: identity hashes (eventKey, schemaId), fieldId uniqueness, line and byte ranges against their counts, and manifest bindings. maxLength counts code points, the codecs UTF-16 units. tests/unit/datasetwireschema_test.cpp checks the schema against the codecs. Wide integers are canonical base-10 strings, never JSON numbers.",
   "$defs": {
     "uint64String": {
       "type": "string",
@@ -235,7 +235,8 @@
             },
             "value": {
               "type": "string",
-              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"
+              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$",
+              "maxLength": 1398104
             }
           },
           "required": [
@@ -283,7 +284,7 @@
       "type": "object",
       "properties": {
         "formatId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "formatRevision": {
           "$ref": "#/$defs/uint64String"
@@ -311,7 +312,10 @@
         },
         "sourceId": {
           "type": "string",
-          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "not": {
+            "const": "00000000-0000-0000-0000-000000000000"
+          }
         },
         "generation": {
           "$ref": "#/$defs/uint64String"
@@ -320,7 +324,7 @@
           "$ref": "#/$defs/uint64String"
         },
         "indexedBytes": {
-          "$ref": "#/$defs/uint64String"
+          "$ref": "#/$defs/nonNegativeInt64String"
         },
         "lineCount": {
           "$ref": "#/$defs/uint64String"
@@ -329,7 +333,7 @@
           "$ref": "#/$defs/uint64String"
         },
         "provisionalLineStart": {
-          "$ref": "#/$defs/uint64String"
+          "$ref": "#/$defs/nonNegativeInt64String"
         },
         "firstLineNumber": {
           "$ref": "#/$defs/lineNumberString"
@@ -361,7 +365,7 @@
           "const": "inline"
         },
         "inlineSourceId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "firstLineNumber": {
           "$ref": "#/$defs/lineNumberString"
@@ -382,11 +386,12 @@
       "type": "object",
       "properties": {
         "canonicalOrigin": {
-          "type": "string"
+          "$ref": "#/$defs/pathText"
         },
         "platformFileId": {
+          "description": "Up to 1024 bytes as lowercase hex.",
           "type": "string",
-          "pattern": "^([0-9a-f]{2})*$"
+          "pattern": "^([0-9a-f]{2}){0,1024}$"
         },
         "capturedSize": {
           "$ref": "#/$defs/uint64String"
@@ -402,7 +407,7 @@
           "pattern": "^[0-9a-f]{64}$"
         },
         "encoding": {
-          "type": "string"
+          "$ref": "#/$defs/encodingText"
         },
         "decodingRevision": {
           "$ref": "#/$defs/uint64String"
@@ -430,10 +435,10 @@
           "const": "deferred_file"
         },
         "manifestId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "entryId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "manifestRevision": {
           "$ref": "#/$defs/uint64String"
@@ -473,13 +478,13 @@
           "const": "managed_bytes"
         },
         "resolverKind": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "recordingId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "segmentId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "generation": {
           "$ref": "#/$defs/uint64String"
@@ -561,22 +566,36 @@
       "type": "object",
       "properties": {
         "fieldId": {
-          "type": "string"
+          "description": "1..128 UTF-16 code units, no control characters; unique within the schema (decoder-only check).",
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[^\u0000-\u001f\u007f]*$",
+          "minLength": 1
         },
         "name": {
-          "type": "string"
+          "description": "1..256 UTF-16 code units, no control characters.",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\u0000-\u001f\u007f]*$",
+          "minLength": 1
         },
         "type": {
           "$ref": "#/$defs/fieldType"
         },
         "unit": {
-          "type": "string"
+          "description": "0..64 UTF-16 code units, no control characters.",
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[^\u0000-\u001f\u007f]*$"
         },
         "semanticRole": {
           "$ref": "#/$defs/datasetRole"
         },
         "clockDomain": {
-          "type": "string"
+          "description": "0..256 UTF-16 code units, no control characters; required for a timestamp type or a time role.",
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[^\u0000-\u001f\u007f]*$"
         },
         "nullable": {
           "type": "boolean"
@@ -595,7 +614,61 @@
         "nullable",
         "repeated"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "semanticRole": {
+                "const": "time"
+              }
+            },
+            "required": [
+              "semanticRole"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "timestamp"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "anyOf": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "timestamp"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "properties": {
+                  "semanticRole": {
+                    "const": "time"
+                  }
+                },
+                "required": [
+                  "semanticRole"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "clockDomain": {
+                "minLength": 1
+              }
+            }
+          }
+        }
+      ]
     },
     "datasetSchema": {
       "description": "A table dataset schema (F01d).",
@@ -627,7 +700,8 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/datasetColumn"
-          }
+          },
+          "maxItems": 64
         }
       },
       "required": [
@@ -647,7 +721,7 @@
           "const": 1
         },
         "jobId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         },
         "datasetRevision": {
           "$ref": "#/$defs/uint64String"
@@ -659,7 +733,7 @@
           "$ref": "#/$defs/uint64String"
         },
         "schemaId": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         }
       },
       "required": [
@@ -689,7 +763,7 @@
           "$ref": "#/$defs/datasetRevision"
         },
         "token": {
-          "type": "string"
+          "$ref": "#/$defs/identifier"
         }
       },
       "required": [
@@ -699,6 +773,32 @@
         "token"
       ],
       "additionalProperties": false
+    },
+    "nonNegativeInt64String": {
+      "description": "A canonical base-10 integer in 0..9223372036854775807 (a non-negative qint64).",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,17}|[1-8][0-9]{18}|9[0-1][0-9]{17}|92[0-1][0-9]{16}|922[0-2][0-9]{15}|9223[0-2][0-9]{14}|92233[0-6][0-9]{13}|922337[0-1][0-9]{12}|92233720[0-2][0-9]{10}|922337203[0-5][0-9]{9}|9223372036[0-7][0-9]{8}|92233720368[0-4][0-9]{7}|922337203685[0-3][0-9]{6}|9223372036854[0-6][0-9]{5}|92233720368547[0-6][0-9]{4}|922337203685477[0-4][0-9]{3}|9223372036854775[0-7][0-9]{2}|922337203685477580[0-6]|9223372036854775807)$"
+    },
+    "identifier": {
+      "description": "An identifier: 1..256 UTF-16 code units, no control characters (U+0000..U+001F, U+007F).",
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "minLength": 1
+    },
+    "pathText": {
+      "description": "A canonical origin path: 1..4096 UTF-16 code units, no control characters.",
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "minLength": 1
+    },
+    "encodingText": {
+      "description": "An encoding name: 1..128 UTF-16 code units, no control characters.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[^\u0000-\u001f\u007f]*$",
+      "minLength": 1
     }
   }
 }

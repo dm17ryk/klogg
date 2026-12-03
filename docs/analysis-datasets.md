@@ -178,27 +178,41 @@ future consumers must publish its versioned shape through the shared service.
 
 `schemas/cilogg-dataset-v1.schema.json` is the formal JSON Schema (2020-12) of the
 version-1 envelopes above: `fieldValue`, `eventRef` (one definition per origin kind),
-`datasetSchema`, `datasetRevision` and `datasetReference`, under `$defs`. It describes
-what the encoders produce and the decoders accept, including which members are
-optional (for example `rawLexeme`, `bytes`, `provisionalLineStart`) and the canonical
-string forms of wide integers, float bits, base64, keys and identities.
+`datasetSchema`, `datasetRevision` and `datasetReference`, under `$defs`. Every
+envelope a decoder accepts is valid under it. It rejects every malformed form a schema
+can express: unknown or missing members, wrong types, noncanonical numbers, values
+outside the native integer ranges, non-finite float bits, noncanonical base64,
+identifier lengths and control characters, the column limit, and the time-column rules
+(a time role needs the timestamp type, and a timestamp needs a clock domain). It also
+records which members are optional (for example `rawLexeme`, `bytes`,
+`provisionalLineStart`).
+
+Some checks stay decoder-only, because they compare members with each other or need a
+computation: identity hashes (`eventKey`, `schemaId`), `fieldId` uniqueness, line and
+byte ranges against their counts, manifest bindings, and unpaired UTF-16 surrogates.
+JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units, so
+the codecs' tighter bounds apply. A schema-valid envelope can therefore still fail to
+decode; it never works the other way round.
 
 The schema documents the contract; the codecs stay the authority, and nothing loads
 the schema at run time. `tests/unit/datasetwireschema_test.cpp` (`[data][F01][wireschema]`)
 keeps the two in step with a small validator of exactly the keywords the file uses (an
-unknown keyword fails the test):
+unknown keyword fails the test). Its patterns match the whole value, as in ECMA-262:
 
 - the output of every encoder, for every value tag, origin kind, column role and type,
-  is valid under its definition and round-trips through its decoder unchanged;
+  and with each optional member present and absent, is valid under its definition and
+  decodes and re-encodes unchanged;
 - the schema's value tags and column roles are exactly the codec's names;
-- malformed envelopes (extra or missing members, noncanonical numbers, an unknown tag,
-  kind or shape, a wrong version) are rejected by both the schema and the decoder;
-- `test_data/analysis/typed-values.jsonl` (the exact values of F01a: UInt64 maximum,
-  an Int64 above 2^53, a decimal with trailing zeros, negative zero, and the distinct
-  Missing, Null, empty String, false, zero and Invalid) is valid and round-trips byte
-  for byte.
+- malformed envelopes are rejected by both the schema and the decoder. They cover each
+  rule above: an extra member, a noncanonical or out-of-range integer, a trailing newline,
+  non-finite float bits, `-0`, noncanonical base64, an empty, overlong or control-character
+  identifier, the nil UUID, an `indexedBytes` past qint64, an overlong platform file
+  identity, the time-column rules and 65 columns;
+- each line of `test_data/analysis/typed-values.jsonl` (the exact values of F01a: UInt64
+  and Int64 bounds, an Int64 above 2^53, a decimal with trailing zeros, negative zero,
+  and the distinct Missing, Null, empty String, false, zero and Invalid) is valid, and
+  decodes and re-encodes to the same JSON object.
 
-JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units;
-the codecs' tighter bounds apply. Consumers that publish these shapes (dataset pages,
-`describe_dataset`, typed analysis results) reference these definitions; that consumer
-parity, revision-cursor issuance and query selectors remain later F01 work.
+Consumers that publish these shapes (dataset pages, `describe_dataset`, typed analysis
+results) reference these definitions; that consumer parity, revision-cursor issuance
+and query selectors remain later F01 work.

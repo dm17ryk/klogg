@@ -116,7 +116,13 @@ private:
                     errors << path + QStringLiteral( ": not in the enumeration" );
             }
             else if ( keyword == QLatin1String( "pattern" ) ) {
-                const QRegularExpression pattern( rule.toString() );
+                // Every pattern in the schema is written ^...$. PCRE2's $ also matches before a
+                // final newline, which ECMA-262 (JSON Schema's dialect) does not: anchoring the
+                // whole subject (\A...\z) gives the ECMA result, so "7\n" is not a uint64.
+                const auto source = rule.toString();
+                REQUIRE( source.startsWith( QLatin1Char( '^' ) ) );
+                REQUIRE( source.endsWith( QLatin1Char( '$' ) ) );
+                const QRegularExpression pattern( QRegularExpression::anchoredPattern( source ) );
                 REQUIRE( pattern.isValid() );
                 if ( value.isString() && !pattern.match( value.toString() ).hasMatch() )
                     errors << path + QStringLiteral( ": does not match " ) + rule.toString();
@@ -189,6 +195,26 @@ private:
                     errors << path + QStringLiteral( ": %1 matched %2 branches" )
                                          .arg( keyword )
                                          .arg( matches );
+            }
+            else if ( keyword == QLatin1String( "maxItems" ) ) {
+                if ( value.isArray() && value.toArray().size() > rule.toInt() )
+                    errors << path + QStringLiteral( ": too many items" );
+            }
+            else if ( keyword == QLatin1String( "allOf" ) ) {
+                for ( const auto& branch : rule.toArray() )
+                    check( value, branch.toObject(), path, errors );
+            }
+            else if ( keyword == QLatin1String( "if" ) ) {
+                // if/then/else: the condition only selects which branch applies.
+                QStringList conditionErrors;
+                check( value, rule.toObject(), path, conditionErrors );
+                const auto branch = conditionErrors.isEmpty() ? QStringLiteral( "then" )
+                                                              : QStringLiteral( "else" );
+                if ( schema.contains( branch ) )
+                    check( value, schema.value( branch ).toObject(), path, errors );
+            }
+            else if ( keyword == QLatin1String( "then" ) || keyword == QLatin1String( "else" ) ) {
+                REQUIRE( schema.contains( QStringLiteral( "if" ) ) );
             }
             else if ( keyword == QLatin1String( "not" ) ) {
                 QStringList branchErrors;
@@ -291,6 +317,23 @@ std::vector<EventRef> sampleEvents()
     add( makeDeferredEventRef( { QStringLiteral( "manifest" ), QStringLiteral( "member" ), 4, 5, 0,
                                  2, RawByteRange{ 0, 20 } },
                                entry, policy ) );
+
+    // The optional members left out: a fully complete source (no provisionalLineStart), and a
+    // deferred origin without bytes whose verification has no provisional line either.
+    auto complete = snapshot( life );
+    complete.completeLineCount = 3_lcount;
+    complete.provisionalLineStart.reset();
+    add( makeEventRef( complete, 0_lnum, 2_lnum, {}, policy ) );
+    const SourceManifestEntry settled{ QStringLiteral( "manifest" ),
+                                       QStringLiteral( "member" ),
+                                       4,
+                                       5,
+                                       { QStringLiteral( "/logs/member.log" ), QByteArray{}, 20,
+                                         20, 3, std::nullopt, QByteArray( 32, 'x' ),
+                                         QStringLiteral( "UTF-8" ), 8 } };
+    add( makeDeferredEventRef( { QStringLiteral( "manifest" ), QStringLiteral( "member" ), 4, 5, 0,
+                                 2, std::nullopt },
+                               settled, policy ) );
     add( makeManagedByteEventRef( { QStringLiteral( "communication" ), QStringLiteral( "recording" ),
                                     QStringLiteral( "segment" ),
                                     std::numeric_limits<quint64>::max(),
@@ -367,13 +410,24 @@ TEST_CASE( "F01 wire schema accepts every encoder's envelopes", "[data][F01][wir
         CHECK( encodeFieldValue( *decoded.value ) == wire );
     }
 
-    for ( const auto& event : sampleEvents() ) {
+    const auto events = sampleEvents();
+    for ( const auto& event : events ) {
         const auto wire = encodeEventRef( event );
         requireValid( validator, wire, QStringLiteral( "eventRef" ) );
         const auto decoded = decodeEventRef( toJson( wire ).toVariantMap() );
         REQUIRE( decoded.value );
         CHECK( encodeEventRef( *decoded.value ) == wire );
     }
+    // The samples cover the optional members absent as well as present, so making one of them
+    // required in the schema fails this case.
+    const auto completeOrigin = encodeEventRef( events.at( 4 ) ).value( "origin" ).toMap();
+    CHECK_FALSE( completeOrigin.contains( QStringLiteral( "provisionalLineStart" ) ) );
+    CHECK_FALSE( completeOrigin.contains( QStringLiteral( "bytes" ) ) );
+    const auto settledOrigin = encodeEventRef( events.at( 5 ) ).value( "origin" ).toMap();
+    CHECK_FALSE( settledOrigin.contains( QStringLiteral( "bytes" ) ) );
+    CHECK_FALSE( settledOrigin.value( QStringLiteral( "verification" ) )
+                     .toMap()
+                     .contains( QStringLiteral( "provisionalLineStart" ) ) );
 
     const auto schema = sampleSchema();
     const auto schemaWire = encodeDatasetSchema( schema );
@@ -553,12 +607,99 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
         return decodeDatasetReference( map ).value.has_value();
     } );
 
-    // A revision counter past the quint64 range.
-    wire = encodeDatasetRevision( sampleRevision( sampleSchema().schemaId() ) );
-    wire.insert( QStringLiteral( "datasetRevision" ), QStringLiteral( "18446744073709551616" ) );
-    reject( wire, QStringLiteral( "datasetRevision" ), []( const QVariantMap& map ) {
+    // A revision counter past the quint64 range, and identifiers past their limits.
+    const auto revision = []( const QVariantMap& map ) {
         return decodeDatasetRevision( map ).value.has_value();
-    } );
+    };
+    const auto revisionWire = encodeDatasetRevision( sampleRevision( sampleSchema().schemaId() ) );
+    wire = revisionWire;
+    wire.insert( QStringLiteral( "datasetRevision" ), QStringLiteral( "18446744073709551616" ) );
+    reject( wire, QStringLiteral( "datasetRevision" ), revision );
+    wire = revisionWire;
+    wire.insert( QStringLiteral( "jobId" ), QString( 300, QLatin1Char( 'j' ) ) );
+    reject( wire, QStringLiteral( "datasetRevision" ), revision );
+    wire = revisionWire;
+    wire.insert( QStringLiteral( "jobId" ), QString{} );
+    reject( wire, QStringLiteral( "datasetRevision" ), revision );
+
+    // A trailing newline after a canonical number: PCRE2's $ alone would accept it.
+    wire = uint64Wire;
+    wire.insert( QStringLiteral( "value" ), QStringLiteral( "7\n" ) );
+    reject( wire, QStringLiteral( "fieldValue" ), value );
+
+    // Text identifiers: empty, a control character, too long.
+    const auto withControl = QStringLiteral( "a" ) + QChar( 0x01 ) + QStringLiteral( "b" );
+    for ( const auto& id : { QString{}, withControl, QString( 257, QLatin1Char( 'i' ) ) } ) {
+        wire = inlineWire;
+        origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+        origin.insert( QStringLiteral( "inlineSourceId" ), id );
+        wire.insert( QStringLiteral( "origin" ), origin );
+        reject( wire, QStringLiteral( "eventRef" ), event );
+    }
+
+    // A physical origin: the nil UUID, and an indexed byte count past the qint64 range.
+    const auto physicalWire = encodeEventRef( sampleEvents().at( 0 ) );
+    wire = physicalWire;
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    origin.insert( QStringLiteral( "sourceId" ),
+                   QStringLiteral( "00000000-0000-0000-0000-000000000000" ) );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+    wire = physicalWire;
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    origin.insert( QStringLiteral( "indexedBytes" ), QStringLiteral( "9223372036854775808" ) );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+
+    // A deferred origin whose platform file identity is longer than 1024 bytes.
+    const auto deferredWire = encodeEventRef( sampleEvents().at( 3 ) );
+    wire = deferredWire;
+    origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    auto verification = origin.value( QStringLiteral( "verification" ) ).toMap();
+    verification.insert( QStringLiteral( "platformFileId" ),
+                         QString::fromLatin1( QByteArray( 1025, 'a' ).toHex() ) );
+    origin.insert( QStringLiteral( "verification" ), verification );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    reject( wire, QStringLiteral( "eventRef" ), event );
+
+    // Dataset schema columns: an empty field ID, a time role without the timestamp type, a
+    // timestamp without a clock domain, and more columns than allowed.
+    const auto schemaDecodes = []( const QVariantMap& map ) {
+        return decodeDatasetSchema( map ).value.has_value();
+    };
+    const auto withColumn = [ & ]( const std::function<void( QVariantMap& )>& change ) {
+        auto changed = schemaWire;
+        auto columns = changed.value( QStringLiteral( "columns" ) ).toList();
+        auto first = columns.at( 0 ).toMap();
+        change( first );
+        columns[ 0 ] = first;
+        changed.insert( QStringLiteral( "columns" ), columns );
+        return changed;
+    };
+    reject( withColumn( []( QVariantMap& column ) {
+                column.insert( QStringLiteral( "fieldId" ), QString{} );
+            } ),
+            QStringLiteral( "datasetSchema" ), schemaDecodes );
+    reject( withColumn( []( QVariantMap& column ) {
+                column.insert( QStringLiteral( "type" ), QStringLiteral( "string" ) );
+            } ),
+            QStringLiteral( "datasetSchema" ), schemaDecodes );
+    reject( withColumn( []( QVariantMap& column ) {
+                column.insert( QStringLiteral( "semanticRole" ), QStringLiteral( "dimension" ) );
+                column.insert( QStringLiteral( "clockDomain" ), QString{} );
+            } ),
+            QStringLiteral( "datasetSchema" ), schemaDecodes );
+    wire = schemaWire;
+    auto columns = wire.value( QStringLiteral( "columns" ) ).toList();
+    const auto extra = columns.at( 1 ).toMap();
+    for ( int i = columns.size(); i <= DatasetSchemaLimits::MaxColumns; ++i ) {
+        auto column = extra;
+        column.insert( QStringLiteral( "fieldId" ), QStringLiteral( "extra%1" ).arg( i ) );
+        columns.push_back( column );
+    }
+    REQUIRE( columns.size() == DatasetSchemaLimits::MaxColumns + 1 );
+    wire.insert( QStringLiteral( "columns" ), columns );
+    reject( wire, QStringLiteral( "datasetSchema" ), schemaDecodes );
 }
 
 TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][F01][wireschema]" )
