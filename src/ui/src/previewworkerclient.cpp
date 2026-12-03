@@ -265,7 +265,10 @@ public:
         char header[ 4 ];
         qToBigEndian<quint32>( static_cast<quint32>( body.size() ), header );
         pending = QByteArray( header, 4 ) + body;
-        if ( process->state() == QProcess::Running ) {
+        // A worker launched already, also one still starting (review of #285: a request that
+        // came before `started`, after the one that launched it ended at its deadline): the frame
+        // waits for send(), which `started` and the late answer call.
+        if ( process->state() != QProcess::NotRunning ) {
             send();
             return true;
         }
