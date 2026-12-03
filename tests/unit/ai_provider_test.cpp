@@ -859,6 +859,12 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK( urlWithoutUserInfo( "?contact=user@example.com" ) == "?contact=user@example.com" );
     CHECK( urlWithoutUserInfo( "http://a:b@[::1]:8000/v1" ) == "http://[::1]:8000/v1" );
     CHECK( urlWithoutUserInfo( "" ).isEmpty() );
+    // A mistyped scheme does not hide the user info.
+    CHECK( urlWithoutUserInfo( "https ://user:secret@localhost:8000/v1" )
+           == "https ://localhost:8000/v1" );
+    CHECK( urlWithoutUserInfo( "http://localhost:8000/v1?u=a@b#c@d" )
+           == "http://localhost:8000/v1?u=a@b#c@d" );
+    CHECK( urlWithoutUserInfo( "http://u:p@host?x=1" ) == "http://host?x=1" );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 

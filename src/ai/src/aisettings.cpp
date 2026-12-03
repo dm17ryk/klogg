@@ -8,7 +8,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
-#include <QRegularExpression>
 #include <QSettings>
 #include <QThread>
 
@@ -22,23 +21,25 @@ namespace cilogg::ai {
 // URL that does not parse (a bad port, a typo) loses them too.
 QString urlWithoutUserInfo( const QString& text )
 {
-    // The authority follows "scheme://" or a leading "//"; without either, the text starts with
-    // it ("user:pw@host:8000/v1"). A "://" later on (in a query) is not a scheme.
-    static const QRegularExpression scheme( QStringLiteral( "^[A-Za-z][A-Za-z0-9+.-]*://" ) );
-    const auto match = scheme.match( text );
-    qsizetype authorityStart = 0;
-    if ( match.hasMatch() ) {
-        authorityStart = match.capturedLength();
-    }
-    else if ( text.startsWith( QLatin1String( "//" ) ) ) {
-        authorityStart = 2;
-    }
-    auto authorityEnd = text.size();
-    for ( const auto delimiter : { QLatin1Char( '/' ), QLatin1Char( '?' ), QLatin1Char( '#' ) } ) {
-        const auto found = text.indexOf( delimiter, authorityStart );
-        if ( found >= 0 && found < authorityEnd ) {
-            authorityEnd = found;
+    // The authority follows the first "//" before any query or fragment, whatever precedes it
+    // ("http://", "//", even a mistyped "https ://"); without one, the text starts with it
+    // ("user:pw@host:8000/v1"). A "//" in a query ("?next=http://other") is not one.
+    auto queryStart = text.size();
+    for ( const auto delimiter : { QLatin1Char( '?' ), QLatin1Char( '#' ) } ) {
+        const auto found = text.indexOf( delimiter );
+        if ( found >= 0 && found < queryStart ) {
+            queryStart = found;
         }
+    }
+    const auto slashes = text.left( queryStart ).indexOf( QLatin1String( "//" ) );
+    const qsizetype authorityStart = slashes < 0 ? 0 : slashes + 2;
+    auto authorityEnd = queryStart;
+    const auto pathStart = text.indexOf( QLatin1Char( '/' ), authorityStart );
+    if ( pathStart >= 0 && pathStart < authorityEnd ) {
+        authorityEnd = pathStart;
+    }
+    if ( authorityEnd < authorityStart ) {
+        return text;
     }
     // Only an '@' inside the authority separates user info; one in a path or query does not.
     const auto at = text.mid( authorityStart, authorityEnd - authorityStart ).lastIndexOf( '@' );
