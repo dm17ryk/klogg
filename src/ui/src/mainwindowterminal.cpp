@@ -189,9 +189,10 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
                 tr( "set_terminal_mode accepts mode log or inspect; typing modes are not "
                     "available." ),
                 stateNow() );
-        // Back to the log only reduces what is shown, and must work after the connection has
-        // closed (the permission and the live identity end with it).
-        if ( fields.mode == QStringLiteral( "log" ) ) {
+        // The user can always go back to the log, also after the connection closed (the
+        // identity and the permission end with it). Automation keeps the full checks: it must not
+        // drop the user's view or revoke the user's grant blindly.
+        if ( fields.mode == QStringLiteral( "log" ) && !automated ) {
             session->detachTerminal();
             updateTerminalPresentation( crawler );
             return commanderSuccess( {}, stateNow() );
@@ -201,9 +202,14 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
         if ( automated && !session->terminalStatus().automationPermitted )
             return refused(
                 { terminal::Status::InvalidRequest, 0, QStringLiteral( "permission_denied" ) } );
-        const auto attached = session->attachTerminal();
-        if ( attached.status != terminal::Status::Ok )
-            return refused( attached );
+        if ( fields.mode == QStringLiteral( "log" ) ) {
+            session->detachTerminal();
+        }
+        else {
+            const auto attached = session->attachTerminal();
+            if ( attached.status != terminal::Status::Ok )
+                return refused( attached );
+        }
         updateTerminalPresentation( crawler );
         return commanderSuccess( {}, stateNow() );
     }
