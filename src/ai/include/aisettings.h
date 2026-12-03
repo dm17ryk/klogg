@@ -89,6 +89,8 @@ std::unique_ptr<AiKeyStore> createSystemAiKeyStore();
 namespace detail {
 // The platform store behind createSystemAiKeyStore(): QtKeychain, or memory without it.
 std::shared_ptr<AiKeyStore> createPlatformAiKeyStore();
+// Whether this build talks to an OS credential store at all (QtKeychain was built).
+bool platformHasCredentialStore();
 } // namespace detail
 
 // Builds the provider the settings describe, or returns nullptr with the reason.

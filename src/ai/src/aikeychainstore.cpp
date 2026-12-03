@@ -174,4 +174,9 @@ std::shared_ptr<AiKeyStore> detail::createPlatformAiKeyStore()
 {
     return std::make_shared<KeychainAiKeyStore>();
 }
+
+bool detail::platformHasCredentialStore()
+{
+    return true;
+}
 } // namespace cilogg::ai
