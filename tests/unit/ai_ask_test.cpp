@@ -129,6 +129,17 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     CHECK( redact( "header Bearer abc.def-ghi" ) == "header Bearer <SECRET>" );
     CHECK( redact( "call +1 (555) 123-4567 now" ) == "call <PHONE> now" );
     CHECK( redact( "call +44 20 7946 0958 now" ) == "call <PHONE> now" );
+    // National forms too; dates and plain numbers stay.
+    CHECK( redact( "call (555) 123-4567 now" ) == "call <PHONE> now" );
+    CHECK( redact( "call 555-123-4567 now" ) == "call <PHONE> now" );
+    CHECK( redact( "on 2026-12-03 id 5551234567890 v1.2-345-6789x" )
+           == "on 2026-12-03 id 5551234567890 v1.2-345-6789x" );
+    // Compound secret field names (OAuth and API logs).
+    CHECK( redact( R"(access_token="abc.def" refresh_token=xyz)" )
+           == "access_token=<SECRET> refresh_token=<SECRET>" );
+    CHECK( redact( "client_secret: s3cr3t, x-api-key=k1" )
+           == "client_secret: <SECRET>, x-api-key=<SECRET>" );
+    CHECK( redact( "author: Bob" ) == "author: Bob" );
     // Ordinary log content stays.
     CHECK( redact( "22:58:01.123 RSSI -71 dBm len 1500" ) == "22:58:01.123 RSSI -71 dBm len 1500" );
     CHECK( redact( "version 1.2.3" ) == "version 1.2.3" );

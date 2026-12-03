@@ -65,8 +65,11 @@ std::vector<RedactionRule> defaultRedactionRules()
           QStringLiteral( "\\1\\2<SECRET>" ), true },
         // A quoted value is one secret, spaces and escaped quotes included; the key may be quoted
         // too ("password": "..."); a scheme and its credentials are one secret (token: Bearer x).
+        // Field names may be compound: access_token, refresh_token, client_secret, x-api-key.
         { QStringLiteral( "secret" ),
-          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)"
+          QStringLiteral( "(?i)\\b((?:[a-z0-9]+[_-])*"
+                          "(?:password|passwd|pwd|token|secret|api[_-]?key|auth)"
+                          "(?:[_-][a-z0-9]+)*)"
                           "([\"']?\\s*[=:]\\s*)"
                           "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|"
                           "(?:basic|bearer|digest|negotiate|token)\\s+[^\\s,;}]+|[^\\s,;}]+)" ),
@@ -109,9 +112,12 @@ std::vector<RedactionRule> defaultRedactionRules()
           true },
         { QStringLiteral( "imei" ), QStringLiteral( "\\b\\d{15}\\b" ), QStringLiteral( "<IMEI>" ),
           true },
-        // International numbers, with an optional parenthesized area code: +1 (555) 123-4567.
+        // International numbers, with an optional parenthesized area code: +1 (555) 123-4567;
+        // and the common national forms (555) 123-4567 and 555-123-4567. Plain digit runs and
+        // dates are not phone numbers.
         { QStringLiteral( "phone" ),
-          QStringLiteral( "\\+\\d{1,3}[ -]?(?:\\(\\d{1,5}\\)[ -]?)?\\d[\\d -]{3,14}\\d\\b" ),
+          QStringLiteral( "\\+\\d{1,3}[ -]?(?:\\(\\d{1,5}\\)[ -]?)?\\d[\\d -]{3,14}\\d\\b|"
+                          "(?<![\\w.:/-])(?:\\(\\d{3}\\) ?\\d{3}|\\d{3}-\\d{3})-\\d{4}(?![\\w.:/-])" ),
           QStringLiteral( "<PHONE>" ), true },
     };
 }
