@@ -8,13 +8,26 @@
 
 namespace cilogg::ai {
 
+namespace {
+// A URL with a user name or password is refused as an endpoint, but it must not reach the
+// settings file either: the credentials are dropped when saving.
+QString withoutUserInfo( const QString& text )
+{
+    const QUrl url( text.trimmed() );
+    if ( !url.isValid() || url.userInfo().isEmpty() ) {
+        return text;
+    }
+    return url.adjusted( QUrl::RemoveUserInfo ).toString();
+}
+} // namespace
+
 void AiConfiguration::saveToStorage( QSettings& settings ) const
 {
     settings.beginGroup( QStringLiteral( "ai" ) );
     settings.setValue( QStringLiteral( "provider" ), providerKindId( settings_.kind ) );
-    settings.setValue( QStringLiteral( "cloudBaseUrl" ), settings_.cloudBaseUrl );
+    settings.setValue( QStringLiteral( "cloudBaseUrl" ), withoutUserInfo( settings_.cloudBaseUrl ) );
     settings.setValue( QStringLiteral( "cloudModel" ), settings_.cloudModel );
-    settings.setValue( QStringLiteral( "localBaseUrl" ), settings_.localBaseUrl );
+    settings.setValue( QStringLiteral( "localBaseUrl" ), withoutUserInfo( settings_.localBaseUrl ) );
     settings.setValue( QStringLiteral( "localProtocol" ), protocolId( settings_.localProtocol ) );
     settings.setValue( QStringLiteral( "localModel" ), settings_.localModel );
     settings.setValue( QStringLiteral( "localTools" ), settings_.localTools );

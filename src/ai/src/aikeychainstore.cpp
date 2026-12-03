@@ -2,13 +2,49 @@
 // session's memory as the fallback when that store cannot be used.
 #include "aisettings.h"
 
-#include <QFileInfo>
+#ifdef CILOGG_AI_SESSION_BUS_CHECK
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#endif
 
 #include <qtkeychain/keychain.h>
 
 namespace cilogg::ai {
 namespace {
 const QString KeyName = QStringLiteral( "api-key" );
+
+#ifdef CILOGG_AI_SESSION_BUS_CHECK
+// Whether a service QtKeychain can use on Linux (the Secret Service, GNOME Keyring or KWallet)
+// runs on the session bus or can be started there. Locked stores still count: their errors are
+// real and reported.
+bool credentialServiceAvailable()
+{
+    auto bus = QDBusConnection::sessionBus();
+    auto* busInterface = bus.isConnected() ? bus.interface() : nullptr;
+    if ( !busInterface ) {
+        return false;
+    }
+    auto names = busInterface->registeredServiceNames().value();
+    names += busInterface->activatableServiceNames().value();
+    for ( const auto* service : { "org.freedesktop.secrets", "org.gnome.keyring",
+                                  "org.kde.kwalletd6", "org.kde.kwalletd5", "org.kde.kwalletd" } ) {
+        if ( names.contains( QLatin1String( service ) ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+// Removing only the session copy cannot touch a key the credential store kept earlier.
+AiKeyStore::Status unreachableRemoval()
+{
+    AiKeyStore::Status status;
+    status.error = QStringLiteral( "The credential store cannot be reached: only the copy kept for "
+                                   "this session was removed, a key stored there earlier stays." );
+    status.sessionOnly = true;
+    return status;
+}
 
 bool storeUnusable( QKeychain::Error error )
 {
@@ -85,7 +121,7 @@ public:
         auto state = state_;
         state->session.remove( slot, []( Status ) {} );
         if ( state->unusable ) {
-            done( { {}, true } );
+            done( unreachableRemoval() );
             return;
         }
         auto* job = new QKeychain::DeletePasswordJob( serviceName( slot ) );
@@ -97,7 +133,7 @@ public:
             }
             else if ( storeUnusable( error ) ) {
                 state->unusable = true;
-                done( { {}, true } );
+                done( unreachableRemoval() );
             }
             else {
                 done( { QStringLiteral( "The credential store did not delete the key." ), false } );
@@ -118,13 +154,13 @@ private:
     {
         static const auto state = [] {
             auto created = std::make_shared<State>();
-#if defined( Q_OS_UNIX ) && !defined( Q_OS_MACOS ) && !defined( Q_OS_ANDROID )
+#ifdef CILOGG_AI_SESSION_BUS_CHECK
             // QtKeychain counts a loadable libsecret as a store, but the Secret Service and KWallet
             // both need a D-Bus session; without one every read fails as an "other" error and a
-            // keyless local endpoint could never be asked (headless Linux, containers).
-            created->unusable = !sessionBusReachable(
-                qEnvironmentVariable( "DBUS_SESSION_BUS_ADDRESS" ),
-                qEnvironmentVariable( "XDG_RUNTIME_DIR" ) );
+            // keyless local endpoint could never be asked (headless Linux, containers). The
+            // connection itself is checked: a stale bus address or socket does not count, nor
+            // does a bus on which no credential service runs or can be started.
+            created->unusable = !credentialServiceAvailable();
 #endif
             return created;
         }();
@@ -133,13 +169,6 @@ private:
     std::shared_ptr<State> state_ = processState();
 };
 } // namespace
-
-bool sessionBusReachable( const QString& busAddress, const QString& runtimeDir )
-{
-    // An explicit address, or the systemd user bus socket every modern desktop session has.
-    return !busAddress.trimmed().isEmpty()
-           || ( !runtimeDir.isEmpty() && QFileInfo::exists( runtimeDir + QStringLiteral( "/bus" ) ) );
-}
 
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {

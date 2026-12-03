@@ -12,4 +12,9 @@ target_link_libraries(klogg_ai PUBLIC project_options project_warnings klogg_set
 if(TARGET klogg_qtkeychain)
   target_sources(klogg_ai PRIVATE src/aikeychainstore.cpp)
   target_link_libraries(klogg_ai PRIVATE klogg_qtkeychain)
+  # On Linux QtKeychain is built only with Qt DBus: the store checks the session bus with it.
+  if(UNIX AND NOT APPLE)
+    target_link_libraries(klogg_ai PRIVATE Qt${QT_VERSION_MAJOR}::DBus)
+    target_compile_definitions(klogg_ai PRIVATE CILOGG_AI_SESSION_BUS_CHECK=1)
+  endif()
 endif()

@@ -661,20 +661,34 @@ TEST_CASE( "ai cut or oversized replies are errors, never parsed", "[ai]" )
     CHECK( result->text == QStringLiteral( "OK" ) );
 }
 
-TEST_CASE( "ai credential store needs a reachable D-Bus session on Linux", "[ai]" )
+#if defined( Q_OS_LINUX )
+TEST_CASE( "ai system key store works without a D-Bus session", "[ai]" )
 {
-    QTemporaryDir runtime;
-    REQUIRE( runtime.isValid() );
-    // No address and no user bus socket: a container or a headless box.
-    CHECK_FALSE( sessionBusReachable( {}, {} ) );
-    CHECK_FALSE( sessionBusReachable( QStringLiteral( "  " ), runtime.path() ) );
-    CHECK( sessionBusReachable( QStringLiteral( "unix:path=/run/user/1000/bus" ), {} ) );
-    {
-        QFile socket( runtime.filePath( QStringLiteral( "bus" ) ) );
-        REQUIRE( socket.open( QIODevice::WriteOnly ) );
+    // A desktop session has a credential service that may be locked: this covers headless Linux
+    // and CI containers, where libsecret can be loaded but no session bus exists.
+    if ( !qEnvironmentVariableIsEmpty( "DBUS_SESSION_BUS_ADDRESS" ) ) {
+        SUCCEED( "a D-Bus session exists" );
+        return;
     }
-    CHECK( sessionBusReachable( {}, runtime.path() ) );
+    auto store = createSystemAiKeyStore();
+    const auto slot = QStringLiteral( "local http://127.0.0.1:65000" );
+    std::optional<AiKeyStore::Status> status;
+    std::optional<QByteArray> key;
+    store->read( slot, [ & ]( std::optional<QByteArray> read, AiKeyStore::Status s ) {
+        key = read;
+        status = s;
+    } );
+    REQUIRE( waitUntil( [ & ] { return status.has_value(); } ) );
+    CHECK( status->error.isEmpty() ); // no key, not a failure: a keyless endpoint can be asked
+    CHECK_FALSE( key.has_value() );
+
+    // Forget cannot reach a key stored earlier in the credential store, and says so.
+    status.reset();
+    store->remove( slot, [ & ]( AiKeyStore::Status s ) { status = s; } );
+    REQUIRE( waitUntil( [ & ] { return status.has_value(); } ) );
+    CHECK( status->error.contains( QStringLiteral( "cannot be reached" ) ) );
 }
+#endif
 
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )
 {
@@ -704,6 +718,56 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     AiConfiguration fresh;
     fresh.retrieveFromStorage( empty );
     CHECK( fresh.settings() == ProviderSettings{} );
+
+    // Credentials in a URL never reach the settings file.
+    const auto withCredentials = dir.filePath( QStringLiteral( "credentials.ini" ) );
+    {
+        QSettings credentialStorage( withCredentials, QSettings::IniFormat );
+        auto risky = localSettings( QStringLiteral( "http://user:hunter2@localhost:8000/v1" ),
+                                    Protocol::OpenAi );
+        risky.cloudBaseUrl = QStringLiteral( "https://me:secret@api.anthropic.com" );
+        AiConfiguration configuration;
+        configuration.setSettings( risky );
+        configuration.saveToStorage( credentialStorage );
+    }
+    QFile file( withCredentials );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto text = file.readAll();
+    CHECK_FALSE( text.contains( "hunter2" ) );
+    CHECK_FALSE( text.contains( "secret" ) );
+    CHECK( text.contains( "localhost:8000/v1" ) );
+}
+
+TEST_CASE( "ai settings page reads no key while AI is off", "[ai][ui]" )
+{
+    struct CountingStore final : AiKeyStore {
+        std::vector<QString> reads;
+        void read( const QString& slot, ReadDone done ) override
+        {
+            reads.push_back( slot );
+            done( std::nullopt, {} );
+        }
+        void write( const QString&, const QByteArray&, Done done ) override
+        {
+            done( {} );
+        }
+        void remove( const QString&, Done done ) override
+        {
+            done( {} );
+        }
+    };
+    auto store = std::make_shared<CountingStore>();
+    AiSettingsWidget page( nullptr, store );
+    page.load( ProviderSettings{} );
+    CHECK( store->reads.empty() );
+
+    // Choosing a provider looks up only its key.
+    auto* provider = page.findChild<QComboBox*>( QStringLiteral( "aiProviderBox" ) );
+    provider->setCurrentIndex( provider->findData( providerKindId( ProviderKind::LocalEndpoint ) ) );
+    REQUIRE_FALSE( store->reads.empty() );
+    for ( const auto& slot : store->reads ) {
+        CHECK( slot.startsWith( QStringLiteral( "local" ) ) );
+    }
 }
 
 TEST_CASE( "ai settings page", "[ai][ui]" )

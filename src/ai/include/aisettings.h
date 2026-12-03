@@ -65,11 +65,9 @@ private:
     QMap<QString, QByteArray> keys_;
 };
 
+// On Linux without a connected D-Bus session (headless, containers) it keeps keys in memory for
+// the session: the Secret Service and KWallet both need one.
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore();
-
-// Whether a D-Bus session bus can be reached (Linux): the Secret Service and KWallet need one.
-// Without it the system store keeps keys in memory for the session instead.
-bool sessionBusReachable( const QString& busAddress, const QString& runtimeDir );
 
 // Builds the provider the settings describe, or returns nullptr with the reason.
 std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,
