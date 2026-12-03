@@ -29,6 +29,7 @@
 - `close` and `resetAfterBackendClosed` restore Automatic.
 - A reused request id is a retry or `request_conflict` (lines 226-236).
 - Every automated path goes through `StreamSession::submitActionWrite` as `WriteProducer::Automation`: `actionruntime.cpp` sends and response steps (lines 419 and 466), and `StreamSession::sendBytes` (`streamsession.cpp:417`).
+- A retired writer record keeps its full request bytes until it expires or is evicted: `settle()` only marks it (`sharedwriter.cpp:100-111`, eviction at 121-136). By default records last 10 minutes, up to 256 (`receiptRetentionMs`, `maximumReceipts`, `communicationtypes.h:17,22`), and `state().retainedBytes` counts them.
 - `driveWrites` stops the session when an offered request has no `writeMetadata_` (`streamsessionwriter.cpp:486-490`). It cancels writes whose `ActionWriteStamp.actionsGeneration` is stale (lines 469-473).
 - `publishWriteFailures` reports only `Failed`, not `Cancelled` (line 427).
 - With `sensitive` set, the capture still gets `[TX] - <redacted>` (`serialcapturewriter.cpp:216-251`) and `dataTransmitted("<redacted>")` is emitted (`streamsessionwriter.cpp:574-581, 613-614`). The receipt payload is `Redacted` only for sensitive requests (`communicationtypes.cpp:428`).
@@ -58,12 +59,12 @@
    - Typed bytes produce **no TX line at all** in the capture file (not even a redacted marker) and nothing on `dataTransmitted` or other public observers.
    - The ActivityJournal records an input operation's action, origin, byte count and result only: no `text`, key or payload, and the request fields are never mapped to allow-listed journal fields such as `searchText`.
    - Debug categories log ids, lengths and decisions only.
-   - Writer records keep payload bytes only until the write is retired (D01 retention); the plan adds a test that a retired manual record holds no payload.
+   - Today the writer keeps a retired record's request bytes for its whole receipt retention (up to 10 minutes). Task 1 changes `SharedWriter` so that when a **sensitive** record retires, its payload bytes are dropped. Its receipt, size counters and request id stay. Typed input is always sensitive. A test checks that a retired sensitive record holds no payload and that `retainedBytes` drops by its size, and the existing receipt tests keep passing.
    - The device may still echo typed bytes on RX; the docs say so. An opt-in to log typed input is a later, separate setting.
 7. **Encoding:**
    - Named keys (Enter, Backspace, Tab, Escape, arrows, Home, End, Delete) use `encodeKey` through `TerminalController`.
    - Printable text is UTF-8. Ctrl+letter sends the C0 control (`letter & 0x1f`); Ctrl+C is 0x03 and reaches the device. Alt+key sends ESC followed by the key.
-   - A paste is one write. Without bracketed paste, line ends are sent as CR; with it, the text is wrapped by `encodePaste`. More than one line needs explicit confirmation. Bounded by the model (`MaxReplyBytes - 32`); larger is refused, never split.
+   - A paste is one write. Line ends are always converted to CR first. Then the text goes through `encodePaste`, which adds the bracketed-paste markers only when the device has enabled that mode (libvterm tracks it), so no new model query is needed. More than one line needs explicit confirmation. Bounded by the model (`MaxReplyBytes - 32`); larger is refused, never split.
 8. **GUI controls** (terminal builds only):
    - A checkable **Type into device** action on the terminal status line and in **View**. objectName `terminalInputArmed`, accessible name "Type into device", its own icon, no default shortcut, enabled only while the screen is attached.
    - While armed, the viewport takes keyboard focus, its frame changes, and the status line reads "Input armed: typing goes to <port>".
@@ -83,7 +84,7 @@ They fail with stable reasons in the UT02a3 envelope: `not_armed`, `permission_d
 ## Tasks
 
 1. **Session input core.**
-   - Files: `streamsessionterminal.cpp`, `streamsessionwriter.cpp` (manual metadata kind, `input_armed` mapping, cancelled-write publication), `serialcapturewriter.cpp` and `serialcaptureworker.h` (private disposition: no TX capture, no `dataTransmitted`), `actionruntime.cpp` (notify after admission), `terminalcontroller.*` (encode pass-throughs), `kloggapp.h` (journal redaction).
+   - Files: `sharedwriter.h/.cpp` (drop a sensitive record's payload when it retires), `streamsessionterminal.cpp`, `streamsessionwriter.cpp` (manual metadata kind, `input_armed` mapping, cancelled-write publication), `serialcapturewriter.cpp` and `serialcaptureworker.h` (private disposition: no TX capture, no `dataTransmitted`), `actionruntime.cpp` (notify after admission), `terminalcontroller.*` (encode pass-throughs), `kloggapp.h` (journal redaction).
    - Tests first on the fake serial port:
      - armed typing reaches the port exactly once;
      - arming is pending until the mode commits;
@@ -91,7 +92,7 @@ They fail with stable reasons in the UT02a3 envelope: `not_armed`, `permission_d
      - queued automated writes cancelled by arming are reported;
      - an Actions edit does not cancel typed input;
      - stale generation, reconnect, detach and log mode all disarm and revoke;
-     - typed bytes are absent from the capture file, `dataTransmitted`, the journal and retired writer records;
+     - typed bytes are absent from the capture file, `dataTransmitted`, the journal and retired writer records (a writer-level test for the sensitive payload drop as well);
      - `actionSent` is not emitted for a refused write.
 2. **Same-viewport input** (`TerminalScreenView`, MainWindow actions): focus only while armed, the key map, ShortcutOverride, committed IME text, paste confirmation, and the cues and names above. GUI tests (offscreen, fake port):
    - `Main viewport types to selected endpoint`
@@ -114,4 +115,4 @@ Each task is one PR with behavioral RED and then GREEN, both flag configurations
 
 ## Rollback
 
-Remove the public input operations, then the viewport input, then the session input core. UT02a read-only inspection, the checked writer and Actions/Responses behaviour are unchanged by the rollback.
+Remove the public input operations, then the viewport input, then the session input core. UT02a read-only inspection and Actions/Responses behaviour are unchanged by the rollback. The writer's sensitive-payload drop can stay: it only shortens how long sensitive bytes are kept, and receipts are unchanged.

@@ -3097,7 +3097,7 @@
           "status": "planned",
           "integrationState": "open_pr",
           "issue": "https://github.com/dm17ryk/klogg/issues/288",
-          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the four shared input operations across GUI/CLI/native MCP/Python. Plan only; implementation not started.",
+          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan only; implementation not started.",
           "evidence": [
             "slices/UT03a-armed-direct-input.md"
           ],
