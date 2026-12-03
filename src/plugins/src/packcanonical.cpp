@@ -985,6 +985,16 @@ PackFiles fromActions( const QByteArray& actionsJson, QString* error )
                   && *version != ActionsStepKindsVersion ) ) {
             return reject( QStringLiteral( "its version is not 1, 3, 4 or 5." ) );
         }
+        // Inline steps need version 5, which is what keeps an older CILogg from reading them as
+        // nothing (Codex review of #277).
+        if ( *version < ActionsStepKindsVersion ) {
+            for ( const auto& response : root.value( "responses" ).toArray() ) {
+                if ( hasInlineStep( response.toObject() ) ) {
+                    return reject( QStringLiteral( "a response has an inline step, which needs "
+                                                   "version 5." ) );
+                }
+            }
+        }
     }
     if ( !root.value( "actions" ).isArray() || !root.value( "responses" ).isArray() ) {
         return reject( QStringLiteral( "it needs an \"actions\" and a \"responses\" list." ) );

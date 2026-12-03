@@ -1020,6 +1020,11 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
     QString refused;
     CHECK( packcanonical::fromActions( withSteps( mixed, 6 ), &refused ).isEmpty() );
     CHECK( refused.contains( "version" ) );
+    // Inline steps need version 5: a file that says it is older may not hold them (Codex review
+    // of #277).
+    refused.clear();
+    CHECK( packcanonical::fromActions( withSteps( mixed, 4 ), &refused ).isEmpty() );
+    CHECK( refused.contains( "version 5" ) );
 }
 
 TEST_CASE( "Pack items merge item by item and field by field", "[packmerge][E16]" )

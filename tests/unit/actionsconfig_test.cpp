@@ -636,3 +636,27 @@ TEST_CASE( "The public schema accepts capture placeholders in a response's hex p
                .value( "action" ).toObject().value( "$ref" ).toString()
            == "#/$defs/responseSequence" );
 }
+
+TEST_CASE( "An actions file that says it is older than version 5 may not hold inline steps",
+           "[actionsconfig][responses]" )
+{
+    // Codex review of #277: version 5 is what keeps an older CILogg from reading an inline step
+    // as nothing, so a file declaring 1, 3 or 4 with one is refused; without a version it is read
+    // as current.
+    const auto file = []( const QString& version ) {
+        return QStringLiteral( R"({ %1 "actions": [],
+            "responses": [ { "id": 1, "name": "r", "match": { "type": "string", "value": "boot" },
+                             "response": { "steps": [ { "kind": "inline", "delay_ms": 0,
+                                 "action": { "type": "string", "value": "ping" } } ] } } ] })" )
+            .arg( version )
+            .toUtf8();
+    };
+    for ( const auto* older : { "\"version\": 1,", "\"version\": 3,", "\"version\": 4," } ) {
+        INFO( older );
+        const auto parsed = ActionsConfigParser().parseJson( file( QString::fromLatin1( older ) ) );
+        REQUIRE( !parsed.errors.isEmpty() );
+        CHECK( parsed.errors.first().contains( "version 5" ) );
+    }
+    CHECK( ActionsConfigParser().parseJson( file( "\"version\": 5," ) ).errors.isEmpty() );
+    CHECK( ActionsConfigParser().parseJson( file( QString() ) ).errors.isEmpty() );
+}

@@ -39,6 +39,49 @@
             }
         }
     },
+    "$comment": "Inline response steps need version 5: a file of version 1, 3 or 4 may not hold them (#259).",
+    "if": {
+        "required": [
+            "version"
+        ],
+        "properties": {
+            "version": {
+                "enum": [
+                    1,
+                    3,
+                    4
+                ]
+            }
+        }
+    },
+    "then": {
+        "properties": {
+            "responses": {
+                "items": {
+                    "properties": {
+                        "response": {
+                            "properties": {
+                                "steps": {
+                                    "items": {
+                                        "not": {
+                                            "required": [
+                                                "kind"
+                                            ],
+                                            "properties": {
+                                                "kind": {
+                                                    "const": "inline"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
     "$defs": {
         "hexString": {
             "type": "string",

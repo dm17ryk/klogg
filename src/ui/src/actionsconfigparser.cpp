@@ -669,6 +669,10 @@ ActionsParseResult ActionsConfigParser::parseJson( const QByteArray& jsonBytes )
 
     const auto root = document.object();
     const auto versionValue = root.value( "version" );
+    // A file that says it is of an older version may not use step kinds: version 5 is what tells
+    // an older CILogg it cannot read the file, instead of it skipping the inline steps (Codex
+    // review of #277). A file without a version (and Commander's definitions) is read as current.
+    bool olderVersion = false;
     if ( versionValue.isDouble() ) {
         const auto versionNumber = versionValue.toDouble();
         if ( !std::isfinite( versionNumber ) || versionNumber != std::floor( versionNumber ) ) {
@@ -683,6 +687,7 @@ ActionsParseResult ActionsConfigParser::parseJson( const QByteArray& jsonBytes )
                                          .arg( version ) );
             return result;
         }
+        olderVersion = version < 5;
     }
     else if ( !versionValue.isUndefined() ) {
         result.errors.push_back( "Actions configuration version must be an integer." );
@@ -718,6 +723,22 @@ ActionsParseResult ActionsConfigParser::parseJson( const QByteArray& jsonBytes )
     }
 
     const auto responseArray = responsesValue.toArray();
+    if ( olderVersion ) {
+        for ( int index = 0; index < responseArray.size(); ++index ) {
+            const auto steps = responseArray.at( index ).toObject().value( "response" ).toObject().value(
+                "steps" );
+            for ( const auto& step : steps.toArray() ) {
+                if ( step.toObject().value( "kind" ).toString().trimmed().toLower()
+                     == QLatin1String( "inline" ) ) {
+                    result.errors.push_back(
+                        QString( "Response entry %1 has an inline step, which needs actions "
+                                 "configuration version 5." )
+                            .arg( index ) );
+                    return result;
+                }
+            }
+        }
+    }
     result.responses.reserve( responseArray.size() );
     int responseIndex = 0;
     for ( const auto& item : responseArray ) {
