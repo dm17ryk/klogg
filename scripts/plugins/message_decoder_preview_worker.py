@@ -824,8 +824,11 @@ class PreviewWorker:
             engine = whole[self.engine_mark:]
             # EngineProcess.check() fails on a Lua error anywhere in the session's stderr; one that
             # arrived just before this request's mark is still the one that failed it.
-            lowered = whole.lower()
-            if not engine.strip() and (b"lua error" in lowered or b"error during loading" in lowered):
+            # (The mark can also fall inside its message: what this request read lacks the marker.)
+            markers = (b"lua error", b"error during loading")
+            if not any(m in engine.lower() for m in markers) and any(
+                m in whole.lower() for m in markers
+            ):
                 engine = whole
         return {
             "stage": self.stage,

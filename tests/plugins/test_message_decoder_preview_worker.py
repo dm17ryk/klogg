@@ -961,17 +961,18 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(details["stage"], "bridge")
                 self.assertEqual(details["diagnostics"], shown)
 
-    def test_a_lua_error_just_before_the_requests_mark_is_still_shown(self):
-        # Review of #285: check() fails on a Lua error anywhere in the session's stderr; one that
-        # arrived just before this request began is the one that failed it, and is shown.
+    def warm_failure(self, before, during, reason):
+        """A warm session whose TShark wrote `before` ahead of this request's mark and `during`
+        while the request ran, failing it with `reason`: the failure's diagnostics."""
         class Engine:
             def __init__(self):
                 self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
                 self.condition = threading.Condition()
-                self.buffers = [bytearray(), bytearray(b"Lua: Error during loading:\nlate.lua:4\n")]
+                self.buffers = [bytearray(), bytearray(before)]
 
             def packet(self, deadline):
-                raise wire.ProofError("lua_failure")
+                self.buffers[1].extend(during)
+                raise wire.ProofError(reason)
 
         self.session.engine = Engine()
         self.addCleanup(setattr, self.session, "engine", None)
@@ -983,10 +984,28 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
         with patch.object(self.session, "start"), \
                 patch.object(self.session, "command", side_effect=command), \
                 patch.object(worker, "capture_record", return_value=(b"h", b"r")):
-            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+            with self.assertRaisesRegex(wire.ProofError, reason):
                 self.session.evaluate(request())
-        self.assertEqual(self.session.failure_details()["diagnostics"],
+        return self.session.failure_details()["diagnostics"]
+
+    def test_a_lua_error_just_before_the_requests_mark_is_still_shown(self):
+        # Review of #285: check() fails on a Lua error anywhere in the session's stderr; one that
+        # arrived just before this request began is the one that failed it, and is shown, also
+        # when the request read other text, or the error's own tail, after the mark.
+        error = b"Lua: Error during loading:\nlate.lua:4\n"
+        self.assertEqual(self.warm_failure(error, b"", "lua_failure"),
                          "Lua: Error during loading:\nlate.lua:4")
+        self.assertEqual(self.warm_failure(error, b"unrelated note\n", "lua_failure"),
+                         "Lua: Error during loading:\nlate.lua:4\nunrelated note")
+        self.assertEqual(
+            self.warm_failure(b"Lua: Error during loading:\n", b"late.lua:4\n", "lua_failure"),
+            "Lua: Error during loading:\nlate.lua:4")
+
+    def test_an_old_warning_is_not_shown_for_a_later_failure(self):
+        # Review of #285: without a Lua error, a later failure shows only its own request's text.
+        self.assertEqual(self.warm_failure(b"old warning\n", b"", "execution_timeout"), "")
+        self.assertEqual(self.warm_failure(b"old warning\n", b"new note\n", "execution_timeout"),
+                         "new note")
 
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
         self.assertEqual(worker.diagnostic_tail(b""), "")
