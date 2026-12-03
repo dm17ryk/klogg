@@ -146,9 +146,10 @@ without the feature they fail with reason `feature_disabled`.
 | `set_terminal_automation_permission` | `enabled`: allow display changes by automation until the connection ends. Runtime only, never saved; never allows typing or sending. |
 
 Mutations need `endpoint_id` and `connection_generation` from `get_terminal_state`
-(`stale_generation` after a reconnect). `set_terminal_mode` and `resize_terminal` from the
-CLI, MCP or Python also need the session's automation permission (`permission_denied`);
-the GUI toolbar control does not. Generations and revisions are decimal strings. A failure
+(`stale_generation` after a reconnect). `set_terminal_mode` (to `inspect`) and
+`resize_terminal` from the CLI, MCP or Python also need the session's automation permission
+(`permission_denied`); the GUI toolbar control does not. Switching back to `log` needs
+neither and also works after the connection closed. Generations and revisions are decimal strings. A failure
 keeps the error signal and returns the Commander envelope with a stable `reason` and the
 current `state`. Nothing here sends bytes to the device: device queries are counted as
 suppressed replies.

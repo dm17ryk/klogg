@@ -207,6 +207,43 @@ TEST_CASE( "The GUI shows a read-only terminal in the session's own tab", "[ui][
     CHECK( fixture.crawler()->findChild<QWidget*>( "logMainView" )->isVisible() );
 }
 
+TEST_CASE( "The terminal takes the log view's slot and gives it back after a close",
+           "[ui][terminal][UT02a]" )
+{
+    LiveTerminalFixture fixture;
+    auto* selector = fixture.window.findChild<QAction*>( "terminalPresentationSelector" );
+    REQUIRE( selector != nullptr );
+    REQUIRE( waitUiState( [ & ] { return selector->isEnabled(); } ) );
+    auto* crawler = fixture.crawler();
+    auto* logView = crawler->findChild<QWidget*>( "logMainView" );
+    REQUIRE( logView != nullptr );
+    const int children = crawler->count();
+    const int logSlot = crawler->indexOf( logView );
+    REQUIRE( logSlot >= 0 );
+
+    selector->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.view() != nullptr; } ) );
+    // No extra splitter child: saved splitter sizes keep their meaning.
+    CHECK( crawler->count() == children );
+    CHECK( crawler->indexOf( fixture.view() ) == logSlot );
+    CHECK( crawler->sizes().size() == children );
+
+    // The connection closes: the screen stays as history, and the user can still go back.
+    fixture.session->closeConnection();
+    REQUIRE( waitUiState( [ & ] { return !fixture.session->isConnectionOpen(); } ) );
+    REQUIRE( selector->isEnabled() );
+    selector->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.view() == nullptr; } ) );
+    CHECK_FALSE( selector->isChecked() );
+    CHECK( crawler->count() == children );
+    CHECK( crawler->indexOf( logView ) == logSlot );
+    CHECK( logView->isVisible() );
+    // Through automation too, without an identity or a permission.
+    CommanderTerminalFields log;
+    log.mode = QStringLiteral( "log" );
+    CHECK( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
+}
+
 TEST_CASE( "Automation changes the display only with the runtime permission",
            "[ui][terminal][UT02a]" )
 {
@@ -280,6 +317,11 @@ TEST_CASE( "Automation changes the display only with the runtime permission",
     otherAttachment.attachmentId = QStringLiteral( "someone-else" );
     CHECK( reasonOf( fixture.run( CommanderAction::GetTerminalScreen, otherAttachment ) )
            == QStringLiteral( "stale_generation" ) );
+    // A continuation must name a real revision; revision 0 would skip the staleness check.
+    auto zero = next;
+    zero.revision = 0;
+    CHECK( reasonOf( fixture.run( CommanderAction::GetTerminalScreen, zero ) )
+           == QStringLiteral( "invalid_request" ) );
     CommanderTerminalFields tooMany;
     tooMany.cellCount = 16385;
     CHECK_FALSE( fixture.run( CommanderAction::GetTerminalScreen, tooMany ).ok() );

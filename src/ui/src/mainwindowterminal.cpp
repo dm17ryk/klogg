@@ -33,7 +33,8 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
 {
     LOG_DEBUG << "Terminal request refused: feature disabled, action="
               << commanderActionToString( request.action );
-    return terminalFailure( CommanderResultCode::ExecutionFailed, QStringLiteral( "feature_disabled" ),
+    return terminalFailure( CommanderResultCode::ExecutionFailed,
+                            QStringLiteral( "feature_disabled" ),
                             tr( "This build has no terminal inspection." ) );
 }
 
@@ -72,21 +73,21 @@ QString reasonFor( const terminal::Result& result )
 
 QVariantMap attachmentPayload( const terminal::AttachmentState& state )
 {
-    return { { QStringLiteral( "attachmentId" ), state.attachmentId },
-             { QStringLiteral( "lifecycle" ), terminal::lifecycleName( state.lifecycle ) },
-             { QStringLiteral( "complete" ), state.complete },
-             { QStringLiteral( "reason" ), state.reason },
-             { QStringLiteral( "revision" ), QString::number( state.revision ) },
-             { QStringLiteral( "connectionGeneration" ),
-               QString::number( state.epoch.generation ) },
-             { QStringLiteral( "columns" ), state.size.columns },
-             { QStringLiteral( "rows" ), state.size.rows },
-             // Bytes since the attachment started; not capture-file positions.
-             { QStringLiteral( "admittedBytes" ), QString::number( state.admittedBytes ) },
-             { QStringLiteral( "consumedBytes" ), QString::number( state.consumedBytes ) },
-             { QStringLiteral( "pendingBytes" ), QString::number( state.retainedBytes ) },
-             { QStringLiteral( "suppressedReplyBytes" ),
-               QString::number( state.suppressedReplyBytes ) } };
+    return {
+        { QStringLiteral( "attachmentId" ), state.attachmentId },
+        { QStringLiteral( "lifecycle" ), terminal::lifecycleName( state.lifecycle ) },
+        { QStringLiteral( "complete" ), state.complete },
+        { QStringLiteral( "reason" ), state.reason },
+        { QStringLiteral( "revision" ), QString::number( state.revision ) },
+        { QStringLiteral( "connectionGeneration" ), QString::number( state.epoch.generation ) },
+        { QStringLiteral( "columns" ), state.size.columns },
+        { QStringLiteral( "rows" ), state.size.rows },
+        // Bytes since the attachment started; not capture-file positions.
+        { QStringLiteral( "admittedBytes" ), QString::number( state.admittedBytes ) },
+        { QStringLiteral( "consumedBytes" ), QString::number( state.consumedBytes ) },
+        { QStringLiteral( "pendingBytes" ), QString::number( state.retainedBytes ) },
+        { QStringLiteral( "suppressedReplyBytes" ), QString::number( state.suppressedReplyBytes ) }
+    };
 }
 
 QVariantMap statePayload( const StreamSession& session, const QString& tabId )
@@ -95,8 +96,8 @@ QVariantMap statePayload( const StreamSession& session, const QString& tabId )
     const auto epoch = session.terminalEpoch();
     QVariantMap state{ { QStringLiteral( "supported" ), true },
                        { QStringLiteral( "tabId" ), tabId },
-                       { QStringLiteral( "mode" ), status.requested ? QStringLiteral( "inspect" )
-                                                                    : QStringLiteral( "log" ) },
+                       { QStringLiteral( "mode" ),
+                         status.requested ? QStringLiteral( "inspect" ) : QStringLiteral( "log" ) },
                        { QStringLiteral( "inputEnabled" ), false },
                        { QStringLiteral( "repliesSuppressed" ), true },
                        { QStringLiteral( "connected" ), session.isConnectionOpen() },
@@ -188,18 +189,21 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
                 tr( "set_terminal_mode accepts mode log or inspect; typing modes are not "
                     "available." ),
                 stateNow() );
+        // Back to the log only reduces what is shown, and must work after the connection has
+        // closed (the permission and the live identity end with it).
+        if ( fields.mode == QStringLiteral( "log" ) ) {
+            session->detachTerminal();
+            updateTerminalPresentation( crawler );
+            return commanderSuccess( {}, stateNow() );
+        }
         if ( auto failure = requireEpoch() )
             return *failure;
         if ( automated && !session->terminalStatus().automationPermitted )
-            return refused( { terminal::Status::InvalidRequest, 0,
-                              QStringLiteral( "permission_denied" ) } );
-        if ( fields.mode == QStringLiteral( "log" ) )
-            session->detachTerminal();
-        else {
-            const auto attached = session->attachTerminal();
-            if ( attached.status != terminal::Status::Ok )
-                return refused( attached );
-        }
+            return refused(
+                { terminal::Status::InvalidRequest, 0, QStringLiteral( "permission_denied" ) } );
+        const auto attached = session->attachTerminal();
+        if ( attached.status != terminal::Status::Ok )
+            return refused( attached );
         updateTerminalPresentation( crawler );
         return commanderSuccess( {}, stateNow() );
     }
@@ -227,7 +231,8 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
                                     stateNow() );
         if ( auto failure = requireEpoch() )
             return *failure;
-        const auto changed = session->setTerminalAutomationPermission( requested, *request.enabled );
+        const auto changed
+            = session->setTerminalAutomationPermission( requested, *request.enabled );
         if ( changed.status != terminal::Status::Ok )
             return refused( changed );
         updateTerminalPresentation( crawler );
@@ -237,56 +242,58 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
     case CommanderAction::GetTerminalScreen: {
         const auto status = session->terminalStatus();
         if ( !status.attachment )
-            return refused( { terminal::Status::InvalidRequest, 0,
-                              QStringLiteral( "not_attached" ) } );
+            return refused(
+                { terminal::Status::InvalidRequest, 0, QStringLiteral( "not_attached" ) } );
         const auto& attachment = *status.attachment;
         const int first = fields.firstCell.value_or( 0 );
         const int count = fields.cellCount.value_or( DefaultPageCells );
         if ( count < 1 || count > MaxPageCells )
-            return refused( { terminal::Status::InvalidRequest, 0, QStringLiteral( "page_limit" ) } );
+            return refused(
+                { terminal::Status::InvalidRequest, 0, QStringLiteral( "page_limit" ) } );
         // A continuation names the page it continues: attachment, generation and revision.
         const bool continuation = first > 0 || fields.revision || !fields.attachmentId.isEmpty();
         if ( continuation ) {
-            if ( fields.attachmentId.isEmpty() || !fields.connectionGeneration || !fields.revision )
-                return refused( { terminal::Status::InvalidRequest, 0,
-                                  QStringLiteral( "invalid_request" ) } );
+            if ( fields.attachmentId.isEmpty() || !fields.connectionGeneration || !fields.revision
+                 || *fields.revision == 0 )
+                return refused(
+                    { terminal::Status::InvalidRequest, 0, QStringLiteral( "invalid_request" ) } );
             if ( fields.attachmentId != attachment.attachmentId
                  || *fields.connectionGeneration != attachment.epoch.generation )
                 return refused( { terminal::Status::StaleGeneration, 0, {} } );
         }
         const auto page = session->terminalScreen( first, count, fields.revision.value_or( 0 ),
                                                    fields.attachmentId );
-        const bool incomplete = page.result.status == terminal::Status::ResourceLimit
-                                && !page.cells.isEmpty();
+        const bool incomplete
+            = page.result.status == terminal::Status::ResourceLimit && !page.cells.isEmpty();
         if ( page.result.status != terminal::Status::Ok && !incomplete )
             return refused( page.result );
         QVariantList cells;
         cells.reserve( page.cells.size() );
         for ( const auto& cell : page.cells )
             cells.append( cellPayload( cell ) );
-        QVariantMap payload{
-            { QStringLiteral( "attachmentId" ), attachment.attachmentId },
-            { QStringLiteral( "connectionGeneration" ),
-              QString::number( attachment.epoch.generation ) },
-            { QStringLiteral( "revision" ), QString::number( page.revision ) },
-            { QStringLiteral( "columns" ), page.size.columns },
-            { QStringLiteral( "rows" ), page.size.rows },
-            { QStringLiteral( "firstCell" ), page.firstCell },
-            { QStringLiteral( "nextCell" ), page.nextCell },
-            { QStringLiteral( "cursorRow" ), page.cursorRow },
-            { QStringLiteral( "cursorColumn" ), page.cursorColumn },
-            { QStringLiteral( "cursorVisible" ), page.cursorVisible },
-            { QStringLiteral( "alternateScreen" ), page.alternateScreen },
-            // A frozen incomplete screen is still readable, and says so.
-            { QStringLiteral( "complete" ), !incomplete },
-            { QStringLiteral( "reason" ), incomplete ? page.result.reason : QString() },
-            { QStringLiteral( "cells" ), cells } };
+        QVariantMap payload{ { QStringLiteral( "attachmentId" ), attachment.attachmentId },
+                             { QStringLiteral( "connectionGeneration" ),
+                               QString::number( attachment.epoch.generation ) },
+                             { QStringLiteral( "revision" ), QString::number( page.revision ) },
+                             { QStringLiteral( "columns" ), page.size.columns },
+                             { QStringLiteral( "rows" ), page.size.rows },
+                             { QStringLiteral( "firstCell" ), page.firstCell },
+                             { QStringLiteral( "nextCell" ), page.nextCell },
+                             { QStringLiteral( "cursorRow" ), page.cursorRow },
+                             { QStringLiteral( "cursorColumn" ), page.cursorColumn },
+                             { QStringLiteral( "cursorVisible" ), page.cursorVisible },
+                             { QStringLiteral( "alternateScreen" ), page.alternateScreen },
+                             // A frozen incomplete screen is still readable, and says so.
+                             { QStringLiteral( "complete" ), !incomplete },
+                             { QStringLiteral( "reason" ),
+                               incomplete ? page.result.reason : QString() },
+                             { QStringLiteral( "cells" ), cells } };
         const auto encoded = QJsonDocument( QJsonObject::fromVariantMap( payload ) )
                                  .toJson( QJsonDocument::Compact )
                                  .size();
         if ( encoded > MaxPageBytes )
-            return refused( { terminal::Status::ResourceLimit, 0,
-                              QStringLiteral( "page_byte_limit" ) } );
+            return refused(
+                { terminal::Status::ResourceLimit, 0, QStringLiteral( "page_byte_limit" ) } );
         return commanderSuccess( {}, payload );
     }
 
@@ -298,7 +305,7 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
 }
 
 CommanderResult MainWindow::runTerminalGuiRequest( CrawlerWidget* crawler,
-                                                  CommanderRequest request )
+                                                   CommanderRequest request )
 {
     // GUI controls use the same Commander route as automation; only this dispatcher sets the gui
     // origin, never a caller-serialized field.
