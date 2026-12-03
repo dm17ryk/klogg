@@ -818,16 +818,18 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK_FALSE( text.contains( "hunter2" ) );
     CHECK_FALSE( text.contains( "Pw4Cloud9" ) );
 
-    // A URL that does not parse (here a bad port) loses its credentials too.
+    // A URL that does not parse (here a bad port) loses its credentials too. Its own file: the
+    // one above is still open, and Windows does not let QSettings replace an open file.
+    const auto malformedPath = dir.filePath( QStringLiteral( "malformed.ini" ) );
     {
-        QSettings malformedStorage( withCredentials, QSettings::IniFormat );
+        QSettings malformedStorage( malformedPath, QSettings::IniFormat );
         auto malformed = localSettings( QStringLiteral( "http://user:Pw4Bad7@localhost:invalid/v1" ),
                                         Protocol::OpenAi );
         AiConfiguration configuration;
         configuration.setSettings( malformed );
         configuration.saveToStorage( malformedStorage );
     }
-    QFile malformedFile( withCredentials );
+    QFile malformedFile( malformedPath );
     REQUIRE( malformedFile.open( QIODevice::ReadOnly ) );
     const auto malformedText = malformedFile.readAll();
     CHECK_FALSE( malformedText.contains( "Pw4Bad7" ) );
