@@ -26,7 +26,7 @@ qint64 readBudgetFor( qint64 maxSendBytes )
 ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, quint64>>& ranges,
                       const LineReader& read, qint64 maxBytes )
 {
-    constexpr quint64 Chunk = 512;
+    constexpr quint64 MaxChunk = 512;
     ScopeLines result;
     result.kind = kind;
     for ( const auto& range : ranges ) {
@@ -34,13 +34,25 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
             result.totalLines += range.second - range.first + 1;
         }
     }
+    // A read materializes all its lines before the budget can be checked, so a read asks only
+    // for as many lines as the remaining budget holds at the longest line seen so far (one line
+    // to start with): a log of huge lines is read a few lines at a time, never 512 at once.
     qint64 bytes = 0;
+    qint64 longestLine = 0;
     for ( const auto& range : ranges ) {
-        for ( quint64 first = range.first; first <= range.second; first += Chunk ) {
-            const auto count = std::min( Chunk, range.second - first + 1 );
+        quint64 first = range.first;
+        while ( first <= range.second ) {
+            const auto remaining = maxBytes - bytes;
+            const auto fitting = longestLine == 0
+                                     ? quint64{ 1 }
+                                     : static_cast<quint64>( std::max<qint64>(
+                                           1, remaining / longestLine ) );
+            const auto count = std::min( { MaxChunk, fitting, range.second - first + 1 } );
             const auto texts = read( first, count );
             for ( size_t i = 0; i < texts.size(); ++i ) {
-                bytes += texts[ i ].toUtf8().size() + 1;
+                const auto lineBytes = static_cast<qint64>( texts[ i ].toUtf8().size() ) + 1;
+                longestLine = std::max( longestLine, lineBytes );
+                bytes += lineBytes;
                 if ( bytes > maxBytes ) {
                     return result;
                 }
@@ -49,6 +61,7 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
             if ( texts.size() < count ) {
                 break; // the source ended
             }
+            first += count;
         }
     }
     return result;

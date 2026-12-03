@@ -12,6 +12,7 @@
 
 #include <QAction>
 #include <QFile>
+#include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
@@ -254,8 +255,13 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     // Hidden, the panel follows no tab; shown again, it previews the tab that is current now.
     REQUIRE( dock->state().value( "previewTabId" ) == otherTabId );
     dock->hide();
+    auto* historyList = dock->findChild<QListWidget*>( "aiAskHistory" );
+    REQUIRE( historyList );
+    historyList->clear(); // as after a restart: nothing listed until the panel is shown
     tabs->setCurrentIndex( 0 );
     dock->show();
+    // Shown again, the panel lists the stored answers too.
+    REQUIRE( QTest::qWaitFor( [ & ] { return historyList->count() > 0; }, 5000 ) );
     REQUIRE( QTest::qWaitFor( [ & ] { return dock->state().value( "previewTabId" ) == tabId; },
                               5000 ) );
     CHECK_FALSE( dock->state().value( "summary" ).toString().contains( "other.log" ) );

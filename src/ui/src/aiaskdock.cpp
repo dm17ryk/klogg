@@ -141,11 +141,13 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
         }
     } );
     connect( &AiService::instance(), &AiService::historyChanged, this, &AiAskDock::entryChanged );
-    // While hidden the panel follows no tab: shown again, it previews the tab that is current
-    // now, so Send never targets the tab it showed before.
+    // While hidden the panel follows no tab: shown again (Tools > Ask AI, a context menu, a
+    // restored layout), it previews the tab that is current now, so Send never targets the tab
+    // it showed before, and lists the stored answers, including those of earlier sessions.
     connect( this, &QDockWidget::visibilityChanged, this, [ this ]( bool visible ) {
         if ( visible ) {
             refreshPreview();
+            refreshHistory();
         }
     } );
 }

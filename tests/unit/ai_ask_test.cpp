@@ -73,6 +73,35 @@ TEST_CASE( "ai ask reads the ranges of a scope up to a byte budget", "[ai]" )
     scope = readScope( scope::Tab, {}, readerOf( lines ), 100 );
     CHECK( scope.lines.empty() );
     CHECK( scope.totalLines == 0 );
+
+    // Huge lines are read a few at a time: what is read never goes far past the budget, because
+    // every read is sized from the longest line seen so far.
+    const std::vector<QString> huge( 512, QString( 100 * 1024, QLatin1Char( 'x' ) ) );
+    std::vector<quint64> requested;
+    const auto hugeReader = readerOf( huge );
+    const auto counting = [ & ]( quint64 first, quint64 count ) {
+        requested.push_back( count );
+        return hugeReader( first, count );
+    };
+    scope = readScope( scope::Tab, { { 0, 511 } }, counting, 400 * 1024 );
+    CHECK( scope.lines.size() == 3 ); // the fourth line crosses the budget
+    quint64 readLines = 0;
+    for ( const auto count : requested ) {
+        readLines += count;
+    }
+    CHECK( readLines <= 5 );
+    CHECK( requested.front() == 1 );
+
+    // Short lines still go in full chunks.
+    requested.clear();
+    const auto manyReader = readerOf( fileLines( 2000 ) );
+    const auto countingMany = [ & ]( quint64 first, quint64 count ) {
+        requested.push_back( count );
+        return manyReader( first, count );
+    };
+    scope = readScope( scope::Tab, { { 0, 1999 } }, countingMany, 1 << 20 );
+    CHECK( scope.lines.size() == 2000 );
+    CHECK( requested.size() < 10 );
 }
 
 TEST_CASE( "ai ask redaction rules", "[ai]" )
