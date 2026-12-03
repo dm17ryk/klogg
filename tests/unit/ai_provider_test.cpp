@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
@@ -616,6 +617,21 @@ TEST_CASE( "ai cut or oversized replies are errors, never parsed", "[ai]" )
     REQUIRE( ask() );
     CHECK( result->ok );
     CHECK( result->text == QStringLiteral( "OK" ) );
+}
+
+TEST_CASE( "ai credential store needs a reachable D-Bus session on Linux", "[ai]" )
+{
+    QTemporaryDir runtime;
+    REQUIRE( runtime.isValid() );
+    // No address and no user bus socket: a container or a headless box.
+    CHECK_FALSE( sessionBusReachable( {}, {} ) );
+    CHECK_FALSE( sessionBusReachable( QStringLiteral( "  " ), runtime.path() ) );
+    CHECK( sessionBusReachable( QStringLiteral( "unix:path=/run/user/1000/bus" ), {} ) );
+    {
+        QFile socket( runtime.filePath( QStringLiteral( "bus" ) ) );
+        REQUIRE( socket.open( QIODevice::WriteOnly ) );
+    }
+    CHECK( sessionBusReachable( {}, runtime.path() ) );
 }
 
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )

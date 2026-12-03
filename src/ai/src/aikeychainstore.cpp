@@ -2,6 +2,8 @@
 // session's memory as the fallback when that store cannot be used.
 #include "aisettings.h"
 
+#include <QFileInfo>
+
 #include <qtkeychain/keychain.h>
 
 namespace cilogg::ai {
@@ -114,12 +116,30 @@ private:
     };
     static std::shared_ptr<State> processState()
     {
-        static const auto state = std::make_shared<State>();
+        static const auto state = [] {
+            auto created = std::make_shared<State>();
+#if defined( Q_OS_UNIX ) && !defined( Q_OS_MACOS ) && !defined( Q_OS_ANDROID )
+            // QtKeychain counts a loadable libsecret as a store, but the Secret Service and KWallet
+            // both need a D-Bus session; without one every read fails as an "other" error and a
+            // keyless local endpoint could never be asked (headless Linux, containers).
+            created->unusable = !sessionBusReachable(
+                qEnvironmentVariable( "DBUS_SESSION_BUS_ADDRESS" ),
+                qEnvironmentVariable( "XDG_RUNTIME_DIR" ) );
+#endif
+            return created;
+        }();
         return state;
     }
     std::shared_ptr<State> state_ = processState();
 };
 } // namespace
+
+bool sessionBusReachable( const QString& busAddress, const QString& runtimeDir )
+{
+    // An explicit address, or the systemd user bus socket every modern desktop session has.
+    return !busAddress.trimmed().isEmpty()
+           || ( !runtimeDir.isEmpty() && QFileInfo::exists( runtimeDir + QStringLiteral( "/bus" ) ) );
+}
 
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {
