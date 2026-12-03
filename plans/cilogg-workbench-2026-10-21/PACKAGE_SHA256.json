@@ -18,7 +18,7 @@
   "MASTER_GUIDE.md": "2b7a7747d82191f538222fb2e0febc96d640c410fe9152dc9d0d20520f9fd708",
   "MERGE_MAP.md": "52cfdc2b6fec1959a3a25a4f69e33f61da48ba315d1ca5e541e673902f4a60fa",
   "PLAN_VALIDATION.json": "8e9ede31f27b8f2a0e70a61029d011344882ade813cc8cdfd4d5114c4cf7ccfe",
-  "PROGRESS.json": "8f58ea26d00d9318d47f989b53830a132e9cd1b9d8c5f9e4582213b46d296298",
+  "PROGRESS.json": "752d99904467046255fb92280699ea7f76f4c734924ccef63815a0bfb1aec205",
   "PUBLIC_TRACKING.md": "f3e8f552148dac17de6e003e5227589ae6f2e00b7ed903a6b670e4f105a88b7c",
   "README.md": "4228dd91aa9a3d63f9b5eb622e361d9d05239f6cc092a95e919a5722a5308c39",
   "REFERENCES.md": "10a8e9edbdfa86a6ca1fe48d17320bc5c783e8f6a5078e38e46bbc95178a164b",
@@ -36,6 +36,7 @@
   "slices/UT00a-terminal-baseline.md": "d457a4172a3c1f1eb056c7e283dedcaa58a2f716cae3ab61e498777dcd2ff5a4",
   "slices/UT01a-terminal-model.md": "7fac239a723bb0e5933423208e6f416a5bb00af0148dc6e1981e12aace6260d5",
   "slices/UT02a-terminal-owner-attachment.md": "b73c91ce681f2d690f74c759f74e1f143c000dcb5b132962a2dd0ee9773c1d22",
+  "slices/UT03a-armed-direct-input.md": "0cf9884dfe760f67618ad1ff24232d88bb7ea35c5f74d12d890c0194dd38d7dd",
   "tasks/A01.md": "7a240384545b5474bb75304c14b590c11b1153ca32736f9a81bb2e522cf13958",
   "tasks/A02.md": "24effe81cf3cc72eb7cfabdc87d6ed820e940a0e742d46637f32f031bac7db0a",
   "tasks/A03.md": "8312d8d4bf8784a8ced5b97cb78a2c001dde06ec2b7752ea98d75a7a3da66b8b",
@@ -165,6 +166,5 @@
   "tasks/V16.md": "6c81c1c22624b861c992518837588bf95350d7b5c534bfbf84d26adef391aa93",
   "tasks/V17.md": "b6ca65bf44000054e3a23b2b0b3eb84185ceb1166b5cf9d6b257e8d54f4aea53",
   "tasks/V18.md": "c5925cbead1448dcd0f76d9765e401df9e40c200c648156bcd8431827d4d11b8",
-  "validate_plan.py": "730101484958265858fadf21ccf539cf74958896945c3e568d785b6c27e4300f",
-  "slices/UT03a-armed-direct-input.md": "eee7b9b6c56134218ff8d4bbcaf17f4f0d1ffb9ba5a152cdd0e9e66939fc57e4"
+  "validate_plan.py": "730101484958265858fadf21ccf539cf74958896945c3e568d785b6c27e4300f"
 }
