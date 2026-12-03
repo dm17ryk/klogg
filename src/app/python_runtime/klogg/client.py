@@ -1168,9 +1168,10 @@ class Application:
                         connection_generation: Union[int, str], tab_id: Optional[str] = None,
                         window_index: Optional[int] = None,
                         tab_index: Optional[int] = None) -> Dict[str, Any]:
-        """Resize the terminal screen (1 to 1000 columns, 1 to 500 rows)."""
+        """Resize the terminal screen (1 to 1000 columns, 1 to 500 rows). The values go to
+        Commander unchanged, so a fraction is refused as through the CLI and MCP."""
         return _get_client().command("resize_terminal", **self._terminal_request(
-            tab_id, window_index, tab_index, columns=int(columns), rows=int(rows),
+            tab_id, window_index, tab_index, columns=columns, rows=rows,
             endpoint_id=endpoint_id, connection_generation=connection_generation))
 
     def set_terminal_automation_permission(self, enabled: bool, *, endpoint_id: str,
