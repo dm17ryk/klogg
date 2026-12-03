@@ -944,17 +944,49 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
                 self.session.evaluate(request())
         self.assertEqual(self.session.failure_details()["diagnostics"], "this request's error")
 
-        # text2pcap fails without writing anything: no TShark text is shown for it.
-        def failing(arguments, deadline):
-            raise wire.ProofError("engine_failure")
+        # text2pcap fails while TShark writes something: only text2pcap's own text is shown, and
+        # none of TShark's when text2pcap wrote nothing.
+        for tool_text, shown in ((b"text2pcap said this\n", "text2pcap said this"), (b"", "")):
+            with self.subTest(tool_text=tool_text):
+                def failing(arguments, deadline):
+                    self.session.engine.buffers[1].extend(b"tshark text during the bridge\n")
+                    self.session.tool_diagnostics = tool_text
+                    raise wire.ProofError("engine_failure")
+
+                with patch.object(self.session, "start"), \
+                        patch.object(self.session, "command", side_effect=failing):
+                    with self.assertRaisesRegex(wire.ProofError, "engine_failure"):
+                        self.session.evaluate(request(id="two"))
+                details = self.session.failure_details()
+                self.assertEqual(details["stage"], "bridge")
+                self.assertEqual(details["diagnostics"], shown)
+
+    def test_a_lua_error_just_before_the_requests_mark_is_still_shown(self):
+        # Review of #285: check() fails on a Lua error anywhere in the session's stderr; one that
+        # arrived just before this request began is the one that failed it, and is shown.
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(b"Lua: Error during loading:\nlate.lua:4\n")]
+
+            def packet(self, deadline):
+                raise wire.ProofError("lua_failure")
+
+        self.session.engine = Engine()
+        self.addCleanup(setattr, self.session, "engine", None)
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
 
         with patch.object(self.session, "start"), \
-                patch.object(self.session, "command", side_effect=failing):
-            with self.assertRaisesRegex(wire.ProofError, "engine_failure"):
-                self.session.evaluate(request(id="two"))
-        details = self.session.failure_details()
-        self.assertEqual(details["stage"], "bridge")
-        self.assertEqual(details["diagnostics"], "")
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request())
+        self.assertEqual(self.session.failure_details()["diagnostics"],
+                         "Lua: Error during loading:\nlate.lua:4")
 
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
         self.assertEqual(worker.diagnostic_tail(b""), "")

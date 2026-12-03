@@ -820,7 +820,13 @@ class PreviewWorker:
         engine = b""
         if self.engine is not None and self.stage != STAGES[1]:
             with self.engine.condition:
-                engine = bytes(self.engine.buffers[1][self.engine_mark:])
+                whole = bytes(self.engine.buffers[1])
+            engine = whole[self.engine_mark:]
+            # EngineProcess.check() fails on a Lua error anywhere in the session's stderr; one that
+            # arrived just before this request's mark is still the one that failed it.
+            lowered = whole.lower()
+            if not engine.strip() and (b"lua error" in lowered or b"error during loading" in lowered):
+                engine = whole
         return {
             "stage": self.stage,
             "timings": timings,
