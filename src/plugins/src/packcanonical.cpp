@@ -289,8 +289,11 @@ QString inlineStepError( const QJsonObject& step )
         }
         return digit;
     };
-    if ( step.contains( "action_id" ) || step.contains( "pack_action" ) ) {
-        return QStringLiteral( "that also names an action" );
+    // The saved-action fields (its id, its pack name, its parameter bindings) mean nothing to an
+    // inline step, which CILogg would read without them (Codex review of #277).
+    if ( step.contains( "action_id" ) || step.contains( "pack_action" )
+         || step.contains( "parameters" ) ) {
+        return QStringLiteral( "that also has a saved action's fields" );
     }
     const auto action = step.value( "action" );
     if ( !action.isObject() ) {
