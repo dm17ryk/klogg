@@ -2071,6 +2071,34 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         CHECK( firstValue( third ) == "none" );
         CHECK( worker() == started.data() );
     }
+    SECTION( "a Lua error answered after the deadline reaches the next request, with its details" )
+    {
+        // Review of #285: the late answer was dropped when it was a failure, so the Lua error was
+        // never shown and every preview started TShark cold again.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "lua_details" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "lua-first", 300 ).value( "reason" ) == "engine_starting" );
+        // A request made meanwhile waits and gets the engine's failure, with its details.
+        const auto waited = evaluateOn( &channel, "lua-waited", 10000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "lua_failure" );
+        CHECK( waited.value( "stage" ) == "session_start" );
+        CHECK( waited.value( "diagnostics" ).toString().endsWith( "same description" ) );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+        // No request waiting: the owner's next request gets it, once, without a new start.
+        CHECK( evaluateOn( &channel, "lua-again", 300 ).value( "reason" ) == "engine_starting" );
+        REQUIRE( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 10000 ) );
+        const auto kept = evaluateOn( &channel, "lua-kept", 10000 );
+        INFO( QJsonDocument::fromVariant( kept ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( kept.value( "reason" ) == "lua_failure" );
+        CHECK( kept.value( "timings" ).toMap().value( "startMs" ).toInt() == 11400 );
+        CHECK( worker() == nullptr );
+        // The request after that tries again.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        CHECK( evaluateOn( &channel, "lua-retry", 10000 ).value( "state" ) == "completed" );
+    }
     SECTION( "a deadline before the worker process started still sends its request" )
     {
         // Review of #285: the deadline came before the process had started (its `started` is

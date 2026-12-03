@@ -801,16 +801,19 @@ class PreviewWorker:
         self.processes.append(self.engine)
 
     def enter(self, stage):
-        """Ends the current stage's time and begins `stage` (#268)."""
+        """Ends the current stage's time, added to that stage's total, and begins `stage` (#268).
+        A stage can come back: a cold session's first packet is still its start."""
         now = time.monotonic()
-        self.timings[STAGE_TIMINGS[self.stage]] = int((now - self.stage_started) * 1000)
+        key = STAGE_TIMINGS[self.stage]
+        self.timings[key] = self.timings.get(key, 0) + int((now - self.stage_started) * 1000)
         self.stage, self.stage_started = stage, now
 
     def failure_details(self):
         """The stage a failed request was in, the stages' times up to the failure and the end of
         what TShark (or the tool that failed) wrote to stderr (#268)."""
         timings = dict(self.timings)
-        timings[STAGE_TIMINGS[self.stage]] = int((time.monotonic() - self.stage_started) * 1000)
+        key = STAGE_TIMINGS[self.stage]
+        timings[key] = timings.get(key, 0) + int((time.monotonic() - self.stage_started) * 1000)
         engine = b""
         if self.engine is not None:
             with self.engine.condition:
@@ -859,12 +862,17 @@ class PreviewWorker:
         if not capture.is_file() or capture.stat().st_size > PAYLOAD_LIMIT + 65536:
             raise ProofError("bridge_output_limit")
         header, record = capture_record(capture.read_bytes())
-        self.enter(STAGES[2])
+        # TShark loads its Lua while it reads its first packet: on a cold session that wait (and a
+        # Lua error it reports) belongs to the session's start, not to the decode (review of #285).
+        first_packet = self.timings.get("coldStart", False)
+        self.enter(STAGES[0] if first_packet else STAGES[2])
         if not getattr(self, "header_written", False):
             record = header + record
             self.header_written = True
         write_before(self.engine.process.stdin, record, deadline)
         data, bytes_cut = self.engine.packet(deadline)
+        if first_packet:
+            self.enter(STAGES[2])
         packets, items_cut = normalize_pdml_prefix(
             data, node_limit=PDML_NODE_LIMIT, depth_limit=PDML_DEPTH_LIMIT, whole=not bytes_cut
         )

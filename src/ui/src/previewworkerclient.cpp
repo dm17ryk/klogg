@@ -422,7 +422,22 @@ public:
                                            response.value( "timings" ).toMap() ) )
                             .toJson( QJsonDocument::Compact );
             if ( !survived ) {
+                // The engine failed while it started (a Lua error, review of #285). Its failure,
+                // with its stage, times and diagnostics, goes to the request that waited for it,
+                // or else to the owner's next request, so that the user sees why, instead of a
+                // new cold start that ends the same way.
+                auto failed = pool_->failure( response.value( "reason" ).toString() );
+                for ( const auto* key : { "stage", "timings", "diagnostics" } ) {
+                    if ( response.contains( key ) )
+                        failed.insert( key, response.value( key ) );
+                }
+                auto done = std::move( completion );
+                completion = {};
+                if ( !done && owner )
+                    pool_->lateFailures_.append( { owner, failed } );
                 retire( "worker_failure" );
+                if ( done )
+                    done( std::move( failed ) );
                 return;
             }
             warm = true;
@@ -559,6 +574,24 @@ void PreviewWorkerClient::submit( QObject* owner, const QVariantMap& fields,
                                                                      : "invalid_timeout" ) );
         return;
     }
+    // The failure an engine of this owner's answered late while it started (review of #285):
+    // this request gets it once, with its details, instead of another cold start.
+    for ( auto late = lateFailures_.begin(); late != lateFailures_.end(); ) {
+        if ( !late->first ) {
+            late = lateFailures_.erase( late );
+            continue;
+        }
+        if ( late->first == owner ) {
+            auto failed = late->second;
+            lateFailures_.erase( late );
+            LOG_INFO << "Preview worker gives the failure it answered while starting backend="
+                     << backend_.name << " request=" << id
+                     << " reason=" << failed.value( "reason" ).toString();
+            done( std::move( failed ) );
+            return;
+        }
+        ++late;
+    }
     Session* selected = nullptr;
     QList<Session*> warm;
     for ( auto* session : sessions_ ) {
@@ -576,7 +609,11 @@ void PreviewWorkerClient::submit( QObject* owner, const QVariantMap& fields,
         std::sort( warm.begin(), warm.end(),
                    []( Session* a, Session* b ) { return a->used < b->used; } );
         const auto idle
-            = std::find_if( warm.begin(), warm.end(), []( Session* s ) { return !s->completion; } );
+            = std::find_if( warm.begin(), warm.end(), []( Session* s ) {
+                  // A worker still starting (its request ended at its deadline) is not idle
+                  // (review of #285): evicting it would start the next request cold again.
+                  return !s->completion && !s->detached;
+              } );
         if ( idle == warm.end() ) {
             done( failure( "preview_busy" ) );
             return;
@@ -608,6 +645,8 @@ QString PreviewWorkerClient::cancel( const QString& id, const QString& reason )
 }
 void PreviewWorkerClient::reset()
 {
+    // New settings may have fixed the Lua: a failure kept from before is not given.
+    lateFailures_.clear();
     const auto sessions = sessions_;
     for ( auto* session : sessions )
         session->retire( "configuration_changed" );

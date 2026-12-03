@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <QJsonObject>
+#include <QList>
 #include <QObject>
+#include <QPair>
+#include <QPointer>
 #include <QStringList>
 #include <QVariantMap>
 #include <functional>
@@ -73,5 +76,8 @@ private:
     int startTimeoutMs() const;
     Backend backend_;
     QList<Session*> sessions_;
+    // Review of #285: the failure a worker answered after its starting request had ended at its
+    // deadline (a Lua error while TShark started), for the owner's next request, once.
+    QList<QPair<QPointer<QObject>, QVariantMap>> lateFailures_;
     quint64 clock_ = 0;
 };

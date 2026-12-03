@@ -287,7 +287,10 @@ far longer than a decode on a warm one: 11 s were measured on a busy computer
 budget) inside the worker. When the request's own budget ends first, it fails
 with `engine_starting` (Automatic shows the JSON preview) while the session
 goes on starting; its late answer is dropped, and the next request finds it
-warm. A request made while it starts waits for it. A session that has not
+warm. A request made while it starts waits for it. When the late answer is
+itself a failure (a Lua error while TShark started), the request that waited
+gets it, or else the owner's next request does, once, with its details, rather
+than another cold start that would end the same way. A session that has not
 answered within the start budget is ended (`start_timeout`) and the next
 request starts a new one. `CILOGG_PREVIEW_START_TIMEOUT_MS` (0 to 60000; 0
 turns it off) sets another start budget. A failed TShark/Lua result, and a JSON

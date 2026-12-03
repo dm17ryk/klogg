@@ -864,6 +864,46 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
         self.assertTrue(response["timings"]["coldStart"])
         self.assertEqual(response["diagnostics"], "Lua: Error during loading:\nbad.lua:1: syntax")
 
+    def test_a_lua_error_on_a_cold_sessions_first_packet_belongs_to_its_start(self):
+        # Review of #285: TShark loads its -X Lua while it reads the first packet, so a Lua load
+        # error surfaces there; on a cold session that wait is still the session's start.
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(b"Lua: Error during loading:\nbad.lua:1\n")]
+
+            def packet(self, deadline):
+                time.sleep(0.05)
+                raise wire.ProofError("lua_failure")
+
+        def start(profile, deadline):
+            self.session.engine = Engine()
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
+
+        with patch.object(self.session, "start", side_effect=start), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request())
+        details = self.session.failure_details()
+        self.assertEqual(details["stage"], "session_start")
+        self.assertTrue(details["timings"]["coldStart"])
+        self.assertGreaterEqual(details["timings"]["startMs"], 50)
+        self.assertNotIn("decodeMs", details["timings"])
+        self.assertEqual(details["diagnostics"], "Lua: Error during loading:\nbad.lua:1")
+        # Warm, the same failure is the decode's.
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request(id="two"))
+        self.assertEqual(self.session.failure_details()["stage"], "decode")
+        self.session.engine = None
+
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
         self.assertEqual(worker.diagnostic_tail(b""), "")
         text = worker.diagnostic_tail(b"x" * 10000)
