@@ -800,7 +800,7 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
         QSettings credentialStorage( withCredentials, QSettings::IniFormat );
         auto risky = localSettings( QStringLiteral( "http://user:hunter2@localhost:8000/v1" ),
                                     Protocol::OpenAi );
-        risky.cloudBaseUrl = QStringLiteral( "https://me:secret@api.anthropic.com" );
+        risky.cloudBaseUrl = QStringLiteral( "https://me:Pw4Cloud9@api.anthropic.com" );
         AiConfiguration configuration;
         configuration.setSettings( risky );
         configuration.saveToStorage( credentialStorage );
@@ -809,7 +809,7 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     REQUIRE( file.open( QIODevice::ReadOnly ) );
     const auto text = file.readAll();
     CHECK_FALSE( text.contains( "hunter2" ) );
-    CHECK_FALSE( text.contains( "secret" ) );
+    CHECK_FALSE( text.contains( "Pw4Cloud9" ) );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 
