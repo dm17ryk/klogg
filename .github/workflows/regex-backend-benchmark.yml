@@ -95,6 +95,25 @@ jobs:
             if (-not $grep) { throw "no cilogg_grep.exe in the $side portable zip" }
             "GREP_$($side.ToUpper())=$($grep.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           }
+      - name: Smoke-test both builds
+        # One short run of each cilogg_grep before the long ones, so a build that cannot start
+        # fails here with its exit code and error output (#293).
+        shell: bash
+        run: |
+          printf 'smoke ERROR line\nother line\n' > smoke.log
+          python - <<'EOF'
+          import os, subprocess, sys
+          failed = False
+          for side in ("OLD", "NEW"):
+              grep = os.environ[f"GREP_{side}"]
+              result = subprocess.run([grep, "-e", "ERROR", "smoke.log"], capture_output=True, text=True)
+              if result.returncode != 0 or "smoke ERROR line" not in result.stdout:
+                  print(f"::error::cilogg_grep ({side.lower()}) failed the smoke run: exit {result.returncode}")
+                  print(result.stdout)
+                  print(result.stderr)
+                  failed = True
+          sys.exit(1 if failed else 0)
+          EOF
       - name: Generate the log
         shell: bash
         run: python scripts/benchmarks/regex_backend_benchmark.py generate --output bench.log --rows "${{ inputs.rows }}"
