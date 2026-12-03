@@ -3,6 +3,7 @@
 #include "streamsession_testaccess.h"
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QTest>
 #include <algorithm>
 #include <atomic>
