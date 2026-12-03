@@ -50,6 +50,8 @@ struct SerialWriteEnvelope {
     WriteOffer offer;
     ActionWriteStamp stamp;
     qint64 deadlineNs;
+    // UT03a typed terminal input: no Actions stamp applies and nothing is captured or published.
+    bool manual = false;
 };
 enum class UnsubmittedReason { None, PolicyChanged, DeadlineExceeded, Closing };
 struct BackendWriteSnapshot {

@@ -72,10 +72,18 @@ public:
 #ifdef KLOGG_ENABLE_TERMINAL
     // UT02a read-only terminal inspection of the received bytes. Presentation only: none of
     // these send bytes, change capture settings or open/close the connection.
+    // UT03a armed input. Arming waits for the writer's mode change: in-flight work resolves first.
+    enum class TerminalInputState { Disarmed, Arming, Armed, Disarming };
+    static QString terminalInputStateName( TerminalInputState state );
     struct TerminalStatus {
         bool requested = false;
         bool automationPermitted = false;
         std::optional<terminal::AttachmentState> attachment;
+        TerminalInputState inputState = TerminalInputState::Disarmed;
+        bool inputPermitted = false;
+        QString lastInputRefusal;
+        // Typed bytes still queued when input was disarmed; they were not sent.
+        quint64 discardedInputBytes = 0;
     };
     // Attach to the open connection from now on (no earlier history). Idempotent for the current
     // connection; reattaches with a fresh screen after a reconnect until detached.
@@ -94,6 +102,21 @@ public:
                                      bool automated );
     // The permission is never saved and ends with the connection or the attachment.
     terminal::Result setTerminalAutomationPermission( const terminal::Epoch& epoch, bool enabled );
+    // Input operations of the attached terminal. `automated` requests need the runtime input
+    // permission, which only the GUI grants; it is never saved and ends with the connection, the
+    // attachment, or the permission's revocation (which also disarms). Typed bytes are private:
+    // no capture line, no dataTransmitted, and the writer drops them once their write retired.
+    terminal::Result setTerminalInput( const terminal::Epoch& epoch, bool enabled, bool automated );
+    terminal::Result setTerminalInputPermission( const terminal::Epoch& epoch, bool enabled );
+    // UTF-8 text as typed (control characters included). Needs the armed state.
+    terminal::Result sendTerminalText( const terminal::Epoch& epoch, const QString& text,
+                                       bool automated );
+    terminal::Result sendTerminalKey( const terminal::Epoch& epoch, terminal::Key key, bool shift,
+                                      bool control, bool alt, bool automated );
+    // One write: line ends become CR, then the model adds bracketed-paste markers when the device
+    // enabled them. More than one line needs `confirmMultiline`; too long a paste is refused.
+    terminal::Result pasteTerminalText( const terminal::Epoch& epoch, const QString& text,
+                                        bool confirmMultiline, bool automated );
 #endif
 
 public Q_SLOTS:
@@ -165,10 +188,23 @@ private:
                              const QString& reason );
     void advanceTerminalRx();
     void notifyTerminalChanged();
+    terminal::Result checkTerminalInput( const terminal::Epoch& epoch, bool automated,
+                                         bool requireArmed );
+    terminal::Result refuseTerminalInput( terminal::Status status, const char* reason );
+    terminal::Result submitTerminalInput( const QByteArray& bytes );
+    // Moves the writer's mode towards the wanted input state; called whenever writes advance.
+    void reconcileTerminalInput();
+    void revokeTerminalInput( const char* reason );
+    TerminalInputState terminalInputState() const;
     std::unique_ptr<terminal::TerminalController> terminal_;
     terminal::Size terminalSize_;
     bool terminalRequested_ = false;
     bool terminalAutomationPermitted_ = false;
+    bool terminalInputWanted_ = false;
+    bool terminalInputPermitted_ = false;
+    QString lastInputRefusal_;
+    quint64 discardedInputBytes_ = 0;
+    TerminalInputState notifiedInputState_ = TerminalInputState::Disarmed;
     bool terminalAdvanceScheduled_ = false;
     bool terminalNotificationPending_ = false;
 #endif
@@ -191,6 +227,10 @@ private:
         bool offered = false;
         bool finalizationQueued = false;
         bool failurePublished = false;
+        // UT03a: typed terminal input. No Actions stamp applies, and its bytes are private.
+        bool manual = false;
+        // An automated write that arming the terminal input cancelled; reported once.
+        bool cancelledByInput = false;
     };
     QHash<QString, WriteMetadata> writeMetadata_;
     cilogg::communication::SerialWriteEnvelopePtr currentOffer_;

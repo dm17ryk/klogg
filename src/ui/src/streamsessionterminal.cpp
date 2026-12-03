@@ -59,6 +59,10 @@ StreamSession::TerminalStatus StreamSession::terminalStatus() const
     status.automationPermitted = terminalAutomationPermitted_;
     if ( terminal_ )
         status.attachment = terminal_->state();
+    status.inputState = terminalInputState();
+    status.inputPermitted = terminalInputPermitted_;
+    status.lastInputRefusal = lastInputRefusal_;
+    status.discardedInputBytes = discardedInputBytes_;
     return status;
 }
 
@@ -122,6 +126,8 @@ void StreamSession::detachTerminal()
 {
     terminalRequested_ = false;
     terminalAutomationPermitted_ = false;
+    // Input belongs to the attachment: leaving it (also by switching to the log) disarms.
+    revokeTerminalInput( "detached" );
     if ( terminal_ ) {
         if ( terminal_->state().epoch == terminalEpoch() )
             detachWorkerTerminal();
@@ -135,6 +141,9 @@ void StreamSession::detachTerminal()
 void StreamSession::closeTerminalAttachment()
 {
     terminalAutomationPermitted_ = false;
+    // The writer of this connection closes too and returns to Automatic.
+    terminalInputWanted_ = false;
+    terminalInputPermitted_ = false;
     if ( terminal_ )
         terminal_->close( terminal_->state().epoch );
     notifyTerminalChanged();
@@ -284,4 +293,152 @@ Result StreamSession::setTerminalAutomationPermission( const terminal::Epoch& ep
              static_cast<unsigned long long>( epoch.generation ), enabled );
     notifyTerminalChanged();
     return {};
+}
+
+// --- UT03a armed input ---
+QString StreamSession::terminalInputStateName( TerminalInputState state )
+{
+    switch ( state ) {
+    case TerminalInputState::Arming:
+        return QStringLiteral( "arming" );
+    case TerminalInputState::Armed:
+        return QStringLiteral( "armed" );
+    case TerminalInputState::Disarming:
+        return QStringLiteral( "disarming" );
+    case TerminalInputState::Disarmed:
+        break;
+    }
+    return QStringLiteral( "disarmed" );
+}
+
+StreamSession::TerminalInputState StreamSession::terminalInputState() const
+{
+    if ( !writer_ || !connectionOpen_ )
+        return TerminalInputState::Disarmed;
+    const auto state = writer_->state();
+    const auto mode = state.pendingMode ? *state.pendingMode : state.mode;
+    const bool manual = mode == cilogg::communication::WriteMode::ManualArmed;
+    if ( state.pendingMode )
+        return manual ? TerminalInputState::Arming : TerminalInputState::Disarming;
+    if ( manual )
+        return terminalInputWanted_ ? TerminalInputState::Armed : TerminalInputState::Disarming;
+    return terminalInputWanted_ ? TerminalInputState::Arming : TerminalInputState::Disarmed;
+}
+
+void StreamSession::revokeTerminalInput( const char* reason )
+{
+    terminalInputWanted_ = false;
+    terminalInputPermitted_ = false;
+    qCDebug( sessionTerminalLog, "decision=input_revoked reason=%s", reason );
+    if ( writer_ && connectionOpen_ && !stopping_ )
+        driveWrites();
+    notifyTerminalChanged();
+}
+
+Result StreamSession::refuseTerminalInput( Status status, const char* reason )
+{
+    lastInputRefusal_ = QString::fromLatin1( reason );
+    qCDebug( sessionTerminalLog, "decision=input_refused reason=%s", reason );
+    notifyTerminalChanged();
+    return failure( status, reason );
+}
+
+Result StreamSession::checkTerminalInput( const terminal::Epoch& epoch, bool automated,
+                                          bool requireArmed )
+{
+    if ( !connectionOpen_ || stopping_ || !writer_ || epoch != terminalEpoch() )
+        return refuseTerminalInput( Status::StaleGeneration, "stale_generation" );
+    if ( automated && !terminalInputPermitted_ )
+        return refuseTerminalInput( Status::InvalidRequest, "permission_denied" );
+    if ( !terminal_ || terminal_->state().epoch != epoch
+         || ( terminal_->state().lifecycle != terminal::Lifecycle::Attaching
+              && terminal_->state().lifecycle != terminal::Lifecycle::Attached ) )
+        return refuseTerminalInput( Status::InvalidRequest, "not_attached" );
+    if ( requireArmed && terminalInputState() != TerminalInputState::Armed )
+        return refuseTerminalInput( Status::InvalidRequest, "not_armed" );
+    return {};
+}
+
+Result StreamSession::setTerminalInput( const terminal::Epoch& epoch, bool enabled, bool automated )
+{
+    if ( enabled ) {
+        const auto checked = checkTerminalInput( epoch, automated, false );
+        if ( checked.status != Status::Ok )
+            return checked;
+    }
+    else if ( !connectionOpen_ || epoch != terminalEpoch() )
+        return refuseTerminalInput( Status::StaleGeneration, "stale_generation" );
+    else if ( automated && !terminalInputPermitted_ )
+        return refuseTerminalInput( Status::InvalidRequest, "permission_denied" );
+    if ( enabled && !terminalInputWanted_ )
+        discardedInputBytes_ = 0;
+    terminalInputWanted_ = enabled;
+    qCDebug( sessionTerminalLog, "decision=input_%s generation=%llu automated=%d",
+             enabled ? "arm" : "disarm", static_cast<unsigned long long>( epoch.generation ),
+             automated );
+    driveWrites();
+    notifyTerminalChanged();
+    return {};
+}
+
+Result StreamSession::setTerminalInputPermission( const terminal::Epoch& epoch, bool enabled )
+{
+    if ( !connectionOpen_ || epoch != terminalEpoch() )
+        return refuseTerminalInput( Status::StaleGeneration, "stale_generation" );
+    if ( !enabled ) {
+        // Revoking the permission also disarms.
+        revokeTerminalInput( "permission_revoked" );
+        return {};
+    }
+    terminalInputPermitted_ = true;
+    qCDebug( sessionTerminalLog, "decision=input_permission generation=%llu enabled=1",
+             static_cast<unsigned long long>( epoch.generation ) );
+    notifyTerminalChanged();
+    return {};
+}
+
+Result StreamSession::sendTerminalText( const terminal::Epoch& epoch, const QString& text,
+                                        bool automated )
+{
+    const auto checked = checkTerminalInput( epoch, automated, true );
+    if ( checked.status != Status::Ok )
+        return checked;
+    const auto bytes = text.toUtf8();
+    if ( bytes.size() > terminal::TerminalEmulator::MaxReplyBytes - 32 )
+        return refuseTerminalInput( Status::ResourceLimit, "paste_limit" );
+    return submitTerminalInput( bytes );
+}
+
+Result StreamSession::sendTerminalKey( const terminal::Epoch& epoch, terminal::Key key, bool shift,
+                                       bool control, bool alt, bool automated )
+{
+    const auto checked = checkTerminalInput( epoch, automated, true );
+    if ( checked.status != Status::Ok )
+        return checked;
+    const auto encoded = terminal_->encodeKey( key, shift, control, alt );
+    if ( encoded.result.status != Status::Ok || encoded.bytes.isEmpty() )
+        return refuseTerminalInput( Status::InvalidRequest, "invalid_request" );
+    return submitTerminalInput( encoded.bytes );
+}
+
+Result StreamSession::pasteTerminalText( const terminal::Epoch& epoch, const QString& text,
+                                         bool confirmMultiline, bool automated )
+{
+    const auto checked = checkTerminalInput( epoch, automated, true );
+    if ( checked.status != Status::Ok )
+        return checked;
+    QString normalized = text;
+    normalized.replace( QStringLiteral( "\r\n" ), QStringLiteral( "\r" ) );
+    normalized.replace( QLatin1Char( '\n' ), QLatin1Char( '\r' ) );
+    const auto lineEnd = normalized.indexOf( QLatin1Char( '\r' ) );
+    if ( lineEnd >= 0 && lineEnd < normalized.size() - 1 && !confirmMultiline )
+        return refuseTerminalInput( Status::InvalidRequest, "multiline_confirmation_required" );
+    if ( normalized.toUtf8().size() > terminal::TerminalEmulator::MaxReplyBytes - 32 )
+        return refuseTerminalInput( Status::ResourceLimit, "paste_limit" );
+    const auto encoded = terminal_->encodePaste( normalized );
+    if ( encoded.result.status == Status::ResourceLimit )
+        return refuseTerminalInput( Status::ResourceLimit, "paste_limit" );
+    if ( encoded.result.status != Status::Ok || encoded.bytes.isEmpty() )
+        return refuseTerminalInput( Status::InvalidRequest, "invalid_request" );
+    return submitTerminalInput( encoded.bytes );
 }

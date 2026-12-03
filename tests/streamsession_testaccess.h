@@ -53,6 +53,11 @@ struct StreamSessionTestAccess {
         return s.writer_ ? s.writer_->getWrite( id ).value
                          : std::optional<cilogg::communication::WriteObservation>{};
     }
+    // Request bytes the writer still holds for retired records.
+    static quint64 retainedWriterBytes( const StreamSession& s )
+    {
+        return s.writer_ ? s.writer_->state().retainedBytes : 0;
+    }
     static void clock( StreamSession& s, std::function<qint64()> clock )
     {
         s.writerClock_ = std::move( clock );

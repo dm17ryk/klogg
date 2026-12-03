@@ -406,15 +406,8 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
         if ( delayMs <= 0 ) {
             LOG_DEBUG << "Sending action id=" << action.id
                       << " immediately; repeat_index=" << index;
-            safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
-            if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
-                journalActionSend( sessionName, action.id, action.name, automatic,
-                                   encoded.bytes.size(), QStringLiteral( "cancelled" ),
-                                   parameterNames );
-                setError( errorMessage, QObject::tr( "Action cancelled by its send observer." ) );
-                return false;
-            }
 #ifdef KLOGG_SHARED_SERIAL_WRITER
+            // Observers hear of the send only once the writer admitted it (UT03a).
             const auto admitted
                 = safeSession->submitActionWrite( encoded.bytes, sensitive, writeStamp );
             if ( !admitted.value ) {
@@ -425,7 +418,23 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                           QObject::tr( "Serial write rejected: %1" ).arg( admitted.error.code ) );
                 return false;
             }
+            safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
+            if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+                journalActionSend( sessionName, action.id, action.name, automatic,
+                                   encoded.bytes.size(), QStringLiteral( "cancelled" ),
+                                   parameterNames );
+                setError( errorMessage, QObject::tr( "Action cancelled by its send observer." ) );
+                return false;
+            }
 #else
+            safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
+            if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+                journalActionSend( sessionName, action.id, action.name, automatic,
+                                   encoded.bytes.size(), QStringLiteral( "cancelled" ),
+                                   parameterNames );
+                setError( errorMessage, QObject::tr( "Action cancelled by its send observer." ) );
+                return false;
+            }
             safeSession->sendBytes( encoded.bytes, sensitive );
 #endif
             journalActionSend( sessionName, action.id, action.name, automatic, encoded.bytes.size(),
@@ -457,11 +466,6 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                 }
                 LOG_DEBUG << "Sending delayed action id=" << actionId
                           << "; repeat_index=" << repeatIndex;
-                safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
-                if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
-                    journal( QStringLiteral( "cancelled" ) );
-                    return;
-                }
 #ifdef KLOGG_SHARED_SERIAL_WRITER
                 const auto admitted = safeSession->submitActionWrite( bytes, sensitive, writeStamp );
                 if ( !admitted.value ) {
@@ -469,7 +473,17 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                     journal( QStringLiteral( "rejected" ) );
                     return;
                 }
+                safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
+                if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+                    journal( QStringLiteral( "cancelled" ) );
+                    return;
+                }
 #else
+                safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
+                if ( !actionContextIsCurrent( safeSession, generation, automatic ) ) {
+                    journal( QStringLiteral( "cancelled" ) );
+                    return;
+                }
                 safeSession->sendBytes( bytes, sensitive );
 #endif
                 journal( QStringLiteral( "sent" ) );
