@@ -971,7 +971,30 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
         { "an inline step without an action",
           { QJsonObject{ { "kind", "inline" }, { "delay_ms", 1 } } } },
         { "a step of an unknown kind", { QJsonObject{ { "kind", "script" }, { "action_id", 3 } } } },
+        // Codex review of #277: the inline payload is checked as CILogg reads it.
+        { "an inline step with an empty action",
+          { QJsonObject{ { "kind", "inline" }, { "action", QJsonObject{} } } } },
+        { "an inline step of an unknown type",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "bytes" }, { "value", "01" } } } } } },
+        { "an inline step without a value",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "string" } } } } } },
+        { "an inline step with bad hex",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "hexString" }, { "value", "0G" } } } } } },
+        { "an inline step that also names an action",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action_id", 3 },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
     };
+    // Hex with capture placeholders is taken.
+    CHECK( !packcanonical::fromActions(
+                withSteps( { QJsonObject{ { "kind", "inline" },
+                                          { "action", QJsonObject{ { "type", "hexString" },
+                                                                   { "value", "AA ${1} {n} BB" } } } } },
+                           5 ) )
+                .isEmpty() );
     for ( const auto& [ why, steps ] : bad ) {
         INFO( why );
         QString refused;

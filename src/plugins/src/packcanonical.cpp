@@ -258,6 +258,36 @@ std::optional<QVector<std::pair<int, QJsonObject>>> actionList( const QJsonArray
     return items;
 }
 
+// Why an inline step (#259) is not one CILogg reads, or an empty string: its "action" is a string
+// or hexString payload with a value (hex: byte pairs, or the match's capture placeholders ${1},
+// ${name}, {name}, substituted when it is sent), and it names no action.
+QString inlineStepError( const QJsonObject& step )
+{
+    if ( step.contains( "action_id" ) || step.contains( "pack_action" ) ) {
+        return QStringLiteral( "that also names an action" );
+    }
+    const auto action = step.value( "action" );
+    if ( !action.isObject() ) {
+        return QStringLiteral( "without an action" );
+    }
+    const auto sequence = action.toObject();
+    const auto type = sequence.value( "type" ).toString().trimmed().toLower();
+    if ( type != QLatin1String( "string" ) && type != QLatin1String( "hexstring" ) ) {
+        return QStringLiteral( "whose action type is not string or hexString" );
+    }
+    if ( !sequence.value( "value" ).isString() || sequence.value( "value" ).toString().isEmpty() ) {
+        return QStringLiteral( "whose action has no value" );
+    }
+    if ( type == QLatin1String( "hexstring" ) ) {
+        static const QRegularExpression hex( QStringLiteral(
+            R"(^\s*(?:[0-9A-Fa-f]{2}|\$\{[^}]+\}|\{[A-Za-z0-9_]+\})(?:\s*(?:[0-9A-Fa-f]{2}|\$\{[^}]+\}|\{[A-Za-z0-9_]+\}))*\s*$)" ) );
+        if ( !hex.match( sequence.value( "value" ).toString() ).hasMatch() ) {
+            return QStringLiteral( "whose hex action is not byte pairs" );
+        }
+    }
+    return {};
+}
+
 // Why a response runs an action that is not in `actions`, or an empty string: its "action_id" (an
 // action of the file, or -1 for none) and the "action_id" of each step (an action of the file:
 // CILogg drops a step that runs none, so the pack would change), except an inline step ("kind":
@@ -281,9 +311,10 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
         if ( step.isObject() && object.contains( "kind" ) ) {
             const auto kind = object.value( "kind" ).toString();
             if ( kind == QLatin1String( "inline" ) ) {
-                if ( !object.value( "action" ).isObject() ) {
-                    return QStringLiteral( "response %1 has an inline step without an action." )
-                        .arg( id );
+                // Checked as CILogg reads it, so a pack the store takes also loads (Codex review
+                // of #277): a string or hex payload, nothing that names an action.
+                if ( const auto why = inlineStepError( object ); !why.isEmpty() ) {
+                    return QStringLiteral( "response %1 has an inline step %2." ).arg( id ).arg( why );
                 }
                 continue;
             }
