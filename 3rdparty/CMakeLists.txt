@@ -127,6 +127,12 @@ if(KLOGG_REGEX_BACKEND STREQUAL "hyperscan")
       "Configuring Hyperscan backend: fat-runtime=${_klogg_hs_fat_runtime}, avx512=${_klogg_hs_build_avx512}, avx512vbmi=${_klogg_hs_build_avx512vbmi}"
   )
 
+  # Always build the pinned fork, never a system Hyperscan found through CPM_USE_LOCAL_PACKAGES:
+  # a system copy lacks the security fixes and the options above (#260).
+  set(_klogg_hs_saved_use_local ${CPM_USE_LOCAL_PACKAGES})
+  set(_klogg_hs_saved_local_only ${CPM_LOCAL_PACKAGES_ONLY})
+  set(CPM_USE_LOCAL_PACKAGES OFF)
+  set(CPM_LOCAL_PACKAGES_ONLY OFF)
   cpmaddpackage(
     NAME
     hyperscan
@@ -140,6 +146,8 @@ if(KLOGG_REGEX_BACKEND STREQUAL "hyperscan")
     OPTIONS
     ${_klogg_hs_options}
   )
+  set(CPM_USE_LOCAL_PACKAGES ${_klogg_hs_saved_use_local})
+  set(CPM_LOCAL_PACKAGES_ONLY ${_klogg_hs_saved_local_only})
   if(MSVC)
     foreach(_hs_target hs hs_compile hs_exec)
       if(TARGET ${_hs_target})
