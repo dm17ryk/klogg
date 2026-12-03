@@ -346,4 +346,51 @@ TEST_CASE( "Automation changes the display only with the runtime permission",
     // No terminal operation ever wrote to the device.
     CHECK( fixture.port->calls.load() == 0 );
 }
+
+TEST_CASE( "Removing a closed session from its tab gives the log back", "[ui][terminal][UT02a]" )
+{
+    LiveTerminalFixture fixture;
+    auto* selector = fixture.window.findChild<QAction*>( "terminalPresentationSelector" );
+    REQUIRE( selector != nullptr );
+    REQUIRE( waitUiState( [ & ] { return selector->isEnabled(); } ) );
+    selector->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.view() != nullptr; } ) );
+    fixture.session->closeConnection();
+    REQUIRE( waitUiState( [ & ] { return !fixture.session->isConnectionOpen(); } ) );
+    // Close COM connection on the closed session removes it from the tab (the production
+    // route, as stop_comm and a connection that ends without pausing do).
+    Q_EMIT fixture.tabs->closeStreamConnectionRequested( 0 );
+    REQUIRE( waitUiState( [ & ] { return fixture.view() == nullptr; } ) );
+    auto* logView = fixture.crawler()->findChild<QWidget*>( "logMainView" );
+    REQUIRE( logView != nullptr );
+    CHECK( logView->isVisible() );
+    CHECK_FALSE( selector->isEnabled() );
+    CHECK_FALSE( selector->isChecked() );
+}
+
+TEST_CASE( "The permission control follows automation changes in log mode",
+           "[ui][terminal][UT02a]" )
+{
+    LiveTerminalFixture fixture;
+    auto* permission = fixture.window.findChild<QAction*>( "terminalAutomationPermission" );
+    REQUIRE( permission != nullptr );
+    REQUIRE( waitUiState( [ & ] { return permission->isEnabled(); } ) );
+    REQUIRE_FALSE( permission->isChecked() );
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), true )
+                 .ok() );
+    CHECK( permission->isChecked() );
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), false )
+                 .ok() );
+    CHECK_FALSE( permission->isChecked() );
+    // Leaving the terminal through automation revokes the grant; the control shows that too.
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), true )
+                 .ok() );
+    auto inspect = fixture.epoch();
+    inspect.mode = QStringLiteral( "inspect" );
+    REQUIRE( fixture.run( CommanderAction::SetTerminalMode, inspect ).ok() );
+    auto log = fixture.epoch();
+    log.mode = QStringLiteral( "log" );
+    REQUIRE( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
+    CHECK_FALSE( permission->isChecked() );
+}
 #endif
