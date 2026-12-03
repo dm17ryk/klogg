@@ -2071,6 +2071,26 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         CHECK( firstValue( third ) == "none" );
         CHECK( worker() == started.data() );
     }
+    SECTION( "a deadline before the worker process started still sends its request" )
+    {
+        // Review of #285: the deadline came before the process had started (its `started` is
+        // asynchronous outside Windows), so the request's frame was never sent and the worker
+        // could not answer it: every request waited for the start budget.
+        QObject channel;
+        const auto first = evaluateOn( &channel, "unsent-first", 1 );
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( first.value( "reason" ) == "engine_starting" );
+        const auto second = evaluateOn( &channel, "unsent-second", 10000 );
+        INFO( QJsonDocument::fromVariant( second ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( second.value( "state" ) == "completed" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        // Warm: a short request is answered by the same worker.
+        const auto third = evaluateOn( &channel, "unsent-third", 2000 );
+        CHECK( third.value( "state" ) == "completed" );
+        CHECK( firstValue( third ) == "none" );
+        CHECK( worker() == started.data() );
+    }
     SECTION( "a first answer delivered after its deadline keeps the worker" )
     {
         // Review of #285: the answer that starts the worker can be read just after the request's

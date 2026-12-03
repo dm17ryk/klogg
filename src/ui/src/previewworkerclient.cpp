@@ -15,6 +15,7 @@
 #include <QTimer>
 #include <QtEndian>
 #include <algorithm>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <windows.h>
 #else
@@ -287,12 +288,12 @@ public:
         LOG_DEBUG << "Preview worker starting backend=" << pool_->backend_.name
                   << " request=" << id << " request_bytes=" << body.size()
                   << " start_budget_ms=" << startBudget;
+        // The start is counted from the launch: on Windows start() itself takes its time.
+        startedAt.start();
         process->start( python, { "-I", "-S", "-u", workspace.filePath( pool_->backend_.script ),
                                   "--workspace", workspace.path() } );
-        if ( startBudget > timeoutMs ) {
+        if ( startBudget > timeoutMs )
             starting.start( startBudget );
-            startedAt.start();
-        }
         return true;
     }
     // Ends the current request with `reason` (#268). A worker still starting within its start
@@ -316,8 +317,12 @@ public:
             timeout.stop();
             if ( detached )
                 pending.clear(); // A request that waited for the worker: never sent now.
-            else
+            else {
                 staleId = id;
+                // Its deadline came before the worker process started (review of #285): its
+                // frame is still unsent, and the worker needs it to start (it answers it late).
+                stalePending = std::exchange( pending, {} );
+            }
             detached = true;
             LOG_INFO << "Preview worker still starting at the request's deadline backend="
                      << pool_->backend_.name << " request=" << id
@@ -337,20 +342,25 @@ public:
     }
     void send()
     {
+        if ( retired || !owned )
+            return;
         // A request submitted while the worker is still answering the one that started it waits
-        // for that answer (read()): the worker reads its requests one by one.
-        if ( retired || !owned || pending.isEmpty() || detached )
+        // for that answer (read()): the worker reads its requests one by one. The request that
+        // starts it is sent even after its deadline (#268).
+        auto& frame = detached ? stalePending : pending;
+        if ( frame.isEmpty() )
             return;
         if ( process->bytesAvailable() || !output.isEmpty() ) {
             retire( "worker_protocol_error" );
             return;
         }
-        if ( process->write( pending ) != pending.size() ) {
+        if ( process->write( frame ) != frame.size() ) {
             retire( "worker_io_error" );
             return;
         }
-        LOG_DEBUG << "Preview worker request sent id=" << id << " bytes=" << pending.size();
-        pending.clear();
+        LOG_DEBUG << "Preview worker request sent id=" << ( detached ? staleId : id )
+                  << " bytes=" << frame.size();
+        frame.clear();
     }
     void read()
     {
@@ -476,6 +486,8 @@ public:
     // The request that started the worker and ended at its deadline (#268), while its answer is
     // still due.
     QString staleId;
+    // Its frame while the worker process has not started yet (review of #285).
+    QByteArray stalePending;
     // The request whose answer made the worker warm (review of #285): a timeout for it after its
     // answer (an overdue delivery) keeps the worker.
     QString warmedBy;
