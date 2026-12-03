@@ -684,11 +684,18 @@ TEST_CASE( "ai system key store works without a D-Bus session", "[ai]" )
     CHECK( status->error.isEmpty() ); // no key, not a failure: a keyless endpoint can be asked
     CHECK_FALSE( key.has_value() );
 
-    // Forget cannot reach a key stored earlier in the credential store, and says so.
+    // With a credential store in the build, Forget cannot reach a key stored there earlier and
+    // says so; a build without one keeps keys only in memory, where Forget removes them.
     status.reset();
     store->remove( slot, [ & ]( AiKeyStore::Status s ) { status = s; } );
     REQUIRE( waitUntil( [ & ] { return status.has_value(); } ) );
-    CHECK( status->error.contains( QStringLiteral( "cannot be reached" ) ) );
+    if ( detail::platformHasCredentialStore() ) {
+        CHECK( status->error.contains( QStringLiteral( "cannot be reached" ) ) );
+    }
+    else {
+        CHECK( status->error.isEmpty() );
+    }
+    CHECK( status->sessionOnly );
 }
 #endif
 
@@ -810,6 +817,21 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     const auto text = file.readAll();
     CHECK_FALSE( text.contains( "hunter2" ) );
     CHECK_FALSE( text.contains( "Pw4Cloud9" ) );
+
+    // A URL that does not parse (here a bad port) loses its credentials too.
+    {
+        QSettings malformedStorage( withCredentials, QSettings::IniFormat );
+        auto malformed = localSettings( QStringLiteral( "http://user:Pw4Bad7@localhost:invalid/v1" ),
+                                        Protocol::OpenAi );
+        AiConfiguration configuration;
+        configuration.setSettings( malformed );
+        configuration.saveToStorage( malformedStorage );
+    }
+    QFile malformedFile( withCredentials );
+    REQUIRE( malformedFile.open( QIODevice::ReadOnly ) );
+    const auto malformedText = malformedFile.readAll();
+    CHECK_FALSE( malformedText.contains( "Pw4Bad7" ) );
+    CHECK( malformedText.contains( "localhost:invalid/v1" ) );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 

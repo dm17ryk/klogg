@@ -2,11 +2,13 @@
 
 #include "aihttpprovider.h"
 
+#include <QCoreApplication>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
+#include <QThread>
 
 #include <algorithm>
 #include <deque>
@@ -15,14 +17,24 @@ namespace cilogg::ai {
 
 namespace {
 // A URL with a user name or password is refused as an endpoint, but it must not reach the
-// settings file either: the credentials are dropped when saving.
+// settings file either: the credentials are dropped when saving. This works on the text, so a
+// URL that does not parse (a bad port, a typo) loses them too.
 QString withoutUserInfo( const QString& text )
 {
-    const QUrl url( text.trimmed() );
-    if ( !url.isValid() || url.userInfo().isEmpty() ) {
+    const auto schemeEnd = text.indexOf( QLatin1String( "://" ) );
+    const auto authorityStart = schemeEnd < 0 ? 0 : schemeEnd + 3;
+    auto authorityEnd = text.size();
+    for ( const auto delimiter : { QLatin1Char( '/' ), QLatin1Char( '?' ), QLatin1Char( '#' ) } ) {
+        const auto found = text.indexOf( delimiter, authorityStart );
+        if ( found >= 0 && found < authorityEnd ) {
+            authorityEnd = found;
+        }
+    }
+    const auto at = text.lastIndexOf( QLatin1Char( '@' ), authorityEnd - 1 );
+    if ( at < authorityStart ) {
         return text;
     }
-    return url.adjusted( QUrl::RemoveUserInfo ).toString();
+    return text.left( authorityStart ) + text.mid( at + 1 );
 }
 } // namespace
 
@@ -157,19 +169,34 @@ void MemoryAiKeyStore::remove( const QString& slot, Done done )
 }
 
 // One queue of pending operations per slot; the head runs, and starts the next when it is done.
+// The queues belong to the application thread: work asked for or finished on another thread is
+// moved there, so the shared queues are never touched from two threads and every operation
+// starts on the thread the credential store's jobs belong to.
 struct SerializedAiKeyStore::State {
     using Operation = std::function<void( std::function<void()> finished )>;
     std::shared_ptr<AiKeyStore> inner;
     QHash<QString, std::deque<Operation>> queues;
 
+    static void onApplicationThread( std::function<void()> work )
+    {
+        auto* application = QCoreApplication::instance();
+        if ( !application || QThread::currentThread() == application->thread() ) {
+            work();
+            return;
+        }
+        QMetaObject::invokeMethod( application, std::move( work ), Qt::QueuedConnection );
+    }
+
     static void enqueue( const std::shared_ptr<State>& state, const QString& slot,
                          Operation operation )
     {
-        auto& queue = state->queues[ slot ];
-        queue.push_back( std::move( operation ) );
-        if ( queue.size() == 1 ) {
-            runHead( state, slot );
-        }
+        onApplicationThread( [ state, slot, operation ] {
+            auto& queue = state->queues[ slot ];
+            queue.push_back( operation );
+            if ( queue.size() == 1 ) {
+                runHead( state, slot );
+            }
+        } );
     }
 
     static void runHead( const std::shared_ptr<State>& state, const QString& slot )
@@ -181,13 +208,15 @@ struct SerializedAiKeyStore::State {
         // A copy: the queue may change while the operation runs (it can finish at once).
         const auto operation = found->front();
         operation( [ state, slot ] {
-            auto& queue = state->queues[ slot ];
-            queue.pop_front();
-            if ( queue.empty() ) {
-                state->queues.remove( slot );
-                return;
-            }
-            runHead( state, slot );
+            onApplicationThread( [ state, slot ] {
+                auto& queue = state->queues[ slot ];
+                queue.pop_front();
+                if ( queue.empty() ) {
+                    state->queues.remove( slot );
+                    return;
+                }
+                runHead( state, slot );
+            } );
         } );
     }
 };
@@ -269,6 +298,11 @@ std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 std::shared_ptr<AiKeyStore> detail::createPlatformAiKeyStore()
 {
     return std::make_shared<MemoryAiKeyStore>();
+}
+
+bool detail::platformHasCredentialStore()
+{
+    return false;
 }
 #endif
 
