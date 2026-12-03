@@ -92,14 +92,19 @@ std::vector<RedactionRule> defaultRedactionRules()
                           "(?:[0-9A-Fa-f]{1,4}:)*(?:\\d{1,3}(?:\\.\\d{1,3}){3}|[0-9A-Fa-f]{1,4})"
                           "(?![\\w:]|\\.\\d)" ),
           QStringLiteral( "<IPV6>" ), true },
-        // After a label too ("MAC:00:1a:2b:3c:4d:5e"); not part of a longer word.
-        { QStringLiteral( "mac" ),
-          QStringLiteral( "(?<!\\w)[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?!\\w)" ),
-          QStringLiteral( "<MAC>" ), true },
+        // IPv4 goes before MAC too: "10.20.30.40:00:1a:2b:3c:4d:5e" is an address and a MAC, not
+        // a MAC that leaves "10.20.30." in clear.
         { QStringLiteral( "ipv4" ),
           QStringLiteral( "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)"
                           "\\b" ),
           QStringLiteral( "<IP>" ), true },
+        // Exactly six groups: after a label too ("MAC:00:1a:2b:3c:4d:5e"), but not inside a longer
+        // run of hex groups (a hex dump "de:ad:be:ef:00:01:02" is not a MAC).
+        { QStringLiteral( "mac" ),
+          QStringLiteral( "(?<!\\w)(?<!^[0-9A-Fa-f]{2}[:-])(?<![^\\w][0-9A-Fa-f]{2}[:-])"
+                          "[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}"
+                          "(?!\\w|[:-][0-9A-Fa-f]{2}(?![0-9A-Fa-f]))" ),
+          QStringLiteral( "<MAC>" ), true },
         { QStringLiteral( "iccid" ), QStringLiteral( "\\b89\\d{16,18}\\b" ), QStringLiteral( "<ICCID>" ),
           true },
         { QStringLiteral( "imei" ), QStringLiteral( "\\b\\d{15}\\b" ), QStringLiteral( "<IMEI>" ),

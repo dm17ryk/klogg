@@ -122,6 +122,9 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     // A MAC right after a label is still a MAC.
     CHECK( redact( "MAC:00:1a:2b:3c:4d:5e up" ) == "MAC:<MAC> up" );
     CHECK( redact( "MAC:00-1a-2b-3c-4d-5e up" ) == "MAC:<MAC> up" );
+    // An address right before a MAC stays whole, and a hex dump is not a MAC.
+    CHECK( redact( "peer=10.20.30.40:00:1a:2b:3c:4d:5e" ) == "peer=<IP>:<MAC>" );
+    CHECK( redact( "dump de:ad:be:ef:00:01:02 end" ) == "dump de:ad:be:ef:00:01:02 end" );
     CHECK( redact( "auth=Basic dXNlcjpwYXNz next" ) == "auth=<SECRET> next" );
     CHECK( redact( "header Bearer abc.def-ghi" ) == "header Bearer <SECRET>" );
     CHECK( redact( "call +1 (555) 123-4567 now" ) == "call <PHONE> now" );
