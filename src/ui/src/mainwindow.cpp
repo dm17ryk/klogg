@@ -2682,6 +2682,7 @@ bool MainWindow::startComCaptureSession( SerialCaptureSettings& settings,
             setActionsDestination( nullptr );
         }
         paneArea_->clearStreamSessionForPath( filePath );
+        updateTerminalPresentationsForPath( filePath );
     }
 
     auto session = std::make_shared<StreamSession>( settings );
@@ -2710,6 +2711,7 @@ bool MainWindow::startComCaptureSession( SerialCaptureSettings& settings,
         }
         else {
             paneArea_->clearStreamSessionForPath( currentFilePath );
+            updateTerminalPresentationsForPath( currentFilePath );
         }
         if ( actionsStreamSession_ == safeSession && !session->isPaused() ) {
             setActionsDestination( nullptr );
@@ -3714,6 +3716,7 @@ void MainWindow::closeStreamConnectionForTab( int tab )
             setActionsDestination( nullptr );
         }
         paneArea_->clearStreamSessionForPath( filePath );
+        updateTerminalPresentationsForPath( filePath );
         updateActionsSendState();
         updateComPortStatus();
         refreshComTabIndicators();
