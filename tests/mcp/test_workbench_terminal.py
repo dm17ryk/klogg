@@ -1,4 +1,5 @@
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -23,6 +24,29 @@ class PythonResizeTests(unittest.TestCase):
         _, fields = fake.command.call_args
         self.assertEqual(fields["terminal"]["columns"], 1000.9)
         self.assertEqual(fields["terminal"]["rows"], 24.7)
+
+
+class RpcEncodingTests(unittest.TestCase):
+    def rpc(self):
+        # A client without a connection: only what request() and _send_message() use.
+        rpc = client._RpcClient.__new__(client._RpcClient)
+        rpc._sock = mock.Mock()
+        rpc._write_lock = threading.Lock()
+        rpc._response_condition = threading.Condition()
+        rpc._pending = {}
+        rpc._next_id = 1
+        rpc._closed = False
+        rpc._token = "token"
+        return rpc
+
+    def test_non_finite_numbers_fail_at_once_instead_of_waiting_for_a_reply(self):
+        # The host cannot parse NaN or Infinity and would never answer.
+        rpc = self.rpc()
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                rpc.request("command", {"action": "resize_terminal", "columns": value})
+        rpc._sock.sendall.assert_not_called()
+        self.assertEqual(rpc._pending, {})
 
 
 class TerminalErrorMessageTests(unittest.TestCase):

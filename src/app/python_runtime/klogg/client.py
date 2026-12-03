@@ -164,7 +164,9 @@ class _RpcClient:
         return self._script_args
 
     def _send_message(self, payload: Dict[str, Any]) -> None:
-        raw = json.dumps(payload, separators=(",", ":"))
+        # Strict JSON: the host cannot parse NaN or Infinity and would never answer, so such a
+        # value raises ValueError here instead of leaving the caller waiting.
+        raw = json.dumps(payload, separators=(",", ":"), allow_nan=False)
         with self._write_lock:
             self._sock.sendall(raw.encode("utf-8") + b"\n")
 
@@ -220,14 +222,19 @@ class _RpcClient:
         with self._response_condition:
             self._pending[request_id] = None
 
-        self._send_message(
-            {
-                "id": request_id,
-                "token": self._token,
-                "method": method,
-                "params": params or {},
-            }
-        )
+        try:
+            self._send_message(
+                {
+                    "id": request_id,
+                    "token": self._token,
+                    "method": method,
+                    "params": params or {},
+                }
+            )
+        except BaseException:
+            with self._response_condition:
+                self._pending.pop(request_id, None)
+            raise
 
         with self._response_condition:
             while self._pending.get(request_id) is None and not self._closed:
