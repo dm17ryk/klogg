@@ -340,7 +340,7 @@ DataResult<WriteDispatch> SharedWriter::take( const WriteEpoch& epoch, qint64 no
     const auto& id = s.queue.front();
     const auto& r = s.records.at( id );
     const auto size = std::min( s.limits.maximumChunkBytes(),
-                                static_cast<quint64>( r.request.bytes().size() ) - r.accepted );
+                                static_cast<quint64>( r.request->bytes().size() ) - r.accepted );
     WriteTicket ticket{ s.epoch, ++s.sequence };
     s.pending = Impl::Pending{ id, ticket, size };
     qCDebug( sharedWriterLog, "Offered generation=%llu ticket=%llu offset=%llu bytes=%llu",
@@ -349,8 +349,8 @@ DataResult<WriteDispatch> SharedWriter::take( const WriteEpoch& epoch, qint64 no
              static_cast<unsigned long long>( r.accepted ),
              static_cast<unsigned long long>( size ) );
     return { WriteDispatch{ WriteOffer( ticket, id, r.accepted,
-                                        r.request.bytes().mid( static_cast<int>( r.accepted ),
-                                                               static_cast<int>( size ) ) ) },
+                                        r.request->bytes().mid( static_cast<int>( r.accepted ),
+                                                                static_cast<int>( size ) ) ) },
              {} };
 }
 DataStatus SharedWriter::accepted( const WriteTicket& ticket, qint64 count, qint64 now )
