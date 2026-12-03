@@ -108,7 +108,10 @@ struct AskPreview {
     QString question;
     QString scopeKind;
     QString tabId;
-    QString tabName;
+    QString tabName; // redacted like the lines: it is sent as context
+    // The file behind the tab, never sent: an ask waiting for its provider is not sent once this
+    // file is marked "never send".
+    QString sourcePath;
     QString text; // the redacted log lines as sent, "L<n>: <text>" per line
     std::vector<quint64> sentLines;
     quint64 totalLines = 0;

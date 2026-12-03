@@ -220,8 +220,9 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     // The preview was approved for this destination; if the settings change before the provider
     // is ready (e.g. while a key is being stored), nothing is sent.
     const auto approved = destination();
-    withProvider( [ self, id, request, approved ]( std::shared_ptr<AiProvider> provider,
-                                                   QString reason ) {
+    const auto sourcePath = preview.sourcePath;
+    withProvider( [ self, id, request, approved, sourcePath ]( std::shared_ptr<AiProvider> provider,
+                                                               QString reason ) {
         if ( !self || !self->running_.contains( id ) ) {
             return;
         }
@@ -229,6 +230,11 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
             provider.reset();
             reason = QStringLiteral( "The AI provider settings changed after the preview. "
                                      "Preview again before sending." );
+        }
+        // The ask may have waited for a key: a tab marked "never send" meanwhile is not sent.
+        if ( provider && !sourcePath.isEmpty() && self->history().isNeverSend( sourcePath ) ) {
+            provider.reset();
+            reason = QStringLiteral( "The tab was marked \"never send\" before the ask was sent." );
         }
         if ( !provider ) {
             ChatResult failed;

@@ -57,12 +57,16 @@ ScopeLines readScope( const QString& kind, const std::vector<std::pair<quint64, 
 std::vector<RedactionRule> defaultRedactionRules()
 {
     return {
+        // An authorization value is a secret as a whole: the scheme and every parameter
+        // (Digest username="a", nonce="n", response="r"), to the end of the line unless quoted.
+        { QStringLiteral( "authorization" ),
+          QStringLiteral( "(?i)\\b((?:proxy-)?authorization)([\"']?\\s*[=:]\\s*)"
+                          "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\r\\n]*)" ),
+          QStringLiteral( "\\1\\2<SECRET>" ), true },
         // A quoted value is one secret, spaces and escaped quotes included; the key may be quoted
-        // too ("password": "..."); an authorization scheme and its credentials are one secret
-        // (Authorization: Basic dXNlcjpwYXNz).
+        // too ("password": "..."); a scheme and its credentials are one secret (token: Bearer x).
         { QStringLiteral( "secret" ),
-          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|"
-                          "(?:proxy-)?authorization|auth)"
+          QStringLiteral( "(?i)\\b(password|passwd|pwd|token|secret|api[_-]?key|auth)"
                           "([\"']?\\s*[=:]\\s*)"
                           "(?:\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|"
                           "(?:basic|bearer|digest|negotiate|token)\\s+[^\\s,;}]+|[^\\s,;}]+)" ),
@@ -72,7 +76,9 @@ std::vector<RedactionRule> defaultRedactionRules()
         { QStringLiteral( "email" ),
           QStringLiteral( "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+" ),
           QStringLiteral( "<EMAIL>" ), true },
-        { QStringLiteral( "mac" ), QStringLiteral( "\\b[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}\\b" ),
+        // Not inside a longer colon-separated value: six groups of an IPv6 address are not a MAC.
+        { QStringLiteral( "mac" ),
+          QStringLiteral( "(?<![\\w:])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?![\\w:])" ),
           QStringLiteral( "<MAC>" ), true },
         { QStringLiteral( "ipv6" ),
           // Full form (8 groups, or 6 and an IPv4 tail), a compression after a group, and a
@@ -147,7 +153,6 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     preview.question = question.trimmed();
     preview.scopeKind = scope.kind;
     preview.tabId = scope.tabId;
-    preview.tabName = scope.tabName;
     preview.totalLines = scope.totalLines;
     for ( const auto& rule : settings.redactionRules ) {
         if ( rule.enabled ) {
@@ -157,6 +162,9 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
 
     const Redactor redactor( settings.redactionRules );
     preview.invalidRules = redactor.invalidRules();
+    // The tab name goes out as context: it is redacted like the lines (a file named after a
+    // person's e-mail address, a host or an IMEI).
+    preview.tabName = redactor.apply( scope.tabName, &preview.redactions );
     const auto maxBytes = std::clamp( settings.maxSendBytes, AskSettings::MinMaxSendBytes,
                                       AskSettings::MaxMaxSendBytes );
     QString text;
@@ -183,7 +191,7 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
     // Everything the request carries besides the question: where it goes, the tab context
     // (name, scope, line counts) and the redacted lines.
     QCryptographicHash hash( QCryptographicHash::Sha256 );
-    hash.addData( QStringList{ destination, scope.kind, scope.tabId, scope.tabName,
+    hash.addData( QStringList{ destination, scope.kind, scope.tabId, preview.tabName,
                                QString::number( scope.totalLines ),
                                QString::number( preview.sentLines.size() ),
                                preview.partial ? QStringLiteral( "partial" ) : QString{}, text }

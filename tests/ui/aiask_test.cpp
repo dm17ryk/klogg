@@ -138,6 +138,20 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
                             tabId );
     CHECK_FALSE( stale.ok() );
     CHECK( stale.payload.value( "reason" ) == "preview_changed" );
+    // A send without a preview's digest, or with a "send" that is not a boolean, sends nothing.
+    auto undigested = aiCommand( window, CommanderAction::AiAsk,
+                                 { { "question", "What failed?" }, { "scope", "tab" }, { "send", true } },
+                                 tabId );
+    CHECK_FALSE( undigested.ok() );
+    CHECK( undigested.payload.value( "reason" ) == "digest_required" );
+    auto textual = aiCommand( window, CommanderAction::AiAsk,
+                              { { "question", "What failed?" },
+                                { "scope", "tab" },
+                                { "send", "no" },
+                                { "digest", preview.payload.value( "digest" ) } },
+                              tabId );
+    CHECK_FALSE( textual.ok() );
+    CHECK( textual.payload.value( "reason" ) == "invalid_send" );
     CHECK( fake->chatRequests().empty() );
 
     // The selection scope covers the selected line only.

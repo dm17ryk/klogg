@@ -203,13 +203,17 @@ The same operations are commands, so scripts and MCP clients do exactly what the
 
 | Command | JSON (`--analysis-json` / `--json-file`, MCP `analysis_json`) | Result |
 |---|---|---|
-| `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (default `false`) | Without `send`: the preview, including `text`. With `send`: the history `id` (state `running`). |
+| `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (`true` or `false`, default `false`), `digest` (required with `send`) | Without `send`: the preview, including `text` and its `digest`. With `send` and the preview's `digest`: the history `id` (state `running`). |
 | `ai_history` | optional `id`, or `limit` (1-200) | One `entry`, or `entries` newest first |
 | `ai_cancel` | `id` | Cancels a running ask |
 
+A send always follows a preview: pass the preview's `digest`, and the send is refused
+(`preview_changed`) if the lines, the redaction or the provider changed since. A send without a
+digest is refused (`digest_required`).
+
 ```
 cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab"}'
-cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true}'
+cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true,"digest":"<digest>"}'
 cilogg command --action ai_history --analysis-json '{"id":"<id>"}'
 ```
 

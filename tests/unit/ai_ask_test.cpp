@@ -108,7 +108,17 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
            == R"({"password": <SECRET>, "user": "bob"})" );
     CHECK( redact( R"({"token":"abc"})" ) == R"({"token":<SECRET>})" );
     CHECK( redact( "Authorization: Bearer abc.def-ghi" ) == "Authorization: <SECRET>" );
-    CHECK( redact( "Authorization: Basic dXNlcjpwYXNz next" ) == "Authorization: <SECRET> next" );
+    // An unquoted authorization value runs to the end of the line: every parameter is secret.
+    CHECK( redact( "Authorization: Basic dXNlcjpwYXNz next" ) == "Authorization: <SECRET>" );
+    const QString digestAuth
+        = R"(GET / Authorization: Digest username="alice", nonce="n0nce", response="abcdef")";
+    CHECK( redact( digestAuth ) == "GET / Authorization: <SECRET>" );
+    CHECK( redact( R"({"authorization": "Digest a=1, b=2", "user": "bob"})" )
+           == R"({"authorization": <SECRET>, "user": "bob"})" );
+    CHECK( redact( "Proxy-Authorization: Negotiate YIIF next" ) == "Proxy-Authorization: <SECRET>" );
+    // Six groups of an IPv6 address are not a MAC: the whole address is redacted.
+    CHECK( redact( "route fd00:aaaa:12:34:56:78:9a:bc up" ) == "route <IPV6> up" );
+    CHECK( redact( "mac 00-1a-2b-3c-4d-5e, next" ) == "mac <MAC>, next" );
     CHECK( redact( "auth=Basic dXNlcjpwYXNz next" ) == "auth=<SECRET> next" );
     CHECK( redact( "header Bearer abc.def-ghi" ) == "header Bearer <SECRET>" );
     CHECK( redact( "call +1 (555) 123-4567 now" ) == "call <PHONE> now" );
@@ -175,6 +185,13 @@ TEST_CASE( "ai ask preview is exactly what is sent, redacted and capped", "[ai]"
     auto renamed = scope;
     renamed.tabName = "renamed";
     CHECK( buildPreview( renamed, "why?", settings ).digest != preview.digest );
+    // The tab name is sent as context, so it is redacted like the lines.
+    auto personal = scope;
+    personal.tabName = "alice@example.com 10.1.2.3.log";
+    const auto named = buildPreview( personal, "why?", settings );
+    CHECK( named.tabName == "<EMAIL> <IP>.log" );
+    CHECK( named.redactions.value( "email" ) == 1 );
+    CHECK_FALSE( askRequest( named ).messages[ 0 ].text.contains( "alice" ) );
     // A preview approved for one destination is not valid for another.
     CHECK( buildPreview( scope, "why?", settings, "local|http://127.0.0.1:8000|openai|qwen3" ).digest
            != buildPreview( scope, "why?", settings, "cloud|https://api.anthropic.com|anthropic|m" )
@@ -369,6 +386,19 @@ TEST_CASE( "ai service sends only through a configured provider and records the 
         service.endKeyUpdate( AiKeyStore::slotFor( elsewhere, ProviderKind::LocalEndpoint ) );
         REQUIRE( waitFor( [ & ] { return !service.isRunning( moved ); } ) );
         CHECK( service.history().find( moved )->error.contains( "changed after the preview" ) );
+
+        // An ask that waited for a key is not sent when its tab was marked "never send" meanwhile.
+        configuration.setSettings( local );
+        auto privatePreview = preview;
+        privatePreview.sourcePath = QStringLiteral( "C:/logs/queued-private.log" );
+        service.beginKeyUpdate();
+        const auto queued = service.startAsk( privatePreview, &error );
+        REQUIRE_FALSE( queued.isEmpty() );
+        service.history().setNeverSend( privatePreview.sourcePath, true );
+        service.endKeyUpdate( AiKeyStore::slotFor( local, ProviderKind::LocalEndpoint ) );
+        REQUIRE( waitFor( [ & ] { return !service.isRunning( queued ); } ) );
+        CHECK( service.history().find( queued )->error.contains( "never send" ) );
+        service.history().setNeverSend( privatePreview.sourcePath, false );
 
         // A key read that finishes after a key rotation started is not used: the ask waits for
         // the write and reads the new key.

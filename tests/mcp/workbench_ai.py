@@ -108,7 +108,14 @@ def exercise_ai(cli, command, catalog, artifacts):
         if _Endpoint.requests:
             raise ParityError("ai_preview_sent_data")
 
-        sent = cli("ai_ask", "--analysis-json", json.dumps(dict(request, send=True)),
+        # A send must carry its preview's digest: without one nothing goes out.
+        refused = command("ai_ask", {"analysis_json": dict(request, send=True), "tab_id": tab},
+                          success=False)
+        if refused.get("reason") != "digest_required" or _Endpoint.requests:
+            raise ParityError(f"ai_send_without_digest: {refused}")
+
+        sent = cli("ai_ask", "--analysis-json",
+                   json.dumps(dict(request, send=True, digest=through_cli["digest"])),
                    "--tab-id", tab)
         entry_id = sent["id"]
         deadline = time.monotonic() + 30

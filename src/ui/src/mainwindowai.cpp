@@ -165,7 +165,12 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
     }
     const auto question = arguments.value( "question" ).toString().trimmed();
     const auto kind = arguments.value( "scope", scope::Selection ).toString();
-    const auto send = arguments.value( "send", false ).toBool();
+    // Only a real boolean sends: "send":"no" must not turn into true.
+    const auto sendValue = arguments.value( "send", false );
+    if ( sendValue.typeId() != QMetaType::Bool ) {
+        return aiFailure( "invalid_send", tr( "send must be true or false." ) );
+    }
+    const auto send = sendValue.toBool();
     if ( !scope::isValid( kind ) ) {
         return aiFailure( "invalid_scope",
                           tr( "The scope must be selection, visible, tab or search." ) );
@@ -228,15 +233,20 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
         readBudgetFor( askSettings.maxSendBytes ) );
     lines.tabId = tabId;
     lines.tabName = paneArea_->tabDisplayNameAt( index );
-    const auto preview = buildPreview( lines, question, askSettings, service.destination() );
+    auto preview = buildPreview( lines, question, askSettings, service.destination() );
+    preview.sourcePath = session_.getFilename( crawler );
 
     auto payload = previewToVariantMap( preview, !send || arguments.value( "includeText" ).toBool() );
     payload.insert( "provider", service.providerDescription() );
     if ( send ) {
-        // With a digest, only the previewed text may go out: a selection, file or redaction rule
-        // that changed since the preview refuses the send.
+        // Only previewed text may go out: every send carries the digest of its preview, and a
+        // selection, file or redaction rule that changed since the preview refuses the send.
         const auto expected = arguments.value( "digest" ).toString();
-        if ( !expected.isEmpty() && expected != preview.digest ) {
+        if ( expected.isEmpty() ) {
+            return aiFailure( "digest_required",
+                              tr( "Preview first, then send with the preview's digest." ) );
+        }
+        if ( expected != preview.digest ) {
             return aiFailure( "preview_changed",
                               tr( "The lines or the redaction changed since the preview. Preview "
                                   "again before sending." ) );
