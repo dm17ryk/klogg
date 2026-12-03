@@ -78,6 +78,9 @@ QString previewPython()
 namespace {
 constexpr int RequestLimit = 256 * 1024;
 constexpr int DiagnosticLimit = 64 * 1024;
+// Review of #285: beyond the budget the worker gives a request it received late, how long the host
+// waits for that answer before it takes the worker as hung.
+constexpr int DrainGraceMs = 5000;
 
 class OwnedPreviewProcess : public QProcess {
 public:
@@ -187,6 +190,12 @@ public:
             if ( !warm )
                 retire( "start_timeout" );
         } );
+        // Review of #285: a warm worker whose answer to a request sent late never comes hangs.
+        draining.setSingleShot( true );
+        connect( &draining, &QTimer::timeout, this, [ this ] {
+            if ( detached && warm )
+                retire( "worker_failure" );
+        } );
         connect( process, &QProcess::started, this, [ this ] {
             if ( retired ) {
                 // Cancellation can race an asynchronous start; never leave the late child idle.
@@ -245,6 +254,7 @@ public:
         id = identity;
         completion = std::move( callback );
         diagnostics = 0;
+        requestTimeoutMs = timeoutMs;
         timeout.start( timeoutMs );
         auto request = fields;
         request.insert( QVariantMap{ { "version", 1 },
@@ -302,47 +312,58 @@ public:
     // Ends the current request with `reason` (#268). A worker still starting within its start
     // budget is not retired at the request's deadline: the request fails with `engine_starting`,
     // and the worker's late answer is dropped (read()), so the next request finds it warm.
+    // A request's own end (its deadline or the user's cancellation, review of #285) never retires
+    // a worker that is starting, a worker whose answer to a request sent late is being drained, or
+    // one that never received the request: only the request ends. Any other reason (a settings
+    // change, a protocol error) retires the worker.
     QString end( const QString& reason )
     {
         if ( retired )
             return reason;
-        if ( reason == QLatin1String( "timeout" ) && !completion && id == warmedBy ) {
-            // The answer that started the worker came just after its request's deadline (review
-            // of #285): the request ends with a timeout, but the worker is warm and stays, so the
-            // next request does not start cold again.
-            LOG_INFO << "Preview worker answered its first request late backend="
-                     << pool_->backend_.name << " request=" << id << "; kept warm";
+        const bool timedOut = reason == QLatin1String( "timeout" );
+        const bool requestEnd = timedOut || reason == QLatin1String( "cancelled" );
+        const auto finishRequest = [ this, &reason ]( const char* why ) {
+            timeout.stop();
+            LOG_INFO << "Preview worker request ended backend=" << pool_->backend_.name
+                     << " request=" << id << " reason=" << reason << " (" << why
+                     << "); worker kept";
+            auto done = std::move( completion );
+            completion = {};
+            done( pool_->failure( reason ) );
+            return reason;
+        };
+        if ( requestEnd && !completion && ( id == warmedBy || id == keptLate ) ) {
+            // Its answer, the first of the worker or one to a request sent late, came just after
+            // its deadline: the request ends, but the worker is warm and stays.
+            LOG_INFO << "Preview worker answered request late backend=" << pool_->backend_.name
+                     << " request=" << id << "; kept warm";
             return reason;
         }
-        if ( reason == QLatin1String( "timeout" ) && completion && id == drainable ) {
-            // A request that waited behind the start, sent only when the worker was warm (review
-            // of #285): it ends with a timeout, its answer is dropped, and the worker stays.
-            timeout.stop();
+        if ( requestEnd && completion && id == drainable ) {
+            // A request that waited behind the start, sent only when the worker was warm: its
+            // answer is dropped when it comes (within its own budget and a grace period).
             drainable.clear();
             staleId = id;
             detached = true;
-            LOG_INFO << "Preview worker request past its deadline after waiting for the start "
-                     << "backend=" << pool_->backend_.name << " request=" << id << "; kept warm";
-            auto done = std::move( completion );
-            completion = {};
-            done( pool_->failure( reason ) );
-            return reason;
+            draining.start( requestTimeoutMs + DrainGraceMs );
+            return finishRequest( "its answer is drained" );
         }
-        if ( reason == QLatin1String( "timeout" ) && completion && detached && warm ) {
-            // A request queued behind an answer still being drained (review of #285): it was never
-            // sent; it ends with a timeout and the warm worker stays.
-            timeout.stop();
+        if ( requestEnd && completion && detached && ( warm || !timedOut ) ) {
+            // A request queued behind the start or a drained answer: it was never sent.
             pending.clear();
-            LOG_INFO << "Preview worker request past its deadline behind a drained answer backend="
-                     << pool_->backend_.name << " request=" << id << "; kept warm";
-            auto done = std::move( completion );
-            completion = {};
-            done( pool_->failure( reason ) );
-            return reason;
+            return finishRequest( "never sent" );
         }
-        if ( reason == QLatin1String( "timeout" ) && !warm && starting.isActive() ) {
+        if ( requestEnd && !warm && starting.isActive() ) {
             if ( !completion )
-                return QStringLiteral( "engine_starting" ); // Ended already; still starting.
+                return timedOut ? QStringLiteral( "engine_starting" ) : reason; // Still starting.
+            if ( !timedOut ) {
+                // The user moved on while the worker starts: it goes on starting for the next
+                // request, and the answer to this one is dropped.
+                staleId = id;
+                stalePending = std::exchange( pending, {} );
+                detached = true;
+                return finishRequest( "the worker goes on starting" );
+            }
             timeout.stop();
             if ( detached )
                 pending.clear(); // A request that waited for the worker: never sent now.
@@ -440,6 +461,7 @@ public:
             // The late answer to the request that started the worker: its request ended at its
             // deadline, so it is dropped; the worker is warm now (#268).
             detached = false;
+            draining.stop();
             LOG_INFO << "Preview worker answered after starting backend=" << pool_->backend_.name
                      << " request=" << staleId << " state=" << response.value( "state" ).toString()
                      << " reason=" << response.value( "reason" ).toString()
@@ -449,9 +471,12 @@ public:
                             .toJson( QJsonDocument::Compact );
             // Only a failure of a cold start is the session's (a warm worker's session_start
             // failure is a settings change, review of #285).
+            // The worker's own end of the start budget is not the session's failure either: the
+            // host's start_timeout retires it, and the next request starts again.
             const bool startFailure
                 = response.value( "stage" ) == QLatin1String( "session_start" )
-                  && response.value( "timings" ).toMap().value( "coldStart" ).toBool();
+                  && response.value( "timings" ).toMap().value( "coldStart" ).toBool()
+                  && response.value( "reason" ) != QLatin1String( "execution_timeout" );
             if ( !survived && !startFailure ) {
                 // A failure of that request's own message (no dissector for it, text2pcap, a
                 // decode error): it says nothing about the next request's (review of #285).
@@ -488,8 +513,12 @@ public:
             return;
         }
         timeout.stop();
-        if ( id == drainable )
+        if ( id == drainable ) {
+            // Answered within its deadline; an overdue delivery of it keeps the worker (review of
+            // #285).
             drainable.clear();
+            keptLate = id;
+        }
         if ( survived ) {
             if ( !warm )
                 warmedBy = id;
@@ -514,6 +543,7 @@ public:
         retired = true;
         timeout.stop();
         starting.stop();
+        draining.stop();
         process->terminateOwned();
         LOG_DEBUG << "Preview worker retiring backend=" << pool_->backend_.name
                   << " reason=" << reason << " request=" << id;
@@ -542,6 +572,12 @@ public:
     // #268: the start budget of a worker that has not answered yet, and since when it starts.
     QTimer starting;
     QElapsedTimer startedAt;
+    // Review of #285: how long the host waits for the drained answer, and the current request's
+    // budget it is based on.
+    QTimer draining;
+    int requestTimeoutMs = 0;
+    // A request sent late (drainable) that was answered: an overdue delivery keeps the worker.
+    QString keptLate;
     Completion completion;
     QByteArray pending, output;
     QString id;
