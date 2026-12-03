@@ -743,7 +743,7 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
     wire = schemaWire;
     auto columns = wire.value( QStringLiteral( "columns" ) ).toList();
     const auto extra = columns.at( 1 ).toMap();
-    for ( int i = columns.size(); i <= DatasetSchemaLimits::MaxColumns; ++i ) {
+    for ( auto i = columns.size(); i <= DatasetSchemaLimits::MaxColumns; ++i ) {
         auto column = extra;
         column.insert( QStringLiteral( "fieldId" ), QStringLiteral( "extra%1" ).arg( i ) );
         columns.push_back( column );
@@ -1084,18 +1084,20 @@ TEST_CASE( "F01 wire schema limits match the codecs at the boundary", "[data][F0
     REQUIRE( rawAtLimit.value );
     const auto valueWire = encodeFieldValue( *rawAtLimit.value );
     requireValid( validator, valueWire, QStringLiteral( "fieldValue" ) );
-    REQUIRE( decodeFieldValue( toJson( valueWire ).toVariantMap() ).value );
+    const auto rawDecoded = decodeFieldValue( toJson( valueWire ).toVariantMap() );
+    REQUIRE( rawDecoded.value );
+    CHECK( encodeFieldValue( *rawDecoded.value ) == valueWire );
 
     // Exactly at the remaining value limits: an Invalid reason of 256 units, a string of 1048576
     // units, a decimal coefficient of 256 digits (signed or not) and a scale of +-6144.
     const auto acceptValue = [ & ]( ValuePayload payload, std::optional<QString> raw = {} ) {
         const auto made = makeFieldValue( std::move( payload ), std::move( raw ) );
         REQUIRE( made.value );
-        const auto wire = encodeFieldValue( *made.value );
-        requireValid( validator, wire, QStringLiteral( "fieldValue" ) );
-        const auto decoded = decodeFieldValue( toJson( wire ).toVariantMap() );
+        const auto envelope = encodeFieldValue( *made.value );
+        requireValid( validator, envelope, QStringLiteral( "fieldValue" ) );
+        const auto decoded = decodeFieldValue( toJson( envelope ).toVariantMap() );
         REQUIRE( decoded.value );
-        CHECK( encodeFieldValue( *decoded.value ) == wire );
+        CHECK( encodeFieldValue( *decoded.value ) == envelope );
     };
     acceptValue( InvalidValue{ text( FieldValueLimits::MaxReasonUnits, 'r' ) }, QStringLiteral( "x" ) );
     acceptValue( text( FieldValueLimits::MaxTextUnits, 's' ) );

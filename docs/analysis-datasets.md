@@ -224,8 +224,10 @@ unknown keyword fails the test, and the patterns are used as shipped:
   and with each optional member present and absent, is valid under its definition and
   decodes and re-encodes unchanged; bytes at exactly 1 MiB decode, and the base64 length
   rule at that size is checked with the schema's own values;
-- each text limit is checked at the boundary: exactly at it the envelope is valid and
-  round-trips, one past it the schema and the codec both refuse it;
+- each distinct text limit is checked at the boundary on at least one member that has it:
+  exactly at it the envelope is valid and decodes (values also re-encode unchanged), one
+  past it the schema and the codec both refuse it; members that share a `$defs` text
+  definition share its schema bound;
 - the schema's value tags and column roles are exactly the codec's names;
 - malformed envelopes are rejected by both the schema and the decoder: extra or missing
   members, value and bits on the wrong type, noncanonical, out-of-range or
