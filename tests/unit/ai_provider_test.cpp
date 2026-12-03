@@ -865,6 +865,11 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK( urlWithoutUserInfo( "http://localhost:8000/v1?u=a@b#c@d" )
            == "http://localhost:8000/v1?u=a@b#c@d" );
     CHECK( urlWithoutUserInfo( "http://u:p@host?x=1" ) == "http://host?x=1" );
+    // A "//" later in a path is not the start of the authority.
+    CHECK( urlWithoutUserInfo( "user:secret@localhost:8000/v1//models" )
+           == "localhost:8000/v1//models" );
+    CHECK( urlWithoutUserInfo( "file:/C:/models//user@name" ) == "file:/C:/models//user@name" );
+    CHECK( urlWithoutUserInfo( "http://host:8000/a//b@c" ) == "http://host:8000/a//b@c" );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 
