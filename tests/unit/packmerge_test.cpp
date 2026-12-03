@@ -980,6 +980,9 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
         { "an inline step without a value",
           { QJsonObject{ { "kind", "inline" },
                          { "action", QJsonObject{ { "type", "string" } } } } } },
+        { "an inline step whose value is only spaces",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "   " } } } } } },
         { "an inline step with bad hex",
           { QJsonObject{ { "kind", "inline" },
                          { "action", QJsonObject{ { "type", "hexString" }, { "value", "0G" } } } } } },
@@ -988,13 +991,17 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
                          { "action_id", 3 },
                          { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
     };
-    // Hex with capture placeholders is taken.
-    CHECK( !packcanonical::fromActions(
-                withSteps( { QJsonObject{ { "kind", "inline" },
-                                          { "action", QJsonObject{ { "type", "hexString" },
-                                                                   { "value", "AA ${1} {n} BB" } } } } },
-                           5 ) )
-                .isEmpty() );
+    // Hex as CILogg reads it is taken: capture placeholders, an odd digit count, "0x", "_"
+    // between bytes; the kind and the type in any case (independent review of #277).
+    for ( const auto* hex : { "AA ${1} {n} BB", "ABC", "0x0102", "01_02", "A${1}" } ) {
+        INFO( hex );
+        CHECK( !packcanonical::fromActions(
+                    withSteps( { QJsonObject{ { "kind", " Inline " },
+                                              { "action", QJsonObject{ { "type", "HEXSTRING" },
+                                                                       { "value", hex } } } } },
+                               5 ) )
+                    .isEmpty() );
+    }
     for ( const auto& [ why, steps ] : bad ) {
         INFO( why );
         QString refused;

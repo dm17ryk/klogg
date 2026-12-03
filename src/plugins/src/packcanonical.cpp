@@ -46,7 +46,9 @@ bool hasInlineStep( const QJsonObject& response )
 {
     const auto steps = response.value( "response" ).toObject().value( "steps" ).toArray();
     return std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
-        return step.toObject().value( "kind" ).toString() == QLatin1String( "inline" );
+        // In any case and with spaces, as CILogg reads the kind.
+        return step.toObject().value( "kind" ).toString().trimmed().toLower()
+               == QLatin1String( "inline" );
     } );
 }
 // The filters file's group and the newest version this CILogg writes (PredefinedFiltersCollection).
@@ -263,6 +265,30 @@ std::optional<QVector<std::pair<int, QJsonObject>>> actionList( const QJsonArray
 // ${name}, {name}, substituted when it is sent), and it names no action.
 QString inlineStepError( const QJsonObject& step )
 {
+    // As decodeHexStringToBytes reads a hex payload, with the match's capture placeholders
+    // (${1}, ${name}, {name}) taken as one byte each: hex digits with spaces or "_" between them
+    // and an optional leading "0x" (an odd count of digits is padded), at least one digit.
+    const auto hexPayloadReadable = []( QString text ) {
+        static const QRegularExpression placeholder(
+            QStringLiteral( R"(\$\{[^}]+\}|\{[A-Za-z0-9_]+\})" ) );
+        text.replace( placeholder, QStringLiteral( "00" ) );
+        text = text.trimmed();
+        if ( text.startsWith( QLatin1String( "0x" ), Qt::CaseInsensitive ) ) {
+            text = text.mid( 2 );
+        }
+        bool digit = false;
+        for ( const auto character : std::as_const( text ) ) {
+            const auto code = character.unicode();
+            if ( ( code >= u'0' && code <= u'9' ) || ( code >= u'a' && code <= u'f' )
+                 || ( code >= u'A' && code <= u'F' ) ) {
+                digit = true;
+            }
+            else if ( !character.isSpace() && character != QLatin1Char( '_' ) ) {
+                return false;
+            }
+        }
+        return digit;
+    };
     if ( step.contains( "action_id" ) || step.contains( "pack_action" ) ) {
         return QStringLiteral( "that also names an action" );
     }
@@ -275,15 +301,14 @@ QString inlineStepError( const QJsonObject& step )
     if ( type != QLatin1String( "string" ) && type != QLatin1String( "hexstring" ) ) {
         return QStringLiteral( "whose action type is not string or hexString" );
     }
-    if ( !sequence.value( "value" ).isString() || sequence.value( "value" ).toString().isEmpty() ) {
+    // CILogg trims the value: a value of spaces is none (independent review of #277).
+    if ( !sequence.value( "value" ).isString()
+         || sequence.value( "value" ).toString().trimmed().isEmpty() ) {
         return QStringLiteral( "whose action has no value" );
     }
-    if ( type == QLatin1String( "hexstring" ) ) {
-        static const QRegularExpression hex( QStringLiteral(
-            R"(^\s*(?:[0-9A-Fa-f]{2}|\$\{[^}]+\}|\{[A-Za-z0-9_]+\})(?:\s*(?:[0-9A-Fa-f]{2}|\$\{[^}]+\}|\{[A-Za-z0-9_]+\}))*\s*$)" ) );
-        if ( !hex.match( sequence.value( "value" ).toString() ).hasMatch() ) {
-            return QStringLiteral( "whose hex action is not byte pairs" );
-        }
+    if ( type == QLatin1String( "hexstring" )
+         && !hexPayloadReadable( sequence.value( "value" ).toString() ) ) {
+        return QStringLiteral( "whose hex action is not hex" );
     }
     return {};
 }
@@ -309,7 +334,8 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
         const auto object = step.toObject();
         // An inline step sends its own sequence (#259): it runs no action, so it links to none.
         if ( step.isObject() && object.contains( "kind" ) ) {
-            const auto kind = object.value( "kind" ).toString();
+            // CILogg trims and lowercases the kind.
+            const auto kind = object.value( "kind" ).toString().trimmed().toLower();
             if ( kind == QLatin1String( "inline" ) ) {
                 // Checked as CILogg reads it, so a pack the store takes also loads (Codex review
                 // of #277): a string or hex payload, nothing that names an action.
