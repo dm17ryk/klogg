@@ -205,6 +205,11 @@ computation. The list below is not exhaustive; the decoders are the authority:
   counts;
 - unpaired UTF-16 surrogates.
 
+A PCRE2-based validator can stop at its default heap limit when it runs the base64
+pattern on a value close to 1 MiB, and Qt reports that as a plain no-match. ECMA-262
+and Python engines have no such limit. The test validator therefore refuses to search a
+value longer than 65536 characters, so no rejection in the tests rests on a failed search.
+
 JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units, so
 the codecs' tighter bounds apply. A schema-valid envelope can therefore still fail to
 decode. The other way round, a decodable envelope that the schema rejects, never happens.
@@ -216,7 +221,10 @@ unknown keyword fails the test, and the patterns are used as shipped:
 
 - the output of every encoder, for every value tag, origin kind, column role and type,
   and with each optional member present and absent, is valid under its definition and
-  decodes and re-encodes unchanged; so do bytes at exactly 1 MiB;
+  decodes and re-encodes unchanged; bytes at exactly 1 MiB decode, and the base64 length
+  rule at that size is checked with the schema's own values;
+- each text limit is checked at the boundary: exactly at it the envelope is valid and
+  round-trips, one past it the schema and the codec both refuse it;
 - the schema's value tags and column roles are exactly the codec's names;
 - malformed envelopes are rejected by both the schema and the decoder: extra or missing
   members, value and bits on the wrong type, noncanonical, out-of-range or

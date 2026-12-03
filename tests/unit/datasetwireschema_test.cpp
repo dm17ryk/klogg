@@ -40,6 +40,13 @@ QJsonObject loadSchema()
     return document.object();
 }
 
+// PCRE2 (behind QRegularExpression) can stop at its default heap limit on a long subject, for
+// example the base64 pattern's repeated 4-character group on a value near 1 MiB, and Qt then
+// reports a plain no-match without any warning or error. A "rejected" result for such a subject
+// could not be trusted, so the validator refuses to search one this long and fails the test
+// instead. At this length the group repeats about 16000 times, far below the heap limit.
+constexpr int MaxPatternSubjectUnits = 65536;
+
 // A validator for the subset of JSON Schema 2020-12 the dataset schema uses.
 class Validator {
 public:
@@ -100,6 +107,10 @@ private:
         static const QSet<QString> annotations{ QStringLiteral( "description" ),
                                                 QStringLiteral( "title" ) };
         for ( auto it = schema.begin(); it != schema.end(); ++it ) {
+            // Probing a branch only needs to know whether it fails; like real validators, stop at
+            // the first error (so the base64 pattern never runs on a value whose type is not bytes).
+            if ( probing_ > 0 && !errors.isEmpty() )
+                return;
             const auto& keyword = it.key();
             const auto rule = it.value();
             if ( annotations.contains( keyword ) ) {
@@ -131,8 +142,12 @@ private:
                 REQUIRE( source.endsWith( QStringLiteral( "(?![\\s\\S])" ) ) );
                 const QRegularExpression pattern( source );
                 REQUIRE( pattern.isValid() );
-                if ( value.isString() && !pattern.match( value.toString() ).hasMatch() )
-                    errors << path + QStringLiteral( ": does not match " ) + rule.toString();
+                if ( value.isString() ) {
+                    INFO( path.toStdString() << ": " << source.left( 80 ).toStdString() );
+                    REQUIRE( value.toString().size() <= MaxPatternSubjectUnits );
+                    if ( !pattern.match( value.toString() ).hasMatch() )
+                        errors << path + QStringLiteral( ": does not match " ) + source;
+                }
             }
             else if ( keyword == QLatin1String( "minLength" ) ) {
                 // JSON Schema lengths count code points (UTF-16 surrogate pairs count once).
@@ -158,6 +173,8 @@ private:
                 const auto properties = rule.toObject();
                 for ( auto property = properties.begin(); property != properties.end();
                       ++property ) {
+                    if ( probing_ > 0 && !errors.isEmpty() )
+                        break;
                     if ( object.contains( property.key() ) )
                         check( object.value( property.key() ), property.value().toObject(),
                                path + QLatin1Char( '.' ) + property.key(), errors );
@@ -195,7 +212,7 @@ private:
                 int matches = 0;
                 for ( const auto& branch : rule.toArray() ) {
                     QStringList branchErrors;
-                    check( value, branch.toObject(), path, branchErrors );
+                    probe( value, branch.toObject(), path, branchErrors );
                     matches += branchErrors.isEmpty() ? 1 : 0;
                 }
                 const bool ok = keyword == QLatin1String( "oneOf" ) ? matches == 1 : matches >= 1;
@@ -215,7 +232,7 @@ private:
             else if ( keyword == QLatin1String( "if" ) ) {
                 // if/then/else: the condition only selects which branch applies.
                 QStringList conditionErrors;
-                check( value, rule.toObject(), path, conditionErrors );
+                probe( value, rule.toObject(), path, conditionErrors );
                 const auto branch = conditionErrors.isEmpty() ? QStringLiteral( "then" )
                                                               : QStringLiteral( "else" );
                 if ( schema.contains( branch ) )
@@ -226,7 +243,7 @@ private:
             }
             else if ( keyword == QLatin1String( "not" ) ) {
                 QStringList branchErrors;
-                check( value, rule.toObject(), path, branchErrors );
+                probe( value, rule.toObject(), path, branchErrors );
                 if ( branchErrors.isEmpty() )
                     errors << path + QStringLiteral( ": matched a forbidden form" );
             }
@@ -240,7 +257,17 @@ private:
         }
     }
 
+    // Evaluates a branch only to learn whether it holds (oneOf, anyOf, not, if).
+    void probe( const QJsonValue& value, const QJsonObject& schema, const QString& path,
+                QStringList& errors ) const
+    {
+        ++probing_;
+        check( value, schema, path, errors );
+        --probing_;
+    }
+
     QJsonObject root_;
+    mutable int probing_ = 0;
 };
 
 // The wire as a JSON transport carries it.
@@ -350,25 +377,33 @@ std::vector<EventRef> sampleEvents()
     return events;
 }
 
+// Every value of an enum the codec names, read from the codec rather than copied here: the enums
+// count up from zero, and the codec's name function answers "unsupported" past the last value.
+// A type or role added to the codec therefore appears here, and the names test fails until the
+// schema lists it too.
+template <class Enum, class Namer>
+QVector<Enum> codecValues( Namer name )
+{
+    QVector<Enum> values;
+    for ( int i = 0; i < 256; ++i ) {
+        const auto value = static_cast<Enum>( i );
+        if ( name( value ) == QLatin1String( "unsupported" ) )
+            break;
+        values.push_back( value );
+    }
+    REQUIRE( !values.isEmpty() );
+    return values;
+}
+
 const QVector<DatasetRole>& allRoles()
 {
-    static const QVector<DatasetRole> roles{
-        DatasetRole::Unspecified, DatasetRole::Dimension,     DatasetRole::Measure,
-        DatasetRole::Time,        DatasetRole::Source,        DatasetRole::Event,
-        DatasetRole::LowerBound,  DatasetRole::UpperBound,    DatasetRole::Count,
-        DatasetRole::Numerator,   DatasetRole::Denominator,   DatasetRole::Duration,
-        DatasetRole::HierarchyPath, DatasetRole::EdgeSource,  DatasetRole::EdgeTarget,
-        DatasetRole::Lineage };
+    static const auto roles = codecValues<DatasetRole>( &datasetRoleName );
     return roles;
 }
 
 const QVector<FieldType>& allTypes()
 {
-    static const QVector<FieldType> types{
-        FieldType::Missing, FieldType::Null,      FieldType::Bool,     FieldType::Int64,
-        FieldType::UInt64,  FieldType::Decimal,   FieldType::Float64,  FieldType::String,
-        FieldType::Bytes,   FieldType::Timestamp, FieldType::Duration, FieldType::Array,
-        FieldType::Object,  FieldType::Invalid };
+    static const auto types = codecValues<FieldType>( &fieldTypeName );
     return types;
 }
 
@@ -445,7 +480,11 @@ TEST_CASE( "F01 wire schema accepts every encoder's envelopes", "[data][F01][wir
     CHECK( encodeDatasetSchema( *decodedSchema.value ) == schemaWire );
 
     const auto revision = sampleRevision( schema.schemaId() );
-    requireValid( validator, encodeDatasetRevision( revision ), QStringLiteral( "datasetRevision" ) );
+    const auto revisionWire = encodeDatasetRevision( revision );
+    requireValid( validator, revisionWire, QStringLiteral( "datasetRevision" ) );
+    const auto decodedRevision = decodeDatasetRevision( toJson( revisionWire ).toVariantMap() );
+    REQUIRE( decodedRevision.value );
+    CHECK( encodeDatasetRevision( *decodedRevision.value ) == revisionWire );
     for ( const auto kind : { DatasetReferenceKind::Cursor, DatasetReferenceKind::Lineage } ) {
         const auto reference = makeDatasetReference( kind, revision, QStringLiteral( "token-1" ) );
         REQUIRE( reference.value );
@@ -490,8 +529,11 @@ TEST_CASE( "F01 wire schema names are exactly the codec's names", "[data][F01][w
         addColumn( type, DatasetRole::Unspecified );
     const auto schema = makeDatasetSchema( columns );
     REQUIRE( schema.value );
-    requireValid( validator, encodeDatasetSchema( *schema.value ),
-                  QStringLiteral( "datasetSchema" ) );
+    const auto wire = encodeDatasetSchema( *schema.value );
+    requireValid( validator, wire, QStringLiteral( "datasetSchema" ) );
+    const auto decoded = decodeDatasetSchema( toJson( wire ).toVariantMap() );
+    REQUIRE( decoded.value );
+    CHECK( encodeDatasetSchema( *decoded.value ) == wire );
 }
 
 TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
@@ -764,7 +806,8 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
     // valid; a string of that length ending otherwise holds more than 1 MiB.
     // The whole base64 pattern cannot run on a 1.4 million character subject here: PCRE2 backtracks
     // the repeated 4-character group with a heap frame per repetition and stops at its default
-    // heap limit, which QRegularExpression reports as no match (ECMA engines have no such limit).
+    // heap limit, which QRegularExpression reports as a plain no-match (ECMA engines have no such
+    // limit).
     // So this boundary is checked with the schema's own values directly: the length cap, the
     // if/then length and the then-pattern, which is a plain character class and runs linearly.
     const auto maximal
@@ -790,6 +833,7 @@ TEST_CASE( "F01 wire schema and decoders reject the same malformed envelopes",
                                           .toString() );
     REQUIRE( atLimit.isValid() );
     CHECK( atLimit.match( maximalText ).hasMatch() );
+    // The full base64 pattern is not run on this value (see MaxPatternSubjectUnits).
     // One and two bytes past the limit encode to the same length, ending "=" or with no padding:
     // only the "==" rule tells them apart.
     for ( const auto overBy : { 1, 2 } ) {
@@ -859,6 +903,154 @@ TEST_CASE( "F01 wire schema documents its code-point gap", "[data][F01][wiresche
                                                           false } } );
     CHECK_FALSE( made.value );
     CHECK( made.error.code == QLatin1String( "invalid_field_id" ) );
+}
+
+TEST_CASE( "F01 wire schema limits match the codecs at the boundary", "[data][F01][wireschema]" )
+{
+    // Each text limit: exactly at it, the envelope is schema-valid and round-trips; one past it,
+    // the schema and the codec's factory both refuse it. (The factories, not the decoders, show
+    // the codec side for event and schema identities: a mutated envelope would also fail on its
+    // identity hash, which proves nothing about the limit.)
+    const Validator validator( loadSchema() );
+    const auto text = []( int size, char fill ) { return QString( size, QLatin1Char( fill ) ); };
+    const auto schemaRejects = [ & ]( QVariantMap wire, const QString& definition ) {
+        return !validator.validate( toJson( wire ), definition ).isEmpty();
+    };
+    const auto acceptEvent = [ & ]( const DataResult<EventRef>& made ) {
+        REQUIRE( made.value );
+        const auto wire = encodeEventRef( *made.value );
+        requireValid( validator, wire, QStringLiteral( "eventRef" ) );
+        const auto decoded = decodeEventRef( toJson( wire ).toVariantMap() );
+        REQUIRE( decoded.value );
+        CHECK( encodeEventRef( *decoded.value ) == wire );
+        return wire;
+    };
+    const auto setOrigin = []( QVariantMap wire, const QString& key, const QVariant& value ) {
+        auto origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+        origin.insert( key, value );
+        wire.insert( QStringLiteral( "origin" ), origin );
+        return wire;
+    };
+
+    // Identifiers: 256 units (inline source ID and format ID).
+    auto wire = acceptEvent( makeInlineEventRef( { text( 256, 'i' ), 0, 2 }, policy ) );
+    CHECK( schemaRejects( setOrigin( wire, QStringLiteral( "inlineSourceId" ), text( 257, 'i' ) ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( makeInlineEventRef( { text( 257, 'i' ), 0, 2 }, policy ).value );
+    const EventIdentityPolicy longPolicy{ text( 256, 'f' ), 2, 3, 0 };
+    wire = acceptEvent( makeInlineEventRef( { QStringLiteral( "job" ), 0, 2 }, longPolicy ) );
+    auto policyMap = wire.value( QStringLiteral( "policy" ) ).toMap();
+    policyMap.insert( QStringLiteral( "formatId" ), text( 257, 'f' ) );
+    wire.insert( QStringLiteral( "policy" ), policyMap );
+    CHECK( schemaRejects( wire, QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( makeInlineEventRef( { QStringLiteral( "job" ), 0, 2 },
+                                     EventIdentityPolicy{ text( 257, 'f' ), 2, 3, 0 } )
+                     .value );
+
+    // A deferred source: a 4096-unit path, a 128-unit encoding and a 1024-byte file identity.
+    const auto deferredAt = [ & ]( int path, int encoding, int fileId, int digest ) {
+        const SourceManifestEntry entry{ QStringLiteral( "manifest" ),
+                                         QStringLiteral( "member" ),
+                                         4,
+                                         5,
+                                         { text( path, 'p' ), QByteArray( fileId, 'x' ), 20, 20,
+                                           3, std::nullopt, QByteArray( digest, 'd' ),
+                                           text( encoding, 'e' ), 8 } };
+        return makeDeferredEventRef(
+            { QStringLiteral( "manifest" ), QStringLiteral( "member" ), 4, 5, 0, 2, std::nullopt },
+            entry, policy );
+    };
+    wire = acceptEvent( deferredAt( 4096, 128, 1024, 32 ) );
+    const auto setVerification = [ & ]( const QString& key, const QVariant& value ) {
+        auto origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+        auto verification = origin.value( QStringLiteral( "verification" ) ).toMap();
+        verification.insert( key, value );
+        origin.insert( QStringLiteral( "verification" ), verification );
+        auto changed = wire;
+        changed.insert( QStringLiteral( "origin" ), origin );
+        return changed;
+    };
+    CHECK( schemaRejects( setVerification( QStringLiteral( "canonicalOrigin" ), text( 4097, 'p' ) ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( deferredAt( 4097, 128, 1024, 32 ).value );
+    CHECK( schemaRejects( setVerification( QStringLiteral( "encoding" ), text( 129, 'e' ) ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( deferredAt( 4096, 129, 1024, 32 ).value );
+    CHECK( schemaRejects( setVerification( QStringLiteral( "platformFileId" ),
+                                           QString::fromLatin1( QByteArray( 1025, 'x' ).toHex() ) ),
+                          QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( deferredAt( 4096, 128, 1025, 32 ).value );
+    // The digest is exactly 32 bytes (64 hex digits).
+    for ( const auto digest : { 31, 33 } ) {
+        CHECK( schemaRejects( setVerification( QStringLiteral( "sha256Prefix" ),
+                                               QString::fromLatin1( QByteArray( digest, 'd' ).toHex() ) ),
+                              QStringLiteral( "eventRef" ) ) );
+        CHECK_FALSE( deferredAt( 4096, 128, 1024, digest ).value );
+    }
+
+    // Dataset columns: field ID 128, name 256, unit 64, clock domain 256.
+    const auto columnAt = [ & ]( int fieldId, int name, int unit, int clock ) {
+        return makeDatasetSchema( { DatasetColumn{ text( fieldId, 'f' ), text( name, 'n' ),
+                                                   FieldType::Timestamp, text( unit, 'u' ),
+                                                   DatasetRole::Time, text( clock, 'c' ), false,
+                                                   false } } );
+    };
+    const auto atLimit = columnAt( 128, 256, 64, 256 );
+    REQUIRE( atLimit.value );
+    const auto schemaWire = encodeDatasetSchema( *atLimit.value );
+    requireValid( validator, schemaWire, QStringLiteral( "datasetSchema" ) );
+    const auto decodedSchema = decodeDatasetSchema( toJson( schemaWire ).toVariantMap() );
+    REQUIRE( decodedSchema.value );
+    CHECK( encodeDatasetSchema( *decodedSchema.value ) == schemaWire );
+    const auto columnPast = [ & ]( const QString& key, const QString& value ) {
+        auto changed = schemaWire;
+        auto columns = changed.value( QStringLiteral( "columns" ) ).toList();
+        auto column = columns.at( 0 ).toMap();
+        column.insert( key, value );
+        columns[ 0 ] = column;
+        changed.insert( QStringLiteral( "columns" ), columns );
+        return schemaRejects( changed, QStringLiteral( "datasetSchema" ) );
+    };
+    CHECK( columnPast( QStringLiteral( "fieldId" ), text( 129, 'f' ) ) );
+    CHECK_FALSE( columnAt( 129, 256, 64, 256 ).value );
+    CHECK( columnPast( QStringLiteral( "name" ), text( 257, 'n' ) ) );
+    CHECK_FALSE( columnAt( 128, 257, 64, 256 ).value );
+    CHECK( columnPast( QStringLiteral( "unit" ), text( 65, 'u' ) ) );
+    CHECK_FALSE( columnAt( 128, 256, 65, 256 ).value );
+    CHECK( columnPast( QStringLiteral( "clockDomain" ), text( 257, 'c' ) ) );
+    CHECK_FALSE( columnAt( 128, 256, 64, 257 ).value );
+
+    // Revisions and references: job ID, schema ID and token of 256 units. These carry no identity
+    // hash, so the decoders show the codec side directly.
+    const auto revision
+        = makeDatasetRevisionStamp( text( 256, 'j' ), 1, 2, 3, text( 256, 's' ) );
+    REQUIRE( revision.value );
+    const auto reference
+        = makeDatasetReference( DatasetReferenceKind::Cursor, *revision.value, text( 256, 't' ) );
+    REQUIRE( reference.value );
+    const auto referenceWire = encodeDatasetReference( *reference.value );
+    requireValid( validator, referenceWire, QStringLiteral( "datasetReference" ) );
+    const auto decodedReference = decodeDatasetReference( toJson( referenceWire ).toVariantMap() );
+    REQUIRE( decodedReference.value );
+    CHECK( encodeDatasetReference( *decodedReference.value ) == referenceWire );
+    auto pastWire = referenceWire;
+    pastWire.insert( QStringLiteral( "token" ), text( 257, 't' ) );
+    CHECK( schemaRejects( pastWire, QStringLiteral( "datasetReference" ) ) );
+    CHECK_FALSE( decodeDatasetReference( toJson( pastWire ).toVariantMap() ).value );
+    for ( const auto* key : { "jobId", "schemaId" } ) {
+        auto revisionWire = encodeDatasetRevision( *revision.value );
+        revisionWire.insert( QString::fromLatin1( key ), text( 257, 'x' ) );
+        CHECK( schemaRejects( revisionWire, QStringLiteral( "datasetRevision" ) ) );
+        CHECK_FALSE( decodeDatasetRevision( toJson( revisionWire ).toVariantMap() ).value );
+    }
+
+    // A raw lexeme of exactly 1048576 units is kept; the overlong case is in the rejection test.
+    const auto rawAtLimit
+        = makeFieldValue( QStringLiteral( "s" ), text( FieldValueLimits::MaxTextUnits, 'r' ) );
+    REQUIRE( rawAtLimit.value );
+    const auto valueWire = encodeFieldValue( *rawAtLimit.value );
+    requireValid( validator, valueWire, QStringLiteral( "fieldValue" ) );
+    REQUIRE( decodeFieldValue( toJson( valueWire ).toVariantMap() ).value );
 }
 
 TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][F01][wireschema]" )
