@@ -119,6 +119,9 @@ TEST_CASE( "ai ask redaction rules", "[ai]" )
     // Six groups of an IPv6 address are not a MAC: the whole address is redacted.
     CHECK( redact( "route fd00:aaaa:12:34:56:78:9a:bc up" ) == "route <IPV6> up" );
     CHECK( redact( "mac 00-1a-2b-3c-4d-5e, next" ) == "mac <MAC>, next" );
+    // A MAC right after a label is still a MAC.
+    CHECK( redact( "MAC:00:1a:2b:3c:4d:5e up" ) == "MAC:<MAC> up" );
+    CHECK( redact( "MAC:00-1a-2b-3c-4d-5e up" ) == "MAC:<MAC> up" );
     CHECK( redact( "auth=Basic dXNlcjpwYXNz next" ) == "auth=<SECRET> next" );
     CHECK( redact( "header Bearer abc.def-ghi" ) == "header Bearer <SECRET>" );
     CHECK( redact( "call +1 (555) 123-4567 now" ) == "call <PHONE> now" );

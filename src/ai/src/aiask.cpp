@@ -76,10 +76,8 @@ std::vector<RedactionRule> defaultRedactionRules()
         { QStringLiteral( "email" ),
           QStringLiteral( "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+" ),
           QStringLiteral( "<EMAIL>" ), true },
-        // Not inside a longer colon-separated value: six groups of an IPv6 address are not a MAC.
-        { QStringLiteral( "mac" ),
-          QStringLiteral( "(?<![\\w:])[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?![\\w:])" ),
-          QStringLiteral( "<MAC>" ), true },
+        // IPv6 goes before MAC: six groups of an address must not become a MAC and leave the rest
+        // of it (the network prefix) in clear.
         { QStringLiteral( "ipv6" ),
           // Full form (8 groups, or 6 and an IPv4 tail), a compression after a group, and a
           // leading compression (::1, ::ffff:10.0.0.1); every form may end in an IPv4 tail.
@@ -94,6 +92,10 @@ std::vector<RedactionRule> defaultRedactionRules()
                           "(?:[0-9A-Fa-f]{1,4}:)*(?:\\d{1,3}(?:\\.\\d{1,3}){3}|[0-9A-Fa-f]{1,4})"
                           "(?![\\w:]|\\.\\d)" ),
           QStringLiteral( "<IPV6>" ), true },
+        // After a label too ("MAC:00:1a:2b:3c:4d:5e"); not part of a longer word.
+        { QStringLiteral( "mac" ),
+          QStringLiteral( "(?<!\\w)[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}(?!\\w)" ),
+          QStringLiteral( "<MAC>" ), true },
         { QStringLiteral( "ipv4" ),
           QStringLiteral( "\\b(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)"
                           "\\b" ),
