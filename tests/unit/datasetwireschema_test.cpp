@@ -44,7 +44,8 @@ QJsonObject loadSchema()
 // example the base64 pattern's repeated 4-character group on a value near 1 MiB, and Qt then
 // reports a plain no-match without any warning or error. A "rejected" result for such a subject
 // could not be trusted, so the validator refuses to search one this long and fails the test
-// instead. At this length the group repeats about 16000 times, far below the heap limit.
+// instead. The boundary test shows the base64 pattern still matches a valid value of exactly this
+// length (49152 bytes), so the guard is below the engine's match limits (JIT stack or heap).
 constexpr int MaxPatternSubjectUnits = 65536;
 
 // A validator for the subset of JSON Schema 2020-12 the dataset schema uses.
@@ -1051,6 +1052,143 @@ TEST_CASE( "F01 wire schema limits match the codecs at the boundary", "[data][F0
     const auto valueWire = encodeFieldValue( *rawAtLimit.value );
     requireValid( validator, valueWire, QStringLiteral( "fieldValue" ) );
     REQUIRE( decodeFieldValue( toJson( valueWire ).toVariantMap() ).value );
+
+    // Exactly at the remaining value limits: an Invalid reason of 256 units, a string of 1048576
+    // units, a decimal coefficient of 256 digits (signed or not) and a scale of +-6144.
+    const auto acceptValue = [ & ]( ValuePayload payload, std::optional<QString> raw = {} ) {
+        const auto made = makeFieldValue( std::move( payload ), std::move( raw ) );
+        REQUIRE( made.value );
+        const auto wire = encodeFieldValue( *made.value );
+        requireValid( validator, wire, QStringLiteral( "fieldValue" ) );
+        const auto decoded = decodeFieldValue( toJson( wire ).toVariantMap() );
+        REQUIRE( decoded.value );
+        CHECK( encodeFieldValue( *decoded.value ) == wire );
+    };
+    acceptValue( InvalidValue{ text( FieldValueLimits::MaxReasonUnits, 'r' ) }, QStringLiteral( "x" ) );
+    acceptValue( text( FieldValueLimits::MaxTextUnits, 's' ) );
+    const auto digits = QStringLiteral( "1" ) + text( FieldValueLimits::MaxCoefficientDigits - 1, '0' );
+    acceptValue( DecimalValue{ digits, 0 } );
+    acceptValue( DecimalValue{ QStringLiteral( "-" ) + digits, 0 } );
+    acceptValue( DecimalValue{ QStringLiteral( "15" ), FieldValueLimits::MaxDecimalScale } );
+    acceptValue( DecimalValue{ QStringLiteral( "15" ), -FieldValueLimits::MaxDecimalScale } );
+
+    // The base64 pattern runs on a valid value of exactly the validator's subject limit (49152
+    // bytes encode to 65536 characters), so the guard is below the engine's match limits.
+    const auto atGuard = QByteArray( 49152, 'g' );
+    REQUIRE( atGuard.toBase64().size() == 65536 );
+    acceptValue( atGuard );
+
+    // A schema of exactly 64 columns.
+    QVector<DatasetColumn> columns;
+    for ( int i = 0; i < DatasetSchemaLimits::MaxColumns; ++i )
+        columns.push_back( { QStringLiteral( "c%1" ).arg( i ), QStringLiteral( "C%1" ).arg( i ),
+                             FieldType::String, {}, DatasetRole::Dimension, {}, true, false } );
+    const auto wide = makeDatasetSchema( columns );
+    REQUIRE( wide.value );
+    const auto wideWire = encodeDatasetSchema( *wide.value );
+    requireValid( validator, wideWire, QStringLiteral( "datasetSchema" ) );
+    const auto decodedWide = decodeDatasetSchema( toJson( wideWire ).toVariantMap() );
+    REQUIRE( decodedWide.value );
+    CHECK( encodeDatasetSchema( *decodedWide.value ) == wideWire );
+
+    // A deferred source with a provisional line: its complete line count stays below the quint64
+    // maximum (the codec counts one more line for the provisional one).
+    const auto provisionalAt = [ & ]( quint64 complete ) {
+        const SourceManifestEntry entry{ QStringLiteral( "manifest" ),
+                                         QStringLiteral( "member" ),
+                                         4,
+                                         5,
+                                         { QStringLiteral( "/logs/member.log" ), QByteArray{}, 20,
+                                           20, complete, 16, QByteArray( 32, 'd' ),
+                                           QStringLiteral( "UTF-8" ), 8 } };
+        return makeDeferredEventRef(
+            { QStringLiteral( "manifest" ), QStringLiteral( "member" ), 4, 5, 0, 2, std::nullopt },
+            entry, policy );
+    };
+    const auto maxU64 = std::numeric_limits<quint64>::max();
+    wire = acceptEvent( provisionalAt( maxU64 - 1 ) );
+    auto origin = wire.value( QStringLiteral( "origin" ) ).toMap();
+    auto verification = origin.value( QStringLiteral( "verification" ) ).toMap();
+    verification.insert( QStringLiteral( "completeLineCount" ), QString::number( maxU64 ) );
+    origin.insert( QStringLiteral( "verification" ), verification );
+    wire.insert( QStringLiteral( "origin" ), origin );
+    CHECK( schemaRejects( wire, QStringLiteral( "eventRef" ) ) );
+    CHECK_FALSE( provisionalAt( maxU64 ).value );
+}
+
+TEST_CASE( "F01 wire schema integer ranges match exact arithmetic", "[data][F01][wireschema]" )
+{
+    // Every digit of every range bound changed to every other digit: the pattern's answer must be
+    // the exact arithmetic answer, so a typo in any branch of a generated range pattern fails here.
+    // For uint64 and int64 field values, the decoder must agree too.
+    const Validator validator( loadSchema() );
+    struct Range {
+        QString definition;
+        QString minimum; // as a decimal string, may be negative
+        QString maximum;
+    };
+    const QVector<Range> ranges{
+        { QStringLiteral( "uint64String" ), QStringLiteral( "0" ), QStringLiteral( "18446744073709551615" ) },
+        { QStringLiteral( "lineNumberString" ), QStringLiteral( "1" ), QStringLiteral( "18446744073709551615" ) },
+        { QStringLiteral( "nonNegativeInt64String" ), QStringLiteral( "0" ), QStringLiteral( "9223372036854775807" ) },
+        { QStringLiteral( "int64String" ), QStringLiteral( "-9223372036854775808" ),
+          QStringLiteral( "9223372036854775807" ) } };
+    // Compares two canonical decimal strings exactly (no overflow: by length, then digit by digit).
+    const auto compare = []( const QString& a, const QString& b ) {
+        const bool negA = a.startsWith( QLatin1Char( '-' ) ), negB = b.startsWith( QLatin1Char( '-' ) );
+        if ( negA != negB )
+            return negA ? -1 : 1;
+        const auto magA = negA ? a.mid( 1 ) : a, magB = negB ? b.mid( 1 ) : b;
+        int order = magA.size() != magB.size() ? ( magA.size() < magB.size() ? -1 : 1 )
+                                               : magA.compare( magB );
+        order = order < 0 ? -1 : ( order > 0 ? 1 : 0 );
+        return negA ? -order : order;
+    };
+    const auto canonical = []( const QString& value ) {
+        const auto magnitude = value.startsWith( QLatin1Char( '-' ) ) ? value.mid( 1 ) : value;
+        if ( magnitude.isEmpty() || ( magnitude.size() > 1 && magnitude.at( 0 ) == QLatin1Char( '0' ) ) )
+            return false;
+        for ( const auto ch : magnitude )
+            if ( ch < QLatin1Char( '0' ) || ch > QLatin1Char( '9' ) )
+                return false;
+        return value != QLatin1String( "-0" );
+    };
+    int checked = 0;
+    for ( const auto& range : ranges ) {
+        const QRegularExpression pattern(
+            validator.def( range.definition ).value( QStringLiteral( "pattern" ) ).toString() );
+        REQUIRE( pattern.isValid() );
+        QStringList candidates;
+        for ( const auto& bound : { range.minimum, range.maximum } ) {
+            const auto start = bound.startsWith( QLatin1Char( '-' ) ) ? 1 : 0;
+            for ( int i = start; i < bound.size(); ++i ) {
+                for ( char digit = '0'; digit <= '9'; ++digit ) {
+                    auto changed = bound;
+                    changed[ i ] = QLatin1Char( digit );
+                    candidates << changed;
+                }
+            }
+            candidates << bound + QLatin1Char( '0' ) << bound.left( bound.size() - 1 );
+        }
+        for ( const auto& candidate : candidates ) {
+            const bool expected = canonical( candidate ) && compare( candidate, range.minimum ) >= 0
+                                  && compare( candidate, range.maximum ) <= 0;
+            INFO( range.definition.toStdString() << " " << candidate.toStdString() );
+            CHECK( pattern.match( candidate ).hasMatch() == expected );
+            ++checked;
+            if ( range.definition == QLatin1String( "uint64String" )
+                 || range.definition == QLatin1String( "int64String" ) ) {
+                const auto type = range.definition == QLatin1String( "uint64String" )
+                                      ? QStringLiteral( "uint64" )
+                                      : QStringLiteral( "int64" );
+                const QVariantMap wire{ { QStringLiteral( "schemaVersion" ), 1 },
+                                        { QStringLiteral( "type" ), type },
+                                        { QStringLiteral( "value" ), candidate } };
+                CHECK( decodeFieldValue( wire ).value.has_value() == expected );
+            }
+        }
+    }
+    CHECK( checked > 500 );
 }
 
 TEST_CASE( "F01 typed-values fixture is valid and round-trips exactly", "[data][F01][wireschema]" )

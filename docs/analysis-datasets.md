@@ -205,10 +205,11 @@ computation. The list below is not exhaustive; the decoders are the authority:
   counts;
 - unpaired UTF-16 surrogates.
 
-A PCRE2-based validator can stop at its default heap limit when it runs the base64
+A PCRE2-based validator can stop at a match resource limit (JIT stack or heap) when it runs the base64
 pattern on a value close to 1 MiB, and Qt reports that as a plain no-match. ECMA-262
 and Python engines have no such limit. The test validator therefore refuses to search a
-value longer than 65536 characters, so no rejection in the tests rests on a failed search.
+value longer than 65536 characters (a test shows the pattern still matches a valid value of
+exactly that length), so no rejection in the tests rests on a failed search.
 
 JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units, so
 the codecs' tighter bounds apply. A schema-valid envelope can therefore still fail to

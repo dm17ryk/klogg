@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dm17ryk/klogg/schemas/cilogg-dataset-v1.schema.json",
   "title": "CILogg dataset wire contract, version 1",
-  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata. Every envelope a decoder accepts is valid here, and the schema rejects each malformed form it can express: members, types, canonical forms, ranges, lengths and control characters. Patterns end in (?![\\s\\S]) rather than $, so validators that search with $ still reject a trailing newline. Checks that compare members with each other or need a computation stay decoder-only (see docs/analysis-datasets.md, F01f, for the list), and maxLength counts code points where the codecs count UTF-16 units, so a schema-valid envelope can still fail to decode. A PCRE2-based validator can reach its default heap limit on the base64 pattern for values near 1 MiB; ECMA-262 and Python engines do not. tests/unit/datasetwireschema_test.cpp checks the schema against the codecs. Wide integers are canonical base-10 strings, never JSON numbers.",
+  "description": "The version-1 envelopes of the F01 data contracts: exact field values, event references, dataset schemas, revisions and references. Each definition mirrors one encoder in src/logdata. Every envelope a decoder accepts is valid here, and the schema rejects each malformed form it can express: members, types, canonical forms, ranges, lengths and control characters. Patterns end in (?![\\s\\S]) rather than $, so validators that search with $ still reject a trailing newline. Checks that compare members with each other or need a computation stay decoder-only (see docs/analysis-datasets.md, F01f, for the list), and maxLength counts code points where the codecs count UTF-16 units, so a schema-valid envelope can still fail to decode. A PCRE2-based validator can reach a match resource limit (JIT stack or heap) on the base64 pattern for values near 1 MiB; ECMA-262 and Python engines do not. tests/unit/datasetwireschema_test.cpp checks the schema against the codecs. Wide integers are canonical base-10 strings, never JSON numbers.",
   "$defs": {
     "uint64String": {
       "type": "string",
@@ -235,7 +235,7 @@
             },
             "value": {
               "type": "string",
-              "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])",
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?(?![\\s\\S])",
               "maxLength": 1398104,
               "if": {
                 "minLength": 1398104
@@ -433,7 +433,21 @@
         "encoding",
         "decodingRevision"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "required": [
+          "provisionalLineStart"
+        ]
+      },
+      "then": {
+        "properties": {
+          "completeLineCount": {
+            "not": {
+              "const": "18446744073709551615"
+            }
+          }
+        }
+      }
     },
     "deferredFileOrigin": {
       "type": "object",
