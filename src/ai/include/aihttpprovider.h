@@ -76,6 +76,8 @@ private:
     int timeoutMs_;
     int maxOutputTokens_;
     qint64 maxReplyBytes_ = DefaultMaxReplyBytes;
+    // False once the provider is destroyed: its replies never call back after that.
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>( true );
     std::unique_ptr<QNetworkAccessManager> network_;
 };
 

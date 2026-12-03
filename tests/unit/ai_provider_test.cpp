@@ -580,6 +580,48 @@ TEST_CASE( "ai request timeout is a deadline, not only an idle timeout", "[ai]" 
     CHECK( result->error == QStringLiteral( "No answer within 5 s." ) );
 }
 
+TEST_CASE( "ai provider kept alive only by its own callback is released safely", "[ai]" )
+{
+    // A caller (the Ask AI service) may hold the provider only in the answer callback, so the
+    // provider is destroyed while its reply is being deleted. It must not delete that reply again.
+    const QByteArray okBody = R"({"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]})";
+    TinyHttpServer server;
+    for ( int round = 0; round < 5; ++round ) {
+        server.queue( 200, okBody );
+    }
+    for ( int round = 0; round < 10; ++round ) {
+        // Even rounds: nothing listens on port 1, the connection is refused.
+        const auto url = round % 2 == 0 ? QStringLiteral( "http://127.0.0.1:1" ) : server.baseUrl();
+        std::optional<ChatResult> result;
+        {
+            std::shared_ptr<AiProvider> provider
+                = makeProvider( localSettings( url, Protocol::OpenAi ), {}, nullptr );
+            REQUIRE( provider );
+            auto* raw = provider.get();
+            raw->chat( oneQuestion( QStringLiteral( "q" ) ),
+                       [ &result, provider ]( const ChatResult& r ) { result = r; } );
+        }
+        REQUIRE( waitUntil( [ & ] { return result.has_value(); } ) );
+        CHECK( result->ok == ( round % 2 == 1 ) );
+        waitUntil( [] { return false; }, 100 ); // the deferred deletions run here
+    }
+
+    // A provider destroyed before its reply arrives never calls back.
+    server.queueNever();
+    int calls = 0;
+    {
+        auto provider = makeProvider( localSettings( server.baseUrl(), Protocol::OpenAi ), {},
+                                      nullptr );
+        REQUIRE( provider );
+        provider->chat( oneQuestion( QStringLiteral( "hang" ) ),
+                        [ &calls ]( const ChatResult& ) { ++calls; } );
+        const auto before = server.requests.size();
+        REQUIRE( waitUntil( [ & ] { return server.requests.size() > before; } ) );
+    }
+    waitUntil( [] { return false; }, 200 );
+    CHECK( calls == 0 );
+}
+
 TEST_CASE( "ai cut or oversized replies are errors, never parsed", "[ai]" )
 {
     const QByteArray okBody = R"({"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]})";

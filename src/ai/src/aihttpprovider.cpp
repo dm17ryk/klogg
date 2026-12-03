@@ -276,6 +276,12 @@ QNetworkProxy HttpAiProvider::proxy() const
 HttpAiProvider::~HttpAiProvider()
 {
     apiKey_.fill( '\0' );
+    // A caller may keep the provider alive only through a pending callback, so this destructor
+    // can run while a reply of this manager is itself being destroyed. Deleting the manager now
+    // would delete that reply a second time: it goes when control is back in the event loop.
+    // Replies still running then are dropped without calling back.
+    *alive_ = false;
+    network_.release()->deleteLater();
 }
 
 QString HttpAiProvider::displayName() const
@@ -345,8 +351,11 @@ Cancel HttpAiProvider::post( const QString& path, const QJsonObject& body, Reply
     } );
     deadline->start( timeoutMs_ );
     QObject::connect( reply, &QNetworkReply::finished, reply,
-                      [ reply, state, done, timeoutSeconds, maxReplyBytes ] {
+                      [ reply, state, done, timeoutSeconds, maxReplyBytes, alive = alive_ ] {
                           reply->deleteLater();
+                          if ( !*alive ) {
+                              return;
+                          }
                           const auto status
                               = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
                           const bool success = status >= 200 && status < 300;
