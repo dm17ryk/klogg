@@ -440,6 +440,14 @@ public:
                 fallBack( reason );
             return;
         }
+        if ( external_ && externalBackend_ == TsharkBackend && stopReason_.isEmpty() ) {
+            // Explicit TShark (#268, review of #285): the engine's own failure is the result, so
+            // a cold TShark that goes on starting says `engine_starting`, not a bare timeout. The
+            // cancellation delivers it (and finishes) before any stop reason could replace it.
+            client()->cancel( id_, "timeout" );
+            if ( completed_ )
+                return;
+        }
         stop( "timeout" );
     }
     void stop( const QString& reason )

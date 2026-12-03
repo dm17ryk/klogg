@@ -2068,6 +2068,27 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         CHECK( firstValue( third ) == "none" );
         CHECK( worker() == started.data() );
     }
+    SECTION( "a first answer delivered after its deadline keeps the worker" )
+    {
+        // Review of #285: the answer that starts the worker can be read just after the request's
+        // deadline; the service then ends the request with a timeout (cancel "timeout"). The worker
+        // is warm by then and stays, or the next request would start cold again.
+        QObject channel;
+        const auto first = evaluateOn( &channel, "late-first", 10000 );
+        REQUIRE( first.value( "state" ) == "completed" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        CHECK( client.cancel( "late-first", "timeout" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        const auto second = evaluateOn( &channel, "late-second", 2000 );
+        CHECK( second.value( "state" ) == "completed" );
+        CHECK( firstValue( second ) == "none" );
+        CHECK( worker() == started.data() );
+        // A later request's overdue answer retires it, as before (a warm worker's answer that
+        // came late says nothing about starting).
+        client.cancel( "late-second", "timeout" );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+    }
     SECTION( "one that never answers within its start budget is retired, and the next one starts" )
     {
         qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "1000" );
@@ -2087,6 +2108,29 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         CHECK( worker() != nullptr );
         CHECK( worker() != stalled.data() );
     }
+}
+
+TEST_CASE( "Explicit TShark past its deadline while TShark starts says engine_starting",
+           "[previewdecoder][issue268]" )
+{
+    // Review of #285: the request's own deadline ended it with a bare "timeout", although the
+    // engine said it was still starting (and went on).
+    FixtureEngine engine( {}, "30000" );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+    // Longer than the request's whole budget, which also covers the selector's start.
+    qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "12000" );
+    QObject channel;
+    auto request = directRequest( "0102", "hex" );
+    request.sessionOwner = &channel;
+    const auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    CHECK( result.value( "backend" ) == "tshark_lua" );
+    CHECK( result.value( "state" ) == "failed" );
+    CHECK( result.value( "reason" ) == "engine_starting" );
+    CHECK( result.value( "engineDetails" ).toMap().value( "stage" ) == "session_start" );
+    CHECK( PreviewService::engineDetailLine( result ).startsWith( "TShark is still starting" ) );
+    // The worker went on starting.
+    CHECK( TsharkPreviewClient::instance().findChildren<QProcess*>().size() == 1 );
 }
 
 TEST_CASE( "A TShark failure shows its stage, stage times and Lua error", "[previewdecoder][issue268]" )

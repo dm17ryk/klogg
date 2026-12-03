@@ -299,6 +299,14 @@ public:
     {
         if ( retired )
             return reason;
+        if ( reason == QLatin1String( "timeout" ) && !completion && id == warmedBy ) {
+            // The answer that started the worker came just after its request's deadline (review
+            // of #285): the request ends with a timeout, but the worker is warm and stays, so the
+            // next request does not start cold again.
+            LOG_INFO << "Preview worker answered its first request late backend="
+                     << pool_->backend_.name << " request=" << id << "; kept warm";
+            return reason;
+        }
         if ( reason == QLatin1String( "timeout" ) && !warm && starting.isActive() ) {
             if ( !completion )
                 return QStringLiteral( "engine_starting" ); // Ended already; still starting.
@@ -405,6 +413,8 @@ public:
         }
         timeout.stop();
         if ( survived ) {
+            if ( !warm )
+                warmedBy = id;
             warm = true;
             starting.stop();
         }
@@ -459,6 +469,9 @@ public:
     // The request that started the worker and ended at its deadline (#268), while its answer is
     // still due.
     QString staleId;
+    // The request whose answer made the worker warm (review of #285): a timeout for it after its
+    // answer (an overdue delivery) keeps the worker.
+    QString warmedBy;
     quint64 used = 0;
     qint64 diagnostics = 0;
     bool retired = false;
