@@ -866,7 +866,11 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
 
     def test_a_lua_error_on_a_cold_sessions_first_packet_belongs_to_its_start(self):
         # Review of #285: TShark loads its -X Lua while it reads the first packet, so a Lua load
-        # error surfaces there; on a cold session that wait is still the session's start.
+        # error surfaces there; on a cold session that wait is still the session's start. The
+        # worker's clock is the test's: the first packet's wait takes exactly 250 ms of it, so the
+        # stage times are exact, whatever the system timer's resolution.
+        clock = [1000.0]
+
         class Engine:
             def __init__(self):
                 self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
@@ -874,8 +878,12 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
                 self.buffers = [bytearray(), bytearray(b"Lua: Error during loading:\nbad.lua:1\n")]
 
             def packet(self, deadline):
-                time.sleep(0.05)
+                clock[0] += 0.25
                 raise wire.ProofError("lua_failure")
+
+        clock_patch = patch.object(worker.time, "monotonic", side_effect=lambda: clock[0])
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
 
         def start(profile, deadline):
             self.session.engine = Engine()
@@ -891,9 +899,8 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
                 self.session.evaluate(request())
         details = self.session.failure_details()
         self.assertEqual(details["stage"], "session_start")
-        self.assertTrue(details["timings"]["coldStart"])
-        self.assertGreaterEqual(details["timings"]["startMs"], 50)
-        self.assertNotIn("decodeMs", details["timings"])
+        # The whole wait is the start's; no time went by in the other stages.
+        self.assertEqual(details["timings"], {"coldStart": True, "startMs": 250, "bridgeMs": 0})
         self.assertEqual(details["diagnostics"], "Lua: Error during loading:\nbad.lua:1")
         # Warm, the same failure is the decode's.
         with patch.object(self.session, "start"), \
@@ -901,7 +908,10 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
                 patch.object(worker, "capture_record", return_value=(b"h", b"r")):
             with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
                 self.session.evaluate(request(id="two"))
-        self.assertEqual(self.session.failure_details()["stage"], "decode")
+        warm = self.session.failure_details()
+        self.assertEqual(warm["stage"], "decode")
+        self.assertEqual(warm["timings"],
+                         {"coldStart": False, "startMs": 0, "bridgeMs": 0, "decodeMs": 250})
         self.session.engine = None
 
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):

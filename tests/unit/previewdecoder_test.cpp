@@ -1319,7 +1319,8 @@ struct FixtureEngine {
     RestoreDecoder restore;
     RestoreEnvironment python{ "CILOGG_SCRIPT_PYTHON" }, mode{ "CILOGG_PREVIEW_FIXTURE_MODE" },
         pid{ "CILOGG_PREVIEW_FIXTURE_PID" }, start{ "CILOGG_PREVIEW_START_TIMEOUT_MS" },
-        firstDelay{ "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" };
+        firstDelay{ "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" },
+        secondDelay{ "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" };
     // `startBudget`: the engine's start budget (#268); none unless a test is about it, so that a
     // stalled first request ends at its deadline.
     explicit FixtureEngine( QVariantMap config, const QByteArray& startBudget = "0" )
@@ -1329,6 +1330,7 @@ struct FixtureEngine {
                  QByteArray::number( QCoreApplication::applicationPid() ) );
         qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", startBudget );
         qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
         config[ "enabled" ] = true;
         config[ "tshark" ] = QCoreApplication::applicationFilePath();
         config[ "text2pcap" ] = QCoreApplication::applicationFilePath();
@@ -2098,6 +2100,51 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
         qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
         CHECK( evaluateOn( &channel, "lua-retry", 10000 ).value( "state" ) == "completed" );
+    }
+    SECTION( "a late failure of the first message's own decode is not handed on" )
+    {
+        // Review of #285: only a failure of the session's start says something about the next
+        // request; "no dissector for that line" does not.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "decode_failure" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "own-first", 300 ).value( "reason" ) == "engine_starting" );
+        // A request made meanwhile does not get the first message's failure.
+        const auto waited = evaluateOn( &channel, "own-waited", 10000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "worker_failure" );
+        CHECK_FALSE( waited.contains( "diagnostics" ) );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+        // Nor does the owner's next request: it starts a new worker.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        const auto next = evaluateOn( &channel, "own-next", 10000 );
+        CHECK( next.value( "state" ) == "completed" );
+    }
+    SECTION( "a request sent behind the start that passes its deadline keeps the worker" )
+    {
+        // Review of #285: its deadline came while the worker, warm by then, decoded it; the worker
+        // was retired and the next request started cold again.
+        // The waiting request's deadline (8 s) comes after the worker is warm (its start and first
+        // answer within ~6 s, a slow process launch included) and before its own answer (9 s
+        // later).
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS", "9000" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "drain-first", 300 ).value( "reason" ) == "engine_starting" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        const auto waited = evaluateOn( &channel, "drain-waited", 8000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        // The next request waits for that answer (dropped) and is answered by the same worker.
+        const auto next = evaluateOn( &channel, "drain-next", 10000 );
+        INFO( QJsonDocument::fromVariant( next ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( next.value( "state" ) == "completed" );
+        CHECK( firstValue( next ) == "none" );
+        CHECK( worker() == started.data() );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
     }
     SECTION( "a deadline before the worker process started still sends its request" )
     {

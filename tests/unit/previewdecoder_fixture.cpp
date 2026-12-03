@@ -92,6 +92,10 @@ int main( int argc, char** argv )
         return 2;
     // #268: an engine whose first answer comes this late (milliseconds): TShark starting cold.
     auto firstDelay = qEnvironmentVariableIntValue( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+    // Review of #285: the second answer this late (a request sent behind the start that passes
+    // its deadline while it decodes).
+    auto secondDelay = qEnvironmentVariableIntValue( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
+    int answered = 0;
     while ( true ) {
         const auto header = exact( input, 4 );
         if ( header.size() != 4 )
@@ -105,6 +109,8 @@ int main( int argc, char** argv )
         if ( firstDelay > 0 ) {
             QThread::msleep( static_cast<unsigned long>( std::exchange( firstDelay, 0 ) ) );
         }
+        if ( ++answered == 2 && secondDelay > 0 )
+            QThread::msleep( static_cast<unsigned long>( secondDelay ) );
         if ( mode == "crash" )
             return 42;
         if ( mode == "stall" ) {
@@ -371,6 +377,15 @@ int main( int argc, char** argv )
             response[ "diagnostics" ]
                 = "Lua: Error during loading:\n"
                   " probe.lua:3: Proto_new: there cannot be two protocols with the same description";
+        }
+        // A failure of this request's own message (review of #285): no dissector for it.
+        if ( mode == "decode_failure" ) {
+            response[ "state" ] = "failed";
+            response[ "reason" ] = "dissector_not_dispatched";
+            response[ "available" ] = false;
+            response[ "complete" ] = false;
+            response[ "fields" ] = QJsonArray{};
+            response[ "stage" ] = "decode";
         }
         if ( mode == "details_completed" )
             response[ "stage" ] = "decode";

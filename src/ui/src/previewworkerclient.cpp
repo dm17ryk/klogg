@@ -314,6 +314,20 @@ public:
                      << pool_->backend_.name << " request=" << id << "; kept warm";
             return reason;
         }
+        if ( reason == QLatin1String( "timeout" ) && completion && id == drainable ) {
+            // A request that waited behind the start, sent only when the worker was warm (review
+            // of #285): it ends with a timeout, its answer is dropped, and the worker stays.
+            timeout.stop();
+            drainable.clear();
+            staleId = id;
+            detached = true;
+            LOG_INFO << "Preview worker request past its deadline after waiting for the start "
+                     << "backend=" << pool_->backend_.name << " request=" << id << "; kept warm";
+            auto done = std::move( completion );
+            completion = {};
+            done( pool_->failure( reason ) );
+            return reason;
+        }
         if ( reason == QLatin1String( "timeout" ) && !warm && starting.isActive() ) {
             if ( !completion )
                 return QStringLiteral( "engine_starting" ); // Ended already; still starting.
@@ -421,6 +435,12 @@ public:
                      << QJsonDocument( QJsonObject::fromVariantMap(
                                            response.value( "timings" ).toMap() ) )
                             .toJson( QJsonDocument::Compact );
+            if ( !survived && response.value( "stage" ) != QLatin1String( "session_start" ) ) {
+                // A failure of that request's own message (no dissector for it, text2pcap, a
+                // decode error): it says nothing about the next request's (review of #285).
+                retire( "worker_failure" );
+                return;
+            }
             if ( !survived ) {
                 // The engine failed while it started (a Lua error, review of #285). Its failure,
                 // with its stage, times and diagnostics, goes to the request that waited for it,
@@ -442,10 +462,17 @@ public:
             }
             warm = true;
             starting.stop();
-            send(); // A request that waited for it.
+            // A request that waited for it is sent now, late in its budget: its deadline drains
+            // its answer instead of retiring the worker just warmed (review of #285).
+            const bool waited = !pending.isEmpty();
+            send();
+            if ( waited && !retired )
+                drainable = id;
             return;
         }
         timeout.stop();
+        if ( id == drainable )
+            drainable.clear();
         if ( survived ) {
             if ( !warm )
                 warmedBy = id;
@@ -506,6 +533,9 @@ public:
     QString staleId;
     // Its frame while the worker process has not started yet (review of #285).
     QByteArray stalePending;
+    // A request that waited behind the start and was sent when the worker became warm (review of
+    // #285): its deadline drains its answer instead of retiring the worker.
+    QString drainable;
     // The request whose answer made the worker warm (review of #285): a timeout for it after its
     // answer (an overdue delivery) keeps the worker.
     QString warmedBy;
