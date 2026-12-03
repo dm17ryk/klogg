@@ -279,7 +279,31 @@ expose the actual backend, `preferredBackend`, `decoderAttempts` and
 it. The engine keeps the whole budget; the JSON fallback gets what is left of it, and at least 3 s, so after a TShark/Lua
 timeout the JSON result arrives up to 3 s after the budget. Explicit TShark
 does not fall back: its failure is the result; definitions it cannot use leave
-it the default dissector on the input. A completed processing
+it the default dissector on the input.
+
+A TShark session that starts cold (Python, TShark and its Lua loading) can take
+far longer than a decode on a warm one: 11 s were measured on a busy computer
+(#268). The first request of a session may therefore take up to 30 s (its start
+budget) inside the worker. When the request's own budget ends first, it fails
+with `engine_starting` (Automatic shows the JSON preview) while the session
+goes on starting; its late answer is dropped, and the next request finds it
+warm. A request made while it starts waits for it. A session that has not
+answered within the start budget is ended (`start_timeout`) and the next
+request starts a new one. `CILOGG_PREVIEW_START_TIMEOUT_MS` (0 to 60000; 0
+turns it off) sets another start budget. A failed TShark/Lua result, and a JSON
+fallback after one, carries `engineDetails`: the `stage` it failed in
+(`session_start`, `bridge` for text2pcap, or `decode`), its stage `timings`
+(`coldStart`, `startMs`, `bridgeMs`, `decodeMs`) and the end of TShark's
+`diagnostics` (a Lua error's text). The pane's status shows them in one line,
+for example "Lua error while TShark started (cold start, start 11.4 s):
+probe.lua:3: Proto_new: there cannot be two protocols with the same
+description", and its tooltip shows the diagnostics. TShark never loads Lua
+from the user's own Wireshark folders: the worker points every personal and
+global Wireshark folder into its session folder and checks it with
+`tshark -G folders` first, so an older copy of a pack's dissector there does
+not load next to the pack's.
+
+A completed processing
 result does not establish protocol integrity. Engine offsets refer to decoded
 buffers and have unresolved source mapping, not guaranteed positions in the
 original log.

@@ -14,6 +14,7 @@
 #include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QPointer>
 #include <QProcess>
 #include <QRegularExpression>
@@ -70,6 +71,17 @@ QString carrierEncoding( PreviewBufferType type )
         break;
     }
     return QStringLiteral( "utf8" );
+}
+// Issue #268: what an engine's failed result says beyond its reason: the stage it failed in, its
+// stage times and the end of TShark's diagnostics (Lua errors), as `engineDetails`.
+QVariantMap engineDetailsOf( const QVariantMap& response )
+{
+    QVariantMap details;
+    for ( const auto* key : { "stage", "timings", "diagnostics" } ) {
+        if ( response.contains( key ) )
+            details.insert( key, response.value( key ) );
+    }
+    return details;
 }
 QByteArray readExact( QFile& input, int count )
 {
@@ -421,10 +433,11 @@ public:
     {
         if ( external_ && externalBackend_ == TsharkBackend && fallsBack() ) {
             LOG_DEBUG << "Preview engine deadline id=" << id_ << " elapsed_ms=" << elapsed_.elapsed();
-            // Retiring the engine's channel delivers its timeout, which starts the fallback.
-            client()->cancel( id_, "timeout" );
+            // Ending the engine's request delivers its failure, which starts the fallback: the
+            // timeout, or `engine_starting` while a cold TShark goes on starting (#268).
+            const auto reason = client()->cancel( id_, "timeout" );
             if ( !fallback_ && !completed_ )
-                fallBack( "timeout" );
+                fallBack( reason );
             return;
         }
         stop( "timeout" );
@@ -513,6 +526,14 @@ public:
             result[ "preferredBackend" ] = fallbackFrom_;
             result[ "decoderAttempts" ] = QVariantList{ fallbackFrom_, "json_preview" };
             result[ "fallbackReason" ] = fallbackReason_;
+            // Where the engine failed, its stage times and what TShark said (#268).
+            if ( !engineDetails_.isEmpty() )
+                result[ "engineDetails" ] = engineDetails_;
+        }
+        else if ( result.value( "state" ) == "failed" ) {
+            const auto details = engineDetailsOf( result );
+            if ( !details.isEmpty() )
+                result[ "engineDetails" ] = details;
         }
         else if ( request_.decoder == "auto" && snapshot_.configuration.value( "enabled" ).toBool()
                   && result.value( "backend" ) == "json_preview"
@@ -647,6 +668,7 @@ public:
                                        : response.value( "state" ) != "completed"
                                              && !stops.contains( response.value( "reason" ).toString() );
             if ( guard->fallsBack() && failed ) {
+                guard->engineDetails_ = engineDetailsOf( response );
                 guard->fallBack( response.value( "reason" ).toString() );
                 return;
             }
@@ -746,6 +768,8 @@ private:
     QString externalBackend_, fallbackFrom_, fallbackReason_, fallbackCarrier_;
     QByteArray output_;
     qint64 diagnostics_ = 0;
+    // The failed engine's stage, stage times and diagnostics, for the JSON fallback's result.
+    QVariantMap engineDetails_;
     // Counts the stages (selection and engine, then the JSON fallback).
     int stage_ = 0;
     // The request's deadline, from its start: its budget, or later for a JSON fallback.
@@ -869,6 +893,53 @@ QString PreviewService::pythonDecoderLabel( const QVariantMap& result )
     return pack.isEmpty() ? decoder : QStringLiteral( "%1 (%2)" ).arg( decoder, pack );
 }
 
+QString PreviewService::engineDetailLine( const QVariantMap& result )
+{
+    const auto details = result.value( "engineDetails" ).toMap();
+    if ( details.isEmpty() )
+        return {};
+    const auto reason = result.value( "fallbackReason", result.value( "reason" ) ).toString();
+    const auto timings = details.value( "timings" ).toMap();
+    QStringList times;
+    static const QList<std::pair<const char*, const char*>> stages{
+        { "startMs", "start" }, { "bridgeMs", "text2pcap" }, { "decodeMs", "decode" } };
+    for ( const auto& [ key, label ] : stages ) {
+        if ( timings.contains( key ) )
+            times << QStringLiteral( "%1 %2 s" )
+                         .arg( QLatin1String( label ) )
+                         .arg( timings.value( key ).toDouble() / 1000.0, 0, 'f', 1 );
+    }
+    QString line;
+    if ( reason == QLatin1String( "engine_starting" ) )
+        line = QObject::tr( "TShark is still starting (its first use loads the Lua); the next "
+                            "preview uses it" );
+    else {
+        static const QMap<QString, QString> stageNames{
+            { "session_start", QObject::tr( "while TShark started" ) },
+            { "bridge", QObject::tr( "in text2pcap" ) },
+            { "decode", QObject::tr( "while TShark decoded" ) } };
+        const auto stage = stageNames.value( details.value( "stage" ).toString() );
+        line = reason == QLatin1String( "lua_failure" ) ? QObject::tr( "Lua error" ) : reason;
+        if ( !stage.isEmpty() )
+            line += QLatin1Char( ' ' ) + stage;
+    }
+    if ( timings.value( "coldStart" ).toBool() )
+        times.prepend( QObject::tr( "cold start" ) );
+    if ( !times.isEmpty() )
+        line += QStringLiteral( " (%1)" ).arg( times.join( QStringLiteral( ", " ) ) );
+    // The last line of TShark's diagnostics says what went wrong ("Lua: Error during loading:" is
+    // followed by the error).
+    const auto diagnostics = engineDiagnostics( result );
+    if ( !diagnostics.isEmpty() )
+        line += QStringLiteral( ": " ) + diagnostics.section( QLatin1Char( '\n' ), -1 ).trimmed();
+    return line.left( 512 );
+}
+
+QString PreviewService::engineDiagnostics( const QVariantMap& result )
+{
+    return result.value( "engineDetails" ).toMap().value( "diagnostics" ).toString();
+}
+
 QString PreviewService::tooltipHtml( const QVariantMap& result )
 {
     const auto assembly = result.value( "assembly" ).toMap();
@@ -884,6 +955,13 @@ QString PreviewService::tooltipHtml( const QVariantMap& result )
         html = "<b>JSON preview</b><br>";
     if ( !html.isEmpty() && !result.value( "fallbackReason" ).toString().isEmpty() )
         html += "Fallback: " + result.value( "fallbackReason" ).toString().toHtmlEscaped() + "<br>";
+    // Why TShark/Lua failed, with what TShark said (#268).
+    const auto engine = engineDetailLine( result );
+    if ( !engine.isEmpty() )
+        html += engine.toHtmlEscaped() + "<br>";
+    const auto diagnostics = engineDiagnostics( result );
+    if ( !diagnostics.isEmpty() )
+        html += "<pre>" + diagnostics.toHtmlEscaped() + "</pre>";
     if ( !assembly.isEmpty() && assembly.value( "state" ) != "unavailable" ) {
         const auto protocol = assembly.value( "protocol" ).toString().isEmpty()
                                   ? QString( "Message" )

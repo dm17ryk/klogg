@@ -732,8 +732,10 @@ TEST_CASE( "Native owner and token destruction and deadline recover cleanly", "[
     request.sessionOwner = &coldChannel;
     request.timeoutMs = 100;
     const auto timed = PreviewService::evaluateAndWait( request );
-    CHECK( ( timed.value( "reason" ) == "timeout"
-             || timed.value( "reason" ) == "execution_timeout" ) );
+    // The selector's deadline, or the cold engine's: it goes on starting (#268), and the next
+    // request on the channel finds it.
+    CHECK( ( timed.value( "reason" ) == "timeout" || timed.value( "reason" ) == "execution_timeout"
+             || timed.value( "reason" ) == "engine_starting" ) );
     request.timeoutMs = 10000;
     REQUIRE( PreviewService::evaluateAndWait( request ).value( "available" ).toBool() );
 }
@@ -788,10 +790,13 @@ TEST_CASE( "Native framed client rejects malformed output and recovers within bo
            "[previewdecoder]" )
 {
     RestoreEnvironment python( "CILOGG_SCRIPT_PYTHON" ), mode( "CILOGG_PREVIEW_FIXTURE_MODE" ),
-        pid( "CILOGG_PREVIEW_FIXTURE_PID" );
+        pid( "CILOGG_PREVIEW_FIXTURE_PID" ), start( "CILOGG_PREVIEW_START_TIMEOUT_MS" );
     qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
     qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
              QByteArray::number( QCoreApplication::applicationPid() ) );
+    // A stalled worker at its first request is retired at the deadline here: without a start
+    // budget (#268), as before it.
+    qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "0" );
     auto& client = TsharkPreviewClient::instance();
     const QVariantMap profile{ { "tshark", QCoreApplication::applicationFilePath() },
                                { "text2pcap", QCoreApplication::applicationFilePath() },
@@ -1313,12 +1318,17 @@ const QByteArray MappedCarrierDefinitions
 struct FixtureEngine {
     RestoreDecoder restore;
     RestoreEnvironment python{ "CILOGG_SCRIPT_PYTHON" }, mode{ "CILOGG_PREVIEW_FIXTURE_MODE" },
-        pid{ "CILOGG_PREVIEW_FIXTURE_PID" };
-    explicit FixtureEngine( QVariantMap config )
+        pid{ "CILOGG_PREVIEW_FIXTURE_PID" }, start{ "CILOGG_PREVIEW_START_TIMEOUT_MS" },
+        firstDelay{ "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" };
+    // `startBudget`: the engine's start budget (#268); none unless a test is about it, so that a
+    // stalled first request ends at its deadline.
+    explicit FixtureEngine( QVariantMap config, const QByteArray& startBudget = "0" )
     {
         qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
         qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
                  QByteArray::number( QCoreApplication::applicationPid() ) );
+        qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", startBudget );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
         config[ "enabled" ] = true;
         config[ "tshark" ] = QCoreApplication::applicationFilePath();
         config[ "text2pcap" ] = QCoreApplication::applicationFilePath();
@@ -1583,10 +1593,13 @@ TEST_CASE( "Native stop and worker timeout failures retain the same required env
 {
     RestoreDecoder restore;
     RestoreEnvironment python( "CILOGG_SCRIPT_PYTHON" ), mode( "CILOGG_PREVIEW_FIXTURE_MODE" ),
-        pid( "CILOGG_PREVIEW_FIXTURE_PID" );
+        pid( "CILOGG_PREVIEW_FIXTURE_PID" ), start( "CILOGG_PREVIEW_START_TIMEOUT_MS" );
     qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
     qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
              QByteArray::number( QCoreApplication::applicationPid() ) );
+    // The stall is a timeout without a start budget (#268); with one it is `engine_starting`
+    // (tested below, "A cold TShark ...").
+    qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "0" );
     REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
         { { "enabled", true },
           { "tshark", QCoreApplication::applicationFilePath() },
@@ -1973,5 +1986,150 @@ TEST_CASE( "External EHCI recovers exact fields after entered Lua timeout and ca
         }
         for ( const auto& process : owned )
             CHECK( ( !process || process->state() == QProcess::NotRunning ) );
+    }
+}
+
+namespace {
+// One TShark client request on `channel`, waited for (at most its timeout and 3 s).
+QVariantMap evaluateOn( QObject* channel, const QString& id, int timeoutMs )
+{
+    const QVariantMap profile{ { "tshark", QCoreApplication::applicationFilePath() },
+                               { "text2pcap", QCoreApplication::applicationFilePath() },
+                               { "lua", QVariantList{} },
+                               { "dissector", "data" },
+                               { "protocol", "" } };
+    QEventLoop loop;
+    auto reply = std::make_shared<QVariantMap>();
+    const QPointer<QEventLoop> waiter( &loop );
+    TsharkPreviewClient::instance().evaluate( channel, profile, QByteArray::fromHex( "0102" ),
+                                              timeoutMs, id,
+                                              [ reply, waiter ]( QVariantMap value ) {
+                                                  *reply = std::move( value );
+                                                  if ( waiter )
+                                                      waiter->quit();
+                                              } );
+    QTimer::singleShot( timeoutMs + 3000, &loop, &QEventLoop::quit );
+    if ( reply->isEmpty() )
+        loop.exec();
+    return *reply;
+}
+} // namespace
+
+TEST_CASE( "A cold TShark that answers late says it is starting and is warm for the next request",
+           "[previewdecoder][issue268]" )
+{
+    // Issue #268: Python, TShark and its Lua starting cold took 11 s; at the request's deadline
+    // the worker was killed, so every retry started cold again and fell back with "timeout".
+    // The budgets leave room for a slow start of the fixture process itself (seconds on a busy
+    // computer): only the fixture's own delays decide what a request gets.
+    FixtureEngine engine( {}, "30000" );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+    auto& client = TsharkPreviewClient::instance();
+    // The one running worker (a retired one may linger until it has ended).
+    const auto worker = [ &client ]() -> QProcess* {
+        QList<QProcess*> running;
+        for ( auto* process : client.findChildren<QProcess*>() ) {
+            if ( process->state() != QProcess::NotRunning )
+                running << process;
+        }
+        return running.size() == 1 ? running.front() : nullptr;
+    };
+    SECTION( "the request that starts it carries the start budget" )
+    {
+        QObject channel;
+        const auto first = evaluateOn( &channel, "budget-first", 10000 );
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        REQUIRE( first.value( "state" ) == "completed" );
+        CHECK( firstValue( first ) == "30000" );
+        // The request of a warm worker has none.
+        CHECK( firstValue( evaluateOn( &channel, "budget-second", 10000 ) ) == "none" );
+    }
+    SECTION( "past its deadline the request fails with engine_starting; the worker goes on and a "
+             "request made meanwhile waits for it" )
+    {
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        const auto first = evaluateOn( &channel, "cold-first", 300 );
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( first.value( "state" ) == "failed" );
+        CHECK( first.value( "reason" ) == "engine_starting" );
+        CHECK( first.value( "stage" ) == "session_start" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        // Made while the worker still starts: sent once its late answer (dropped) came.
+        const auto second = evaluateOn( &channel, "cold-second", 10000 );
+        INFO( QJsonDocument::fromVariant( second ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( second.value( "state" ) == "completed" );
+        // The same worker, warm now: a short request is answered.
+        CHECK( worker() == started.data() );
+        const auto third = evaluateOn( &channel, "cold-third", 2000 );
+        INFO( QJsonDocument::fromVariant( third ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( third.value( "state" ) == "completed" );
+        CHECK( firstValue( third ) == "none" );
+        CHECK( worker() == started.data() );
+    }
+    SECTION( "one that never answers within its start budget is retired, and the next one starts" )
+    {
+        qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "1000" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "stall" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "stall-first", 200 ).value( "reason" ) == "engine_starting" );
+        const QPointer<QProcess> stalled = worker();
+        REQUIRE( stalled );
+        // A request made while it still starts: past the start budget it fails with it.
+        const auto waited = evaluateOn( &channel, "stall-second", 3000 );
+        CHECK( waited.value( "reason" ) == "start_timeout" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        const auto fresh = evaluateOn( &channel, "stall-third", 10000 );
+        INFO( QJsonDocument::fromVariant( fresh ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( fresh.value( "state" ) == "completed" );
+        // A new worker.
+        CHECK( worker() != nullptr );
+        CHECK( worker() != stalled.data() );
+    }
+}
+
+TEST_CASE( "A TShark failure shows its stage, stage times and Lua error", "[previewdecoder][issue268]" )
+{
+    FixtureEngine engine( { { "previewRoutes", QVariantMap{ { "Mapped carrier",
+                                                              QVariantMap{ { "dissector",
+                                                                             "synthetic" } } } } } } );
+    QObject channel;
+    auto request = directRequest( "AB", "" );
+    request.decoder = "auto";
+    request.dissector.clear();
+    request.sessionOwner = &channel;
+    request.definitions = MappedCarrierDefinitions;
+    // The details are under test, not the budget: room for a slow start of the selector process.
+    request.timeoutMs = 10000;
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "lua_details" );
+    const auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    // Automatic shows the JSON preview, and why TShark/Lua failed.
+    CHECK( result.value( "backend" ) == "json_preview" );
+    CHECK( result.value( "fallbackReason" ) == "lua_failure" );
+    const auto details = result.value( "engineDetails" ).toMap();
+    CHECK( details.value( "stage" ) == "session_start" );
+    CHECK( details.value( "timings" ).toMap().value( "startMs" ).toInt() == 11400 );
+    CHECK( details.value( "diagnostics" ).toString().endsWith( "same description" ) );
+    const auto line = PreviewService::engineDetailLine( result );
+    CHECK( line.toStdString()
+           == "Lua error while TShark started (cold start, start 11.4 s): probe.lua:3: Proto_new: "
+              "there cannot be two protocols with the same description" );
+    CHECK( PreviewService::tooltipHtml( result ).contains( "<pre>Lua: Error during loading:" ) );
+    // Explicit TShark: the failure itself carries them.
+    TsharkPreviewClient::instance().reset();
+    request.decoder = "tshark";
+    const auto failed = PreviewService::evaluateAndWait( request );
+    CHECK( failed.value( "reason" ) == "lua_failure" );
+    CHECK( failed.value( "engineDetails" ).toMap().value( "stage" ) == "session_start" );
+    // A completed result names no stage, and stage times are whole milliseconds.
+    for ( const auto* mode : { "details_completed", "details_timing" } ) {
+        INFO( mode );
+        TsharkPreviewClient::instance().reset();
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", mode );
+        QObject other;
+        CHECK( evaluateOn( &other, QString( "details-%1" ).arg( mode ), 5000 ).value( "reason" )
+               == "worker_protocol_error" );
     }
 }

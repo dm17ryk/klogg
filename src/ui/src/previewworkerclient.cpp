@@ -178,7 +178,13 @@ public:
     {
         connect( channel, &QObject::destroyed, this, [ this ] { retire( "cancelled" ); } );
         timeout.setSingleShot( true );
-        connect( &timeout, &QTimer::timeout, this, [ this ] { retire( "timeout" ); } );
+        connect( &timeout, &QTimer::timeout, this, [ this ] { end( "timeout" ); } );
+        // #268: a worker that has not answered within its start budget is not starting, it hangs.
+        starting.setSingleShot( true );
+        connect( &starting, &QTimer::timeout, this, [ this ] {
+            if ( !warm )
+                retire( "start_timeout" );
+        } );
         connect( process, &QProcess::started, this, [ this ] {
             if ( retired ) {
                 // Cancellation can race an asynchronous start; never leave the late child idle.
@@ -244,6 +250,10 @@ public:
                                      { "op", pool_->backend_.operation },
                                      { "payloadBase64", QString::fromLatin1( payload.toBase64() ) },
                                      { "timeoutMs", timeoutMs } } );
+        // #268: a worker not warm yet may take its start budget for the request that starts it.
+        const int startBudget = pool_->startTimeoutMs();
+        if ( !warm && startBudget > timeoutMs )
+            request.insert( "startTimeoutMs", startBudget );
         const auto body
             = QJsonDocument( QJsonObject::fromVariantMap( request ) ).toJson( QJsonDocument::Compact );
         if ( body.size() > RequestLimit ) {
@@ -274,14 +284,48 @@ public:
             return false;
         }
         LOG_DEBUG << "Preview worker starting backend=" << pool_->backend_.name
-                  << " request=" << id << " request_bytes=" << body.size();
+                  << " request=" << id << " request_bytes=" << body.size()
+                  << " start_budget_ms=" << startBudget;
         process->start( python, { "-I", "-S", "-u", workspace.filePath( pool_->backend_.script ),
                                   "--workspace", workspace.path() } );
+        if ( startBudget > timeoutMs )
+            starting.start( startBudget );
         return true;
+    }
+    // Ends the current request with `reason` (#268). A worker still starting within its start
+    // budget is not retired at the request's deadline: the request fails with `engine_starting`,
+    // and the worker's late answer is dropped (read()), so the next request finds it warm.
+    QString end( const QString& reason )
+    {
+        if ( retired )
+            return reason;
+        if ( reason == QLatin1String( "timeout" ) && !warm && starting.isActive() ) {
+            if ( !completion )
+                return QStringLiteral( "engine_starting" ); // Ended already; still starting.
+            timeout.stop();
+            if ( detached )
+                pending.clear(); // A request that waited for the worker: never sent now.
+            else
+                staleId = id;
+            detached = true;
+            LOG_INFO << "Preview worker still starting at the request's deadline backend="
+                     << pool_->backend_.name << " request=" << id
+                     << " start_budget_left_ms=" << starting.remainingTime();
+            auto done = std::move( completion );
+            completion = {};
+            auto failed = pool_->failure( QStringLiteral( "engine_starting" ) );
+            failed.insert( "stage", "session_start" );
+            done( std::move( failed ) );
+            return QStringLiteral( "engine_starting" );
+        }
+        retire( reason );
+        return reason;
     }
     void send()
     {
-        if ( retired || !owned || pending.isEmpty() )
+        // A request submitted while the worker is still answering the one that started it waits
+        // for that answer (read()): the worker reads its requests one by one.
+        if ( retired || !owned || pending.isEmpty() || detached )
             return;
         if ( process->bytesAvailable() || !output.isEmpty() ) {
             retire( "worker_protocol_error" );
@@ -299,7 +343,9 @@ public:
         if ( retired ) {
             return;
         }
-        if ( !completion ) {
+        // Only an answer to a pending request, or the late one to the request that started the
+        // worker (#268).
+        if ( !completion && !detached ) {
             retire( "worker_protocol_error" );
             return;
         }
@@ -325,7 +371,7 @@ public:
         QJsonParseError error;
         const auto document = QJsonDocument::fromJson( output.mid( 4 ), &error );
         if ( error.error != QJsonParseError::NoError || !document.isObject()
-             || !pool_->backend_.validResponse( document.object(), id ) ) {
+             || !pool_->backend_.validResponse( document.object(), detached ? staleId : id ) ) {
             retire( "worker_protocol_error" );
             return;
         }
@@ -334,7 +380,34 @@ public:
             return;
         auto response = document.object().toVariantMap();
         output.clear();
+        const bool survived
+            = response.value( "state" ) == "completed"
+              || pool_->backend_.survivedFailures.contains( response.value( "reason" ).toString() );
+        if ( detached ) {
+            // The late answer to the request that started the worker: its request ended at its
+            // deadline, so it is dropped; the worker is warm now (#268).
+            detached = false;
+            LOG_INFO << "Preview worker answered after starting backend=" << pool_->backend_.name
+                     << " request=" << staleId << " state=" << response.value( "state" ).toString()
+                     << " reason=" << response.value( "reason" ).toString()
+                     << " timings="
+                     << QJsonDocument( QJsonObject::fromVariantMap(
+                                           response.value( "timings" ).toMap() ) )
+                            .toJson( QJsonDocument::Compact );
+            if ( !survived ) {
+                retire( "worker_failure" );
+                return;
+            }
+            warm = true;
+            starting.stop();
+            send(); // A request that waited for it.
+            return;
+        }
         timeout.stop();
+        if ( survived ) {
+            warm = true;
+            starting.stop();
+        }
         LOG_DEBUG << "Preview worker response id=" << id
                   << " fields=" << response.value( "fields" ).toList().size()
                   << " state=" << response.value( "state" ).toString()
@@ -342,8 +415,7 @@ public:
                   << " diagnostic_bytes=" << diagnostics;
         auto done = std::move( completion );
         completion = {};
-        if ( response.value( "state" ) != "completed"
-             && !pool_->backend_.survivedFailures.contains( response.value( "reason" ).toString() ) )
+        if ( !survived )
             retire( "worker_failure" );
         done( std::move( response ) );
     }
@@ -353,6 +425,7 @@ public:
             return;
         retired = true;
         timeout.stop();
+        starting.stop();
         process->terminateOwned();
         LOG_DEBUG << "Preview worker retiring backend=" << pool_->backend_.name
                   << " reason=" << reason << " request=" << id;
@@ -378,13 +451,22 @@ public:
     OwnedPreviewProcess* process;
     QTemporaryDir workspace;
     QTimer timeout;
+    // #268: the start budget of a worker that has not answered yet.
+    QTimer starting;
     Completion completion;
     QByteArray pending, output;
     QString id;
+    // The request that started the worker and ended at its deadline (#268), while its answer is
+    // still due.
+    QString staleId;
     quint64 used = 0;
     qint64 diagnostics = 0;
     bool retired = false;
     bool owned = false;
+    // The worker has answered a request (#268): its engine is warm.
+    bool warm = false;
+    // The worker still owes the answer to `staleId` (#268).
+    bool detached = false;
 };
 
 PreviewWorkerClient::PreviewWorkerClient( QObject* parent, Backend backend )
@@ -405,6 +487,15 @@ PreviewWorkerClient::~PreviewWorkerClient()
         delete session;
     }
     sessions_.clear();
+}
+int PreviewWorkerClient::startTimeoutMs() const
+{
+    if ( backend_.startTimeoutMs <= 0 )
+        return 0;
+    // A slower or faster start for this computer (or a test), within the worker's own limit.
+    bool ok = false;
+    const auto value = qEnvironmentVariableIntValue( "CILOGG_PREVIEW_START_TIMEOUT_MS", &ok );
+    return ok ? qBound( 0, value, MaxStartTimeoutMs ) : backend_.startTimeoutMs;
 }
 QVariantMap PreviewWorkerClient::failure( const QString& reason ) const
 {
@@ -466,8 +557,9 @@ void PreviewWorkerClient::submit( QObject* owner, const QVariantMap& fields,
     selected->used = ++clock_;
     selected->submit( fields, payload, timeoutMs, id, std::move( done ) );
 }
-void PreviewWorkerClient::cancel( const QString& id, const QString& reason )
+QString PreviewWorkerClient::cancel( const QString& id, const QString& reason )
 {
+    QString applied = reason;
     const auto sessions = sessions_;
     for ( auto* session : sessions )
         if ( !session->retired && session->id == id ) {
@@ -475,8 +567,9 @@ void PreviewWorkerClient::cancel( const QString& id, const QString& reason )
             // The last identity still owns this channel until a new submit replaces it.
             LOG_DEBUG << "Preview worker cancellation id=" << id << " reason=" << reason
                       << " pending=" << static_cast<bool>( session->completion );
-            session->retire( reason );
+            applied = session->end( reason );
         }
+    return applied;
 }
 void PreviewWorkerClient::reset()
 {

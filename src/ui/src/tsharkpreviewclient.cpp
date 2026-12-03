@@ -118,6 +118,36 @@ QJsonArray displayColumns( const QJsonObject& attributes, bool protocol )
                                                     : show;
     return { name, value, raw, text( "pos" ), text( "size" ) };
 }
+// Issue #268: a result's stage times (`coldStart` and the milliseconds of each stage it reached),
+// and a failure's stage and the end of TShark's diagnostics.
+bool validDetails( const QJsonObject& value, bool completed )
+{
+    if ( value.contains( "timings" ) ) {
+        if ( !value.value( "timings" ).isObject() )
+            return false;
+        const auto timings = value.value( "timings" ).toObject();
+        static const QStringList stages{ "startMs", "bridgeMs", "decodeMs" };
+        for ( auto item = timings.begin(); item != timings.end(); ++item ) {
+            const bool known = item.key() == QLatin1String( "coldStart" )
+                                   ? item.value().isBool()
+                                   : stages.contains( item.key() )
+                                         && integer( item.value(), 0, 24.0 * 3600 * 1000 );
+            if ( !known )
+                return false;
+        }
+    }
+    // Only a failure names its stage and TShark's diagnostics.
+    static const QStringList stages{ "session_start", "bridge", "decode" };
+    if ( value.contains( "stage" ) && ( completed || !stages.contains( value.value( "stage" ).toString() ) ) )
+        return false;
+    if ( value.contains( "diagnostics" )
+         && ( completed
+              // The worker counts characters; one outside the BMP is two UTF-16 units here.
+              || !boundedString( value.value( "diagnostics" ),
+                                 2 * TsharkPreviewClient::DiagnosticTailChars ) ) )
+        return false;
+    return true;
+}
 bool validResponse( const QJsonObject& value, const QString& id )
 {
     if ( !integer( value.value( "version" ), 1, 1 ) || value.value( "id" ) != id
@@ -156,10 +186,15 @@ bool validResponse( const QJsonObject& value, const QString& id )
                                "fields",
                                "enginePid",
                                "scriptSha256",
-                               "limit" };
+                               "limit",
+                               "timings",
+                               "stage",
+                               "diagnostics" };
     for ( auto item = value.begin(); item != value.end(); ++item )
         if ( !allowed.contains( item.key() ) )
             return false;
+    if ( !validDetails( value, completed ) )
+        return false;
     // A completed result cut off names its limit; a failure never does (#183).
     if ( value.contains( "limit" ) ? !validLimit( value )
                                    : completed && value.value( "limited" ).toBool() )
@@ -232,7 +267,8 @@ TsharkPreviewClient::TsharkPreviewClient( QObject* parent )
                                QStringLiteral( "workbench_process.py" ) },
                              validResponse,
                              {},
-                             ResultLimitMax } )
+                             ResultLimitMax,
+                             StartTimeoutMs } )
 {
 }
 void TsharkPreviewClient::evaluate( QObject* owner, const QVariantMap& profile,
