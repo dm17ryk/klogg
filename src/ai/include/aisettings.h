@@ -76,9 +76,31 @@ private:
     QMap<QString, QByteArray> keys_;
 };
 
-// On Linux without a connected D-Bus session (headless, containers) it keeps keys in memory for
-// the session: the Secret Service and KWallet both need one.
+// Runs the operations on one slot one at a time, in the order they were asked for, across every
+// handle that shares it: a key applied twice is never left at the older value because the first,
+// slower write finished last, and a read after a write sees that write. Slots do not wait for
+// each other.
+class SerializedAiKeyStore final : public AiKeyStore {
+public:
+    explicit SerializedAiKeyStore( std::shared_ptr<AiKeyStore> inner );
+    void read( const QString& slot, ReadDone done ) override;
+    void write( const QString& slot, const QByteArray& key, Done done ) override;
+    void remove( const QString& slot, Done done ) override;
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
+
+// The process-wide store of the platform, serialized per slot; every handle shares it. On Linux
+// without a D-Bus session with a credential service (headless, containers) it keeps keys in
+// memory for the session: the Secret Service and KWallet both need one.
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore();
+
+namespace detail {
+// The platform store behind createSystemAiKeyStore(): QtKeychain, or memory without it.
+std::shared_ptr<AiKeyStore> createPlatformAiKeyStore();
+} // namespace detail
 
 // Builds the provider the settings describe, or returns nullptr with the reason.
 std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,

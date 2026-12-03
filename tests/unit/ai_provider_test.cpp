@@ -21,6 +21,8 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
+#include <deque>
+
 #include "aifakeprovider.h"
 #include "aihttpprovider.h"
 #include "aisettings.h"
@@ -689,6 +691,79 @@ TEST_CASE( "ai system key store works without a D-Bus session", "[ai]" )
     CHECK( status->error.contains( QStringLiteral( "cannot be reached" ) ) );
 }
 #endif
+
+TEST_CASE( "ai key store runs the operations on a slot in order", "[ai]" )
+{
+    // Every operation finishes only when the test says so.
+    struct ManualStore final : AiKeyStore {
+        std::vector<QString> started;
+        // A deque: finishing one operation starts the next, which appends while it runs.
+        std::deque<std::function<void()>> finish;
+        void read( const QString& slot, ReadDone done ) override
+        {
+            started.push_back( QStringLiteral( "read " ) + slot );
+            finish.push_back( [ this, done ] { done( value, {} ); } );
+        }
+        void write( const QString& slot, const QByteArray& key, Done done ) override
+        {
+            started.push_back( QStringLiteral( "write " ) + slot + QLatin1Char( ' ' )
+                               + QString::fromUtf8( key ) );
+            finish.push_back( [ this, key, done ] {
+                value = key;
+                done( {} );
+            } );
+        }
+        void remove( const QString& slot, Done done ) override
+        {
+            started.push_back( QStringLiteral( "remove " ) + slot );
+            finish.push_back( [ this, done ] {
+                value.reset();
+                done( {} );
+            } );
+        }
+        std::optional<QByteArray> value;
+    };
+    auto inner = std::make_shared<ManualStore>();
+    SerializedAiKeyStore store( inner );
+    std::vector<QString> done;
+    std::optional<QByteArray> readKey;
+
+    // Apply with key A, then key B before A is stored: B starts only after A finished, so B is
+    // what stays; the read that follows sees B.
+    store.write( "s", "A", [ & ]( AiKeyStore::Status ) { done.push_back( "A" ); } );
+    store.write( "s", "B", [ & ]( AiKeyStore::Status ) { done.push_back( "B" ); } );
+    store.read( "s", [ & ]( std::optional<QByteArray> key, AiKeyStore::Status ) {
+        readKey = key;
+        done.push_back( "read" );
+    } );
+    // Another slot does not wait.
+    store.remove( "t", [ & ]( AiKeyStore::Status ) { done.push_back( "t" ); } );
+    REQUIRE( inner->started == std::vector<QString>{ "write s A", "remove t" } );
+
+    inner->finish[ 0 ]();
+    REQUIRE( inner->started.size() == 3 );
+    CHECK( inner->started[ 2 ] == QStringLiteral( "write s B" ) );
+    inner->finish[ 1 ]();
+    inner->finish[ 2 ]();
+    REQUIRE( inner->started.size() == 4 );
+    CHECK( inner->started[ 3 ] == QStringLiteral( "read s" ) );
+    inner->finish[ 3 ]();
+    CHECK( done == std::vector<QString>{ "A", "t", "B", "read" } );
+    CHECK( readKey == QByteArray( "B" ) );
+
+    // A store that answers at once still runs everything, in order.
+    SerializedAiKeyStore immediate( std::make_shared<MemoryAiKeyStore>() );
+    std::vector<QString> order;
+    immediate.write( "s", "1", [ & ]( AiKeyStore::Status ) {
+        order.push_back( "w1" );
+        // Asked from inside a callback: it runs after the operation that called back.
+        immediate.read( "s", [ & ]( std::optional<QByteArray> key, AiKeyStore::Status ) {
+            order.push_back( "r" + QString::fromUtf8( key.value_or( "" ) ) );
+        } );
+    } );
+    immediate.write( "s", "2", [ & ]( AiKeyStore::Status ) { order.push_back( "w2" ); } );
+    CHECK( order == std::vector<QString>{ "w1", "r1", "w2" } );
+}
 
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )
 {
