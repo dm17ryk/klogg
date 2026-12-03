@@ -133,8 +133,8 @@ if(KLOGG_REGEX_BACKEND STREQUAL "hyperscan")
     GITHUB_REPOSITORY
     dm17ryk/hyperscan
     GIT_TAG
-    # intel/hyperscan security fixes to 017268f, BSD db_protect.c, optional HMAC (dm17ryk/hyperscan#2)
-    d1e2759b1af7d88100c3b62981eb9fe0e63cf2d2
+    # intel/hyperscan security fixes to 017268f, BSD db_protect.c, optional HMAC (dm17ryk/hyperscan#2, #3)
+    eed868156e7c19045ca2c514227aa03f1929b66c
     EXCLUDE_FROM_ALL
     YES
     OPTIONS
