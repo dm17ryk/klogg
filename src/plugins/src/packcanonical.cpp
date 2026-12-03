@@ -278,9 +278,9 @@ QString inlineStepError( const QJsonObject& step )
         }
         bool digit = false;
         for ( const auto character : std::as_const( text ) ) {
-            const auto code = character.unicode();
-            if ( ( code >= u'0' && code <= u'9' ) || ( code >= u'a' && code <= u'f' )
-                 || ( code >= u'A' && code <= u'F' ) ) {
+            // As normalizeHexInput: any digit QChar::isDigit takes, and a to f in either case.
+            const auto lower = character.toLower().unicode();
+            if ( character.isDigit() || ( lower >= u'a' && lower <= u'f' ) ) {
                 digit = true;
             }
             else if ( !character.isSpace() && character != QLatin1Char( '_' ) ) {
@@ -297,6 +297,13 @@ QString inlineStepError( const QJsonObject& step )
         return QStringLiteral( "without an action" );
     }
     const auto sequence = action.toObject();
+    // CILogg warns on any other property of a sequence, and a pack's warnings keep it from
+    // loading (independent review of #277).
+    for ( const auto& key : sequence.keys() ) {
+        if ( key != QLatin1String( "type" ) && key != QLatin1String( "value" ) ) {
+            return QStringLiteral( "whose action has an unknown property" );
+        }
+    }
     const auto type = sequence.value( "type" ).toString().trimmed().toLower();
     if ( type != QLatin1String( "string" ) && type != QLatin1String( "hexstring" ) ) {
         return QStringLiteral( "whose action type is not string or hexString" );
@@ -332,6 +339,18 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
     }
     for ( const auto& step : run.value( "steps" ).toArray() ) {
         const auto object = step.toObject();
+        // A step's delay is a whole number of milliseconds from 0, as CILogg checks it when the
+        // pack loads (independent review of #277).
+        if ( object.contains( "delay_ms" ) ) {
+            const auto delay = object.value( "delay_ms" );
+            if ( !delay.isDouble() || delay.toDouble() < 0
+                 || delay.toDouble() > std::numeric_limits<int>::max()
+                 || delay.toDouble() != std::floor( delay.toDouble() ) ) {
+                return QStringLiteral( "response %1 has a step whose delay_ms is not a whole number "
+                                       "from 0." )
+                    .arg( id );
+            }
+        }
         // An inline step sends its own sequence (#259): it runs no action, so it links to none.
         if ( step.isObject() && object.contains( "kind" ) ) {
             // CILogg trims and lowercases the kind.
