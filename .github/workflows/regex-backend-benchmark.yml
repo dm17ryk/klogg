@@ -52,6 +52,15 @@ jobs:
         run: |
           gh run download "${{ inputs.old_run }}" --repo "${{ github.repository }}" -n "${{ matrix.artifact }}" -D build-old
           gh run download "${{ inputs.new_run }}" --repo "${{ github.repository }}" -n "${{ matrix.artifact }}" -D build-new
+      - name: Install the host libraries the AppImage does not bundle
+        # linuxdeployqt leaves the graphics, X11 and font libraries to the host system. The
+        # runner image lacks some of them (libOpenGL, libGLX), and cilogg_grep then cannot start (#293).
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libglx0 libopengl0 libx11-6 libfontconfig1 libfreetype6 zlib1g libgpg-error0
       - name: Unpack cilogg_grep (AppImage)
         if: runner.os == 'Linux'
         shell: bash
@@ -63,6 +72,13 @@ jobs:
             (cd build-$side && "./$(basename "$image")" --appimage-extract > /dev/null)
             root="$PWD/build-$side/squashfs-root"
             test -x "$root/usr/bin/cilogg_grep"
+            # Every library must resolve, or the timed runs fail with exit code 127.
+            missing=$(LD_LIBRARY_PATH="$root/usr/lib" ldd "$root/usr/bin/cilogg_grep" | grep "not found" || true)
+            if [ -n "$missing" ]; then
+              echo "::error::cilogg_grep ($side) has unresolved libraries"
+              echo "$missing"
+              exit 1
+            fi
             printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/usr/lib" exec "%s/usr/bin/cilogg_grep" "$@"\n' "$root" "$root" > "grep-$side"
             chmod +x "grep-$side"
             echo "GREP_$(echo $side | tr a-z A-Z)=$PWD/grep-$side" >> "$GITHUB_ENV"
