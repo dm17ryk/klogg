@@ -1640,6 +1640,25 @@
           ],
           "commit": "1ff3af07d58b055802b286e4ef24a3f683cd67e6",
           "pullRequest": "https://github.com/dm17ryk/klogg/pull/93"
+        },
+        {
+          "id": "F01f",
+          "status": "implemented_pending_gates",
+          "integrationState": "open_pr",
+          "base": "069ae1d3e4322c3f8897461ba9ff7e982d9b0714",
+          "branch": "AgentK/f01f-dataset-wire-schema",
+          "scope": "Formal JSON Schema 2020-12 of the version-1 wire envelopes (fieldValue, eventRef with four origin kinds, datasetSchema, datasetRevision, datasetReference) plus the typed-values fixture, kept in step with the real codecs by a test",
+          "rulings": [
+            "The codecs stay the authority; the schema documents the contract and nothing loads it at run time.",
+            "A test-only validator implements exactly the keywords the schema uses and fails on any other keyword, so the schema cannot grow beyond what is checked.",
+            "No new dependency: no JSON Schema library in the product or CI."
+          ],
+          "localVerification": "MSVC/Qt6.10.1 RelWithDebInfo: [data][F01][wireschema] 4 cases, 1508 assertions passed. Mutation checks: dropping fieldValue.rawLexeme fails 2 cases (7 assertions); allowing extra fieldValue members fails the malformed-envelope case.",
+          "limitations": [
+            "No consumer publishes these shapes yet: describe_dataset / typed get_analysis_results GUI/CLI/MCP parity, revision-cursor issuance and query selectors remain F01 work.",
+            "JSON Schema maxLength counts code points while the codecs bound UTF-16 code units; the codecs' tighter bounds apply.",
+            "Qt5 and hosted platform qualification pending."
+          ]
         }
       ]
     },

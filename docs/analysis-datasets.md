@@ -173,3 +173,32 @@ and control characters fail. Exact record bodies are not copied or logged.
 Qt5 and hosted platform/backend qualification remain release gates, separate from
 local Qt6 tests. No GUI/CLI/native-MCP parity is claimed for this unused contract;
 future consumers must publish its versioned shape through the shared service.
+
+## F01f: formal wire schema (internal prerequisite)
+
+`schemas/cilogg-dataset-v1.schema.json` is the formal JSON Schema (2020-12) of the
+version-1 envelopes above: `fieldValue`, `eventRef` (one definition per origin kind),
+`datasetSchema`, `datasetRevision` and `datasetReference`, under `$defs`. It describes
+what the encoders produce and the decoders accept, including which members are
+optional (for example `rawLexeme`, `bytes`, `provisionalLineStart`) and the canonical
+string forms of wide integers, float bits, base64, keys and identities.
+
+The schema documents the contract; the codecs stay the authority, and nothing loads
+the schema at run time. `tests/unit/datasetwireschema_test.cpp` (`[data][F01][wireschema]`)
+keeps the two in step with a small validator of exactly the keywords the file uses (an
+unknown keyword fails the test):
+
+- the output of every encoder, for every value tag, origin kind, column role and type,
+  is valid under its definition and round-trips through its decoder unchanged;
+- the schema's value tags and column roles are exactly the codec's names;
+- malformed envelopes (extra or missing members, noncanonical numbers, an unknown tag,
+  kind or shape, a wrong version) are rejected by both the schema and the decoder;
+- `test_data/analysis/typed-values.jsonl` (the exact values of F01a: UInt64 maximum,
+  an Int64 above 2^53, a decimal with trailing zeros, negative zero, and the distinct
+  Missing, Null, empty String, false, zero and Invalid) is valid and round-trips byte
+  for byte.
+
+JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units;
+the codecs' tighter bounds apply. Consumers that publish these shapes (dataset pages,
+`describe_dataset`, typed analysis results) reference these definitions; that consumer
+parity, revision-cursor issuance and query selectors remain later F01 work.
