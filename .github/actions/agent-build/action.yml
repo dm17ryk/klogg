@@ -10,6 +10,18 @@ runs:
         echo "CC=${{ matrix.config.cc }}" >> $GITHUB_ENV
         echo "CXX=${{ matrix.config.cxx }}" >> $GITHUB_ENV
 
+    # The CPM dependency sources persist between runs (#296), as the Linux images' prefilled
+    # /usr/local/cpm_cache does for the container jobs: cloning them from GitHub on every run let
+    # any GitHub hiccup (an HTTP 403 on a clone) fail an otherwise good job. The key includes the
+    # job, because the backends need different packages, and the files that pin and patch them.
+    - name: Restore CPM sources
+      id: cpm-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/cpm_cache
+        key: cpm-sources-v1-${{ matrix.config.artifacts_id }}-${{ hashFiles('3rdparty/CMakeLists.txt', 'cmake/CPM.cmake', 'cmake/patch_*.cmake') }}
+        restore-keys: cpm-sources-v1-${{ matrix.config.artifacts_id }}-
+
     - name: configure
       shell: sh
       run: |
@@ -19,7 +31,32 @@ runs:
         if [ -n "$QT_TOOLCHAIN_FILE" ]; then
           EXTRA_CMAKE_OPTS="$EXTRA_CMAKE_OPTS -DCMAKE_TOOLCHAIN_FILE=$QT_TOOLCHAIN_FILE"
         fi
-        cmake $CILOGG_CMAKE_OPTS $EXTRA_CMAKE_OPTS -DCPM_SOURCE_CACHE=$CILOGG_WORKSPACE/cpm_cache -DKLOGG_OVERRIDE_MALLOC=OFF $CILOGG_WORKSPACE
+        status=0
+        cmake $CILOGG_CMAKE_OPTS $EXTRA_CMAKE_OPTS -DCPM_SOURCE_CACHE=$CILOGG_WORKSPACE/cpm_cache -DKLOGG_OVERRIDE_MALLOC=OFF $CILOGG_WORKSPACE > "$RUNNER_TEMP/configure.log" 2>&1 || status=$?
+        cat "$RUNNER_TEMP/configure.log"
+        exit $status
+
+    # With an exact cache hit, configure must take every package from the cache: CPM reports a
+    # cached package as "Adding package <name>@<version> (<tag> at <cache dir>)" and a download as
+    # "(<tag> to <cache dir>)".
+    - name: Check the warm CPM cache made no downloads
+      if: steps.cpm-cache.outputs.cache-hit == 'true'
+      shell: sh
+      run: |
+        downloads=$(grep -E "Adding package .*\(.* to .*cpm_cache" "$RUNNER_TEMP/configure.log" || true)
+        if [ -n "$downloads" ]; then
+          echo "::error::configure downloaded CPM packages although the source cache was warm"
+          echo "$downloads"
+          exit 1
+        fi
+        echo "All $(grep -c "Adding package" "$RUNNER_TEMP/configure.log") CPM packages came from the cache."
+
+    - name: Save CPM sources
+      if: steps.cpm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ github.workspace }}/cpm_cache
+        key: cpm-sources-v1-${{ matrix.config.artifacts_id }}-${{ hashFiles('3rdparty/CMakeLists.txt', 'cmake/CPM.cmake', 'cmake/patch_*.cmake') }}
 
     - name: build
       shell: sh
