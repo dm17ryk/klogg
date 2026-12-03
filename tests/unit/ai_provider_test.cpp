@@ -315,6 +315,29 @@ TEST_CASE( "ai wire formats", "[ai]" )
     CHECK( reply.usage.inputTokens == 7 );
 
     CHECK_FALSE( wire::parseOpenAiReply( "not json" ).ok );
+
+    // A success status with no answer text is an error, never a blank answer.
+    for ( const auto* body :
+          { R"({"stop_reason":"end_turn","content":[]})",
+            R"({"stop_reason":"tool_use","content":[{"type":"tool_use","id":"x","name":"f"}]})",
+            R"({"stop_reason":"end_turn","content":[{"type":"text"}]})" } ) {
+        reply = wire::parseAnthropicReply( body );
+        CHECK_FALSE( reply.ok );
+        CHECK( reply.error.contains( QStringLiteral( "no answer text" ) ) );
+    }
+    reply = wire::parseOpenAiReply(
+        R"({"choices":[{"message":{"content":null},"finish_reason":"content_filter"}]})" );
+    CHECK_FALSE( reply.ok );
+    CHECK( reply.error.contains( QStringLiteral( "content_filter" ) ) );
+    reply = wire::parseOpenAiReply(
+        R"({"choices":[{"message":{"content":null,"refusal":"Not allowed."},"finish_reason":"stop"}]})" );
+    CHECK_FALSE( reply.ok );
+    CHECK( reply.error.contains( QStringLiteral( "Not allowed." ) ) );
+    reply = wire::parseOpenAiReply(
+        R"({"choices":[{"message":{"tool_calls":[{"id":"t"}]},"finish_reason":"tool_calls"}]})" );
+    CHECK_FALSE( reply.ok );
+    CHECK( reply.error.contains( QStringLiteral( "tool_calls" ) ) );
+
     CHECK( wire::errorMessage( R"({"type":"error","error":{"type":"x","message":"bad key"}})" )
            == QStringLiteral( "bad key" ) );
 }
@@ -870,6 +893,12 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
            == "localhost:8000/v1//models" );
     CHECK( urlWithoutUserInfo( "file:/C:/models//user@name" ) == "file:/C:/models//user@name" );
     CHECK( urlWithoutUserInfo( "http://host:8000/a//b@c" ) == "http://host:8000/a//b@c" );
+    // Malformed separators keep no credentials either.
+    CHECK( urlWithoutUserInfo( "https:/user:secret@host/v1" ) == "https:/host/v1" );
+    CHECK( urlWithoutUserInfo( "https:///user:secret@host" ) == "https:///host" );
+    CHECK( urlWithoutUserInfo( "https:/TOKEN@host" ) == "https:/host" );
+    CHECK( urlWithoutUserInfo( "http:user:pw@host" ) == "host" );
+    CHECK( urlWithoutUserInfo( "localhost:8000/v1" ) == "localhost:8000/v1" );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 

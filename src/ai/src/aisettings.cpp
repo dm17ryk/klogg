@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QHash>
 #include <QMutex>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QThread>
 
@@ -13,10 +14,9 @@
 
 namespace cilogg::ai {
 
-// A URL with a user name or password is refused as an endpoint, but it must not reach the
-// settings file either: the credentials are dropped when saving. This works on the text, so a
-// URL that does not parse (a bad port, a typo) loses them too.
-QString urlWithoutUserInfo( const QString& text )
+namespace {
+// The user info of a well-formed authority: after "scheme://" or a leading "//", or at the start.
+QString withoutAuthorityUserInfo( const QString& text )
 {
     // The authority follows the first "//" before any query or fragment, whatever precedes it
     // ("http://", "//", even a mistyped "https ://"); without one, the text starts with it
@@ -49,6 +49,32 @@ QString urlWithoutUserInfo( const QString& text )
         return text;
     }
     return text.left( authorityStart ) + text.mid( authorityStart + at + 1 );
+}
+} // namespace
+
+// A URL with a user name or password is refused as an endpoint, but it must not reach the
+// settings file either: the credentials are dropped when saving. This works on the text, so a
+// URL that does not parse (a bad port, a mistyped "https:/" or "https:///") loses them too.
+QString urlWithoutUserInfo( const QString& text )
+{
+    const auto stripped = withoutAuthorityUserInfo( text );
+    auto queryStart = stripped.size();
+    for ( const auto delimiter : { QLatin1Char( '?' ), QLatin1Char( '#' ) } ) {
+        const auto found = stripped.indexOf( delimiter );
+        if ( found >= 0 && found < queryStart ) {
+            queryStart = found;
+        }
+    }
+    auto head = stripped.left( queryStart );
+    // User info right after a scheme and any number of slashes, or after a leading "//".
+    static const QRegularExpression afterScheme(
+        QStringLiteral( "^([A-Za-z][A-Za-z0-9+. -]*:/+|//)[^/@]*@" ) );
+    head.replace( afterScheme, QStringLiteral( "\\1" ) );
+    // A "name:password@" anywhere before the query: a password is never kept. A path segment
+    // with an '@' but no ':' ("/v1/user@name") is not user info and stays.
+    static const QRegularExpression withPassword( QStringLiteral( "[^/@\\s]*:[^/@\\s]*@" ) );
+    head.replace( withPassword, QString{} );
+    return head + stripped.mid( queryStart );
 }
 
 void AiConfiguration::saveToStorage( QSettings& settings ) const

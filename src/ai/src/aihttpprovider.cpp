@@ -133,6 +133,13 @@ ChatResult parseAnthropicReply( const QByteArray& body )
         result.error = QStringLiteral( "The model declined to answer this request." );
         return result;
     }
+    // A success status with no text (no content, only non-text blocks) is no answer.
+    if ( result.text.trimmed().isEmpty() ) {
+        result.error = QStringLiteral( "The reply has no answer text (stop reason: %1)." )
+                           .arg( result.stopReason.isEmpty() ? QStringLiteral( "none" )
+                                                             : result.stopReason );
+        return result;
+    }
     result.ok = true;
     return result;
 }
@@ -147,9 +154,8 @@ ChatResult parseOpenAiReply( const QByteArray& body )
         return result;
     }
     const auto choice = choices.first().toObject();
-    const auto content = choice.value( QStringLiteral( "message" ) )
-                             .toObject()
-                             .value( QStringLiteral( "content" ) );
+    const auto message = choice.value( QStringLiteral( "message" ) ).toObject();
+    const auto content = message.value( QStringLiteral( "content" ) );
     if ( content.isArray() ) {
         for ( const auto& part : content.toArray() ) {
             result.text += part.toObject().value( QStringLiteral( "text" ) ).toString();
@@ -163,6 +169,22 @@ ChatResult parseOpenAiReply( const QByteArray& body )
     const auto usage = object.value( QStringLiteral( "usage" ) ).toObject();
     result.usage.inputTokens = usage.value( QStringLiteral( "prompt_tokens" ) ).toInt( -1 );
     result.usage.outputTokens = usage.value( QStringLiteral( "completion_tokens" ) ).toInt( -1 );
+    // No text is no answer: a refusal, a filtered answer, a tool call or a malformed reply.
+    if ( result.text.trimmed().isEmpty() ) {
+        const auto refusal = message.value( QStringLiteral( "refusal" ) ).toString();
+        if ( !refusal.isEmpty() ) {
+            result.error = QStringLiteral( "The model declined: %1" ).arg( refusal );
+        }
+        else if ( result.stopReason == QLatin1String( "content_filter" ) ) {
+            result.error = QStringLiteral( "The endpoint filtered the answer (content_filter)." );
+        }
+        else {
+            result.error = QStringLiteral( "The reply has no answer text (finish reason: %1)." )
+                               .arg( result.stopReason.isEmpty() ? QStringLiteral( "none" )
+                                                                 : result.stopReason );
+        }
+        return result;
+    }
     result.ok = true;
     return result;
 }

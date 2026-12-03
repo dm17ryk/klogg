@@ -71,7 +71,7 @@ public:
                 return;
             }
             if ( storeUnusable( error ) ) {
-                state->unusable = true;
+                markLost( state );
             }
             if ( error == QKeychain::EntryNotFound || storeUnusable( error ) ) {
                 state->session.read( slot, done );
@@ -88,7 +88,7 @@ public:
     {
         auto state = state_;
         if ( state->unusable ) {
-            state->session.write( slot, key, std::move( done ) );
+            writeToSession( state, slot, key, done );
             return;
         }
         auto* job = new QKeychain::WritePasswordJob( serviceName( slot ) );
@@ -103,8 +103,8 @@ public:
                                   done( {} );
                               }
                               else if ( storeUnusable( error ) ) {
-                                  state->unusable = true;
-                                  state->session.write( slot, copy, done );
+                                  markLost( state );
+                                  writeToSession( state, slot, copy, done );
                               }
                               else {
                                   done( { QStringLiteral( "The credential store did not accept "
@@ -132,7 +132,7 @@ public:
                 done( {} );
             }
             else if ( storeUnusable( error ) ) {
-                state->unusable = true;
+                markLost( state );
                 done( unreachableRemoval() );
             }
             else {
@@ -149,7 +149,32 @@ private:
     struct State {
         MemoryAiKeyStore session;
         bool unusable = false;
+        // The store worked earlier in this session and then stopped: it may still hold an older
+        // key that a key kept in memory now cannot replace.
+        bool lostDuringSession = false;
     };
+
+    // A key written to memory because the store stopped: the older stored key stays there and
+    // comes back on the next start, so the write is reported, not passed off as stored.
+    static void writeToSession( const std::shared_ptr<State>& state, const QString& slot,
+                                const QByteArray& key, const Done& done )
+    {
+        state->session.write( slot, key, [ state, done ]( Status status ) {
+            if ( state->lostDuringSession ) {
+                status.error = QStringLiteral(
+                    "The credential store stopped responding: the new key is kept only until "
+                    "CILogg exits, and a key stored there earlier may come back on the next "
+                    "start." );
+            }
+            done( status );
+        } );
+    }
+
+    static void markLost( const std::shared_ptr<State>& state )
+    {
+        state->unusable = true;
+        state->lostDuringSession = true;
+    }
     static std::shared_ptr<State> processState()
     {
         static const auto state = [] {
