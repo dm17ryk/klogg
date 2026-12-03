@@ -221,6 +221,9 @@ void AiSettingsWidget::build()
         updateState();
     };
     connect( providerBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this, changed );
+    // The selected provider's stored key is looked up when it is chosen.
+    connect( providerBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
+             &AiSettingsWidget::refreshStoredKeys );
     connect( localProtocolBox_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
              changed );
     for ( auto* edit : { cloudUrlEdit_, cloudModelEdit_, localUrlEdit_, localModelEdit_ } ) {
@@ -390,6 +393,12 @@ void AiSettingsWidget::refreshStoredKeys()
         // Only the latest read of a kind may set its field: an earlier one (another address, or
         // before a write or removal) is stale.
         const auto generation = ++keyReadGeneration_[ kind == ProviderKind::Cloud ? 0 : 1 ];
+        // Only the selected provider's key is looked up, and none while AI is off: opening
+        // Preferences must not open the credential store (a wallet may ask to be unlocked).
+        if ( kind != settings.kind ) {
+            keyEditFor( kind )->setPlaceholderText( {} );
+            continue;
+        }
         keyStore_->read( slot, [ this, alive, kind, generation ]( auto key,
                                                                   AiKeyStore::Status status ) {
                              if ( !*alive
