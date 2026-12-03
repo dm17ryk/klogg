@@ -22,6 +22,7 @@
 #include <QTimer>
 
 #include <deque>
+#include <thread>
 
 #include "aifakeprovider.h"
 #include "aihttpprovider.h"
@@ -770,6 +771,19 @@ TEST_CASE( "ai key store runs the operations on a slot in order", "[ai]" )
     } );
     immediate.write( "s", "2", [ & ]( AiKeyStore::Status ) { order.push_back( "w2" ); } );
     CHECK( order == std::vector<QString>{ "w1", "r1", "w2" } );
+
+    // A write asked for on another thread keeps its place: a later write on the application
+    // thread does not overtake it, so the later key is the one that stays.
+    SerializedAiKeyStore crossThread( std::make_shared<MemoryAiKeyStore>() );
+    std::thread worker( [ & ] { crossThread.write( "s", "from-worker", []( AiKeyStore::Status ) {} ); } );
+    worker.join();
+    crossThread.write( "s", "from-gui", []( AiKeyStore::Status ) {} );
+    std::optional<QByteArray> stored;
+    crossThread.read( "s", [ & ]( std::optional<QByteArray> key, AiKeyStore::Status ) {
+        stored = key.value_or( "none" );
+    } );
+    REQUIRE( waitUntil( [ & ] { return stored.has_value(); } ) );
+    CHECK( stored == QByteArray( "from-gui" ) );
 }
 
 TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai]" )
@@ -834,6 +848,17 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     const auto malformedText = malformedFile.readAll();
     CHECK_FALSE( malformedText.contains( "Pw4Bad7" ) );
     CHECK( malformedText.contains( "localhost:invalid/v1" ) );
+
+    // Only the authority's user info goes: a "://" in a query is not a scheme, and an '@' in a
+    // path or query is not user info.
+    CHECK( urlWithoutUserInfo( "//user:pw@localhost/v1?next=http://other" )
+           == "//localhost/v1?next=http://other" );
+    CHECK( urlWithoutUserInfo( "user:pw@localhost:8000/v1" ) == "localhost:8000/v1" );
+    CHECK( urlWithoutUserInfo( "http://localhost/v1/user@name" ) == "http://localhost/v1/user@name" );
+    CHECK( urlWithoutUserInfo( "/v1/user@name" ) == "/v1/user@name" );
+    CHECK( urlWithoutUserInfo( "?contact=user@example.com" ) == "?contact=user@example.com" );
+    CHECK( urlWithoutUserInfo( "http://a:b@[::1]:8000/v1" ) == "http://[::1]:8000/v1" );
+    CHECK( urlWithoutUserInfo( "" ).isEmpty() );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 
