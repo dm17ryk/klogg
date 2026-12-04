@@ -1185,8 +1185,13 @@ void AbstractLogView::scrollContentsBy( int dx, int dy )
 
     if ( useTextWrap_ ) {
         const auto page = static_cast<int64_t>( getNbVisibleLines().get() );
+        // A small move steps through the visual rows. The ends of the range are places, not
+        // steps: the start is the first row of the first line (the scroll bar's "Scroll to
+        // top"), as the end is the bottom. Stepping there could stop short of the first line at
+        // a record still being laid out (#255).
         if ( dy && !wrappedAbsoluteJump_ && !verticalScrollBar()->isSliderDown()
              && verticalScrollBar()->value() != verticalScrollBar()->maximum()
+             && verticalScrollBar()->value() != verticalScrollBar()->minimum()
              && std::abs( static_cast<int64_t>( dy ) ) <= page * 3 ) {
             advanceWrappedRows( -dy );
             return;
@@ -3597,19 +3602,30 @@ void AbstractLogView::indexWrappedLayouts()
                   << " more=" << next->second.hasContinuation();
     }
 
+    // Rows a scroll up still has to go past the start of the restored record (#256).
+    size_t leftoverBackRows = 0;
     if ( pendingWrapAnchor_ ) {
         const auto current = wrappedLayouts_.find( firstLine_.get() );
         if ( current != wrappedLayouts_.end() ) {
             auto& wrapped = current->second;
             if ( !wrapped.hasContinuation() || wrapped.nextColumn() > *pendingWrapAnchor_ ) {
                 firstWrappedRow_ = wrapped.rowForColumn( *pendingWrapAnchor_ );
-                firstWrappedRow_ -= std::min( firstWrappedRow_, pendingWrapBackRows_ );
+                const auto withinRecord = std::min( firstWrappedRow_, pendingWrapBackRows_ );
+                firstWrappedRow_ -= withinRecord;
+                leftoverBackRows = pendingWrapBackRows_ - withinRecord;
                 pendingWrapBackRows_ = 0;
                 LOG_DEBUG << "Restored wrapped source anchor: line=" << firstLine_
-                          << " column=" << *pendingWrapAnchor_ << " row=" << firstWrappedRow_;
+                          << " column=" << *pendingWrapAnchor_ << " row=" << firstWrappedRow_
+                          << " leftoverBackRows=" << leftoverBackRows;
                 pendingWrapAnchor_.reset();
             }
         }
+    }
+    if ( leftoverBackRows > 0 ) {
+        // A step up that reached a record still being laid out waited here for its rows; the
+        // rows it has left go on into the earlier lines, which may wait again the same way.
+        advanceWrappedRows(
+            -static_cast<int>( std::min<size_t>( leftoverBackRows, std::numeric_limits<int>::max() ) ) );
     }
 
     const QuietScrollRange quietRange( verticalScrollBar() );

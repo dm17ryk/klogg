@@ -1,5 +1,8 @@
 #include "actioneditdialog.h"
 
+#include "jsontexteditor.h"
+#include <optional>
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -165,9 +168,11 @@ QString lineEndingEscapeText( const QString& lineEndingMode )
 ActionEditDialog::ActionEditDialog( QWidget* parent )
     : QDialog( parent )
 {
+    setObjectName( QStringLiteral( "actionEditDialog" ) );
     setWindowTitle( tr( "Edit Action" ) );
 
     nameEdit_ = new QLineEdit( this );
+    nameEdit_->setObjectName( QStringLiteral( "actionNameEdit" ) );
     descriptionEdit_ = new QPlainTextEdit( this );
     descriptionEdit_->setTabChangesFocus( true );
     descriptionEdit_->setMinimumHeight( 60 );
@@ -379,13 +384,21 @@ ActionEditDialog::ActionEditDialog( QWidget* parent )
     advancedLayout->addRow( tr( "Checksum placeholder" ), checksumPlaceholderEdit_ );
     tabs->addTab( advancedPage, tr( "Advanced" ) );
 
-    auto* buttons = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
-    connect( buttons, &QDialogButtonBox::accepted, this, &ActionEditDialog::accept );
-    connect( buttons, &QDialogButtonBox::rejected, this, &ActionEditDialog::reject );
+    buttons_ = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
+    connect( buttons_, &QDialogButtonBox::accepted, this, &ActionEditDialog::accept );
+    connect( buttons_, &QDialogButtonBox::rejected, this, &ActionEditDialog::reject );
+    connect( addButton( tr( "Edit as JSON…" ), QStringLiteral( "actionEditJsonButton" ) ),
+             &QPushButton::clicked, this, &ActionEditDialog::editAsJson );
+
+    noteLabel_ = new QLabel( this );
+    noteLabel_->setObjectName( QStringLiteral( "actionEditNote" ) );
+    noteLabel_->setWordWrap( true );
+    noteLabel_->setVisible( false );
 
     auto* layout = new QVBoxLayout( this );
+    layout->addWidget( noteLabel_ );
     layout->addWidget( tabs, 1 );
-    layout->addWidget( buttons );
+    layout->addWidget( buttons_ );
     setLayout( layout );
     setSizeGripEnabled( true );
     setMinimumSize( 620, 430 );
@@ -406,6 +419,57 @@ ActionDefinition ActionEditDialog::action() const
     return action_;
 }
 
+void ActionEditDialog::setNote( const QString& text )
+{
+    noteLabel_->setText( text );
+    noteLabel_->setVisible( !text.isEmpty() );
+}
+
+QPushButton* ActionEditDialog::addButton( const QString& text, const QString& objectName )
+{
+    auto* button = buttons_->addButton( text, QDialogButtonBox::ActionRole );
+    button->setObjectName( objectName );
+    button->setAccessibleName( QString( text ).remove( QChar( 0x2026 ) ).trimmed() );
+    return button;
+}
+
+void ActionEditDialog::editAsJson()
+{
+    if ( !collect() ) {
+        return;
+    }
+    // The id and the place in the list are not the text's to change.
+    const auto id = action_.id;
+    const auto order = action_.order;
+    auto map = actionDefinitionToVariantMap( action_ );
+    map.remove( QStringLiteral( "order" ) );
+    std::optional<ActionDefinition> parsed;
+    const auto edited = editJsonText(
+        this, tr( "Edit Action as JSON" ), jsonObjectText( map ),
+        [ & ]( const QString& text ) -> QString {
+            QString error;
+            const auto object = parseJsonObjectText( text, &error );
+            if ( !error.isEmpty() ) {
+                return error;
+            }
+            if ( object.value( QStringLiteral( "id" ), id ).toInt() != id ) {
+                return tr( "The id cannot change: it stays %1." ).arg( id );
+            }
+            auto definition = actionDefinitionFromVariantMap( object, &error );
+            if ( !error.isEmpty() ) {
+                return error;
+            }
+            definition.id = id;
+            definition.order = order;
+            parsed = definition;
+            return {};
+        } );
+    if ( edited && parsed ) {
+        action_ = *parsed;
+        populateFromAction( action_ );
+    }
+}
+
 bool ActionEditDialog::eventFilter( QObject* watched, QEvent* event )
 {
     if ( watched == stringValueEdit_ && event->type() == QEvent::KeyPress ) {
@@ -424,6 +488,13 @@ bool ActionEditDialog::eventFilter( QObject* watched, QEvent* event )
 }
 
 void ActionEditDialog::accept()
+{
+    if ( collect() ) {
+        QDialog::accept();
+    }
+}
+
+bool ActionEditDialog::collect()
 {
     action_.name = nameEdit_->text().trimmed();
     action_.description = descriptionEdit_->toPlainText().trimmed();
@@ -487,7 +558,7 @@ void ActionEditDialog::accept()
     const auto parsedAction = actionDefinitionFromVariantMap( actionMap, &fieldError );
     if ( !fieldError.isEmpty() ) {
         QMessageBox::warning( this, tr( "Edit Action" ), fieldError );
-        return;
+        return false;
     }
     action_ = parsedAction;
     action_.checksum.enabled = checksumEnabledCheck_->isChecked();
@@ -497,10 +568,9 @@ void ActionEditDialog::accept()
     QString errorMessage;
     if ( !validateActionDefinition( action_, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Edit Action" ), errorMessage );
-        return;
+        return false;
     }
-
-    QDialog::accept();
+    return true;
 }
 
 void ActionEditDialog::populateFromAction( const ActionDefinition& action )

@@ -65,5 +65,13 @@ Revision 2 is integrated as MD01–MD08 with 14 DEC requirements. All are planne
 The [supplied terminal task](../../doc/CILOGG_UNIFIED_TERMINAL_IMPLEMENTATION_TASK.md)
 is registered as UT00–UT13 and TERM01–TERM14 in the same ledger. Start UT00 only
 after decoder-core acceptance; a preview-only slice does not complete that gate.
-All terminal tasks remain planned. Embedded implementation prompts and proposed
-dependencies/budgets are specification material, not work executed by this update.
+Merged terminal preparation slices (2026-12-02): UT00a baseline ([#94](https://github.com/dm17ryk/klogg/pull/94)),
+UT01a screen model ([#95](https://github.com/dm17ryk/klogg/pull/95)), D01a–D01c
+checked writer and serial owner ([#96](https://github.com/dm17ryk/klogg/pull/96),
+[#98](https://github.com/dm17ryk/klogg/pull/98), [#99](https://github.com/dm17ryk/klogg/pull/99))
+and the [UT02a plan](slices/UT02a-terminal-owner-attachment.md) ([#101](https://github.com/dm17ryk/klogg/pull/101)).
+The formal UT00–UT13 and D01 tasks stay planned until their hard dependencies are accepted
+(UT00 needs MD06; UT02 needs accepted UT01, F01 and D01). The UT02a implementation is the next
+preparation slice; like the slices above, it does not start or complete formal UT02.
+Embedded implementation prompts and proposed dependencies/budgets are specification
+material, not work executed by this update.

@@ -6,10 +6,26 @@ binfmt executable rules, even when the ELF machine is correct. Do not substitute
 an x86_64 deployment tool inside an ARM64 container.
 See the [upstream AppImage/QEMU issue](https://github.com/AppImage/AppImageKit/issues/828).
 
-Both jobs run linuxdeployqt and its nested appimagetool with
+Both jobs run linuxdeployqt and the appimagetool it ships with
 `APPIMAGE_EXTRACT_AND_RUN=1`, so packaging does not require FUSE or a privileged
 container. Tool download, dependency deployment, image creation, or validation
 failure fails the job. A skip text file is not a release package.
+
+The AppImage runtime is pinned in `type2-runtime.env` (a dated
+[type2-runtime](https://github.com/AppImage/type2-runtime/releases) release and
+the SHA-256 of each architecture's file). Packaging never downloads it:
+linuxdeployqt only deploys, and `generate_appimage.sh` then runs the appimagetool
+shipped inside the linuxdeployqt AppImage with `--runtime-file`. CI keeps the
+runtimes in `actions/cache`, keyed on `type2-runtime.env`.
+`fetch_type2_runtime.sh <dir>` keeps a verified cached copy and otherwise
+downloads the pinned files with retries and checks them. The packaging script
+reads them from `../appimage-runtime` (or `CILOGG_APPIMAGE_RUNTIME_DIR`) and fails
+if they are missing or do not match the pin. To update the runtime, change
+`type2-runtime.env`; the cache key follows.
+
+```sh
+bash packaging/linux/appimage/fetch_type2_runtime.sh appimage-runtime
+```
 
 The ARM64 container uses Qt 6.10.1 on Ubuntu 24.04, so its runtime baseline is
 **Ubuntu 24.04 / glibc 2.39 or compatible newer systems**. Its deployment explicitly

@@ -139,6 +139,7 @@ PreviewPackRegistry::Contribution PreviewPackRegistry::read( const QString& id,
     Contribution pack;
     pack.id = id;
     pack.name = manifest.value( "name" ).toString();
+    pack.version = manifest.value( "version" ).toString();
     pack.key = contributionKey( directory, manifest );
     pack.previews.packId = id;
     pack.previews.packName = packLabel( pack );
@@ -367,6 +368,9 @@ void PreviewPackRegistry::refresh()
         }
         if ( !pack.luaFiles.isEmpty() ) {
             decoder.lua.append( QVariantMap{ { "id", pack.id }, { "files", pack.luaFiles } } );
+            // #258: shown with its Lua files in the decoder settings.
+            decoder.luaPacks.insert( pack.id, QVariantMap{ { "name", packLabel( pack ) },
+                                                           { "version", pack.version } } );
         }
         // MD03b: the worker copies and hashes these modules when a session starts.
         if ( !pack.pythonModules.isEmpty() ) {
