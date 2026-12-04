@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from workbench_contracts import ParityError, compare_json
+from workbench_python import PythonSteps
 
 LOG = logging.getLogger("workbench.terminal")
 OPERATIONS = (
@@ -116,7 +117,10 @@ def error_message(text):
     return ""
 
 
-def exercise_terminal(cli, command, catalog, artifacts):
+def exercise_terminal(cli, command, catalog, artifacts, python=None):
+    """`python` runs the Python step in a global script shared with the task's other cases."""
+    own_python = python is None
+    python = python or PythonSteps(cli, command, artifacts)
     commands = catalog["commander"]["commands"]
     options = catalog["commander"]["options"]
     for name in OPERATIONS:
@@ -175,16 +179,8 @@ def exercise_terminal(cli, command, catalog, artifacts):
         script = artifacts / "terminal-script.py"
         script.write_text(PYTHON_SCRIPT, encoding="utf-8")
         output = artifacts / "terminal-script-result.json"
-        script_args = artifacts / "terminal-script-args.json"
-        script_args.write_text(json.dumps({"tabId": tab, "output": str(output)}), encoding="utf-8")
-        cli("run_global_script", "--script-file", str(script), "--args-json-file", str(script_args))
-        status = wait_value(
-            lambda: command("get_global_script_status"),
-            lambda value: value.get("state") in ("finished", "failed", "cancelled"),
-            "terminal_script_timeout",
-        )
-        if status["state"] != "finished" or not output.is_file():
-            LOG.error("terminal_script_failed status=%s", json.dumps(status))
+        python.run(script, {"tabId": tab, "output": str(output)}, "terminal_script")
+        if not output.is_file():
             raise ParityError("terminal_script_failed")
         report = json.loads(output.read_text(encoding="utf-8"))
         for action in OPERATIONS:
@@ -208,6 +204,8 @@ def exercise_terminal(cli, command, catalog, artifacts):
                 command("close_tab", {"tab_id": tab})
             except (RuntimeError, AssertionError, OSError, KeyError) as error:
                 LOG.error("terminal_cleanup_failed reason=%s", error)
+        if own_python:
+            python.close()
     (artifacts / "terminal-result.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
