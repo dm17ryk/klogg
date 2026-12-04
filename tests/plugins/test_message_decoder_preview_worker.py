@@ -1006,6 +1006,11 @@ class ColdStartAndDiagnosticsTests(unittest.TestCase):
         self.assertEqual(self.warm_failure(b"old warning\n", b"", "execution_timeout"), "")
         self.assertEqual(self.warm_failure(b"old warning\n", b"new note\n", "execution_timeout"),
                          "new note")
+        # Nor when this request's own text has the Lua error: the old warning stays out.
+        self.assertEqual(
+            self.warm_failure(b"old warning\n", b"Lua: Error during loading:\nnew.lua:2\n",
+                              "lua_failure"),
+            "Lua: Error during loading:\nnew.lua:2")
 
     def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
         self.assertEqual(worker.diagnostic_tail(b""), "")

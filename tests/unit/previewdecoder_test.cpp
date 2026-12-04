@@ -2063,14 +2063,21 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
     {
         qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
         QObject channel;
+        QElapsedTimer requestTime;
+        requestTime.start();
         const auto first = evaluateOn( &channel, "cold-first", 300 );
+        const auto requestMs = requestTime.elapsed();
         INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
         CHECK( first.value( "state" ) == "failed" );
         CHECK( first.value( "reason" ) == "engine_starting" );
         CHECK( first.value( "stage" ) == "session_start" );
-        // How long it has been starting (#285 review).
+        // How long it has been starting (#285 review): part of the request's own time, which the
+        // test measures around it (no fixed bound: the launch begins after the resources are
+        // copied, which takes its own time on a slow runner).
         CHECK( first.value( "timings" ).toMap().value( "coldStart" ).toBool() );
-        CHECK( first.value( "timings" ).toMap().value( "startMs" ).toLongLong() >= 200 );
+        const auto startMs = first.value( "timings" ).toMap().value( "startMs" ).toLongLong();
+        CHECK( startMs > 0 );
+        CHECK( startMs <= requestMs );
         const QPointer<QProcess> started = worker();
         REQUIRE( started );
         // Made while the worker still starts: sent once its late answer (dropped) came.
