@@ -71,7 +71,73 @@ public:
         return defs.value( name ).toObject();
     }
 
+    // The keywords `check` implements (annotations and identifiers included).
+    static const QSet<QString>& implementedKeywords()
+    {
+        static const QSet<QString> keywords{
+            QStringLiteral( "$schema" ),    QStringLiteral( "$id" ),
+            QStringLiteral( "$defs" ),      QStringLiteral( "$ref" ),
+            QStringLiteral( "title" ),      QStringLiteral( "description" ),
+            QStringLiteral( "type" ),       QStringLiteral( "const" ),
+            QStringLiteral( "enum" ),       QStringLiteral( "pattern" ),
+            QStringLiteral( "minLength" ),  QStringLiteral( "maxLength" ),
+            QStringLiteral( "minimum" ),    QStringLiteral( "maximum" ),
+            QStringLiteral( "properties" ), QStringLiteral( "required" ),
+            QStringLiteral( "additionalProperties" ), QStringLiteral( "items" ),
+            QStringLiteral( "maxItems" ),   QStringLiteral( "oneOf" ),
+            QStringLiteral( "anyOf" ),      QStringLiteral( "allOf" ),
+            QStringLiteral( "if" ),         QStringLiteral( "then" ),
+            QStringLiteral( "else" ),       QStringLiteral( "not" ) };
+        return keywords;
+    }
+
+    // Every keyword of the whole schema (the root, every `$defs` entry and every subschema,
+    // whether a test reaches it or not) that the validator does not implement, as JSON pointers.
+    QStringList unimplementedKeywords() const
+    {
+        QStringList unknown;
+        audit( root_, QString{}, unknown );
+        return unknown;
+    }
+
 private:
+    static void audit( const QJsonObject& schema, const QString& pointer, QStringList& unknown )
+    {
+        const auto auditSchema = [ & ]( const QJsonValue& value, const QString& at ) {
+            if ( value.isObject() )
+                audit( value.toObject(), at, unknown );
+            else if ( !value.isBool() )
+                unknown << at + QStringLiteral( " (not a schema)" );
+        };
+        for ( auto it = schema.begin(); it != schema.end(); ++it ) {
+            const auto& keyword = it.key();
+            const auto at = pointer + QLatin1Char( '/' ) + keyword;
+            if ( !implementedKeywords().contains( keyword ) ) {
+                unknown << at;
+                continue;
+            }
+            const auto rule = it.value();
+            if ( keyword == QLatin1String( "$defs" ) || keyword == QLatin1String( "properties" ) ) {
+                const auto members = rule.toObject();
+                for ( auto member = members.begin(); member != members.end(); ++member )
+                    auditSchema( member.value(), at + QLatin1Char( '/' ) + member.key() );
+            }
+            else if ( keyword == QLatin1String( "oneOf" ) || keyword == QLatin1String( "anyOf" )
+                      || keyword == QLatin1String( "allOf" ) ) {
+                const auto branches = rule.toArray();
+                for ( qsizetype index = 0; index < branches.size(); ++index )
+                    auditSchema( branches.at( index ),
+                                 at + QLatin1Char( '/' ) + QString::number( index ) );
+            }
+            else if ( keyword == QLatin1String( "items" )
+                      || keyword == QLatin1String( "additionalProperties" )
+                      || keyword == QLatin1String( "not" ) || keyword == QLatin1String( "if" )
+                      || keyword == QLatin1String( "then" ) || keyword == QLatin1String( "else" ) ) {
+                auditSchema( rule, at );
+            }
+        }
+    }
+
     static int codePoints( const QString& text )
     {
         return static_cast<int>( text.toUcs4().size() );
@@ -114,6 +180,7 @@ private:
                 return;
             const auto& keyword = it.key();
             const auto rule = it.value();
+            REQUIRE( implementedKeywords().contains( keyword ) );
             if ( annotations.contains( keyword ) ) {
                 continue;
             }
@@ -441,6 +508,33 @@ QStringList enumNames( const QJsonObject& definition )
 }
 
 } // namespace
+
+TEST_CASE( "F01 wire schema uses only keywords the test validator implements",
+           "[data][F01][wireschema]" )
+{
+    // The whole schema is audited, not only the definitions the other cases validate against, so
+    // a new definition or root keyword cannot escape the tests.
+    const auto schema = loadSchema();
+    const Validator validator( schema );
+    const auto unknown = validator.unimplementedKeywords();
+    INFO( unknown.join( QStringLiteral( ", " ) ).toStdString() );
+    CHECK( unknown.isEmpty() );
+
+    // The audit reaches definitions no test uses, nested subschemas and root keywords.
+    auto probe = schema;
+    auto defs = probe.value( QStringLiteral( "$defs" ) ).toObject();
+    defs.insert( QStringLiteral( "unusedProbe" ),
+                 QJsonObject{ { QStringLiteral( "anyOf" ),
+                                QJsonArray{ QJsonObject{ { QStringLiteral( "format" ),
+                                                           QStringLiteral( "date" ) } } } } } );
+    probe.insert( QStringLiteral( "$defs" ), defs );
+    probe.insert( QStringLiteral( "$comment" ), QStringLiteral( "probe" ) );
+    const auto found = Validator( probe ).unimplementedKeywords();
+    INFO( found.join( QStringLiteral( ", " ) ).toStdString() );
+    CHECK( found.contains( QStringLiteral( "/$defs/unusedProbe/anyOf/0/format" ) ) );
+    CHECK( found.contains( QStringLiteral( "/$comment" ) ) );
+    CHECK( found.size() == 2 );
+}
 
 TEST_CASE( "F01 wire schema accepts every encoder's envelopes", "[data][F01][wireschema]" )
 {

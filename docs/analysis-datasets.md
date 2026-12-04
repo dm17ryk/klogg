@@ -220,6 +220,9 @@ the schema at run time. `tests/unit/datasetwireschema_test.cpp` (`[data][F01][wi
 keeps the two in step with a small validator of exactly the keywords the file uses. An
 unknown keyword fails the test, and the patterns are used as shipped:
 
+- every keyword anywhere in the schema (the root, every `$defs` entry and every nested
+  subschema, whether or not a case validates against it) is one the validator implements;
+
 - the output of every encoder, for every value tag, origin kind, column role and type,
   and with each optional member present and absent, is valid under its definition and
   decodes and re-encodes unchanged; bytes at exactly 1 MiB decode, and the base64 length
