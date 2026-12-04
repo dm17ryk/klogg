@@ -12,15 +12,28 @@ runs:
 
     # The CPM dependency sources persist between runs (#296), as the Linux images' prefilled
     # /usr/local/cpm_cache does for the container jobs: cloning them from GitHub on every run let
-    # any GitHub hiccup (an HTTP 403 on a clone) fail an otherwise good job. The key includes the
-    # job, because the backends need different packages, and the files that pin and patch them.
+    # any GitHub hiccup (an HTTP 403 on a clone) fail an otherwise good job.
+    # The key covers the job (the backends need different packages) and every file that pins or
+    # patches a package, patch scripts and patch files alike. There is no prefix fallback: CPM names
+    # a source directory by its declaration, not by the contents of its patch, so a restored older
+    # cache would keep a package patched the old way. Any change starts a fresh cache.
+    # The cache is only an optimisation: a cache service error never fails the job.
+    # The build options choose packages too (Sentry, tests, Hyperscan or Vectorscan): they are all in
+    # CILOGG_CMAKE_OPTS, whose checksum goes into the key with the root CMakeLists.txt (defaults).
+    - name: CPM cache key
+      id: cpm-key
+      shell: sh
+      run: |
+        options=$(printf '%s' "$CILOGG_CMAKE_OPTS" | cksum | cut -d' ' -f1)
+        echo "key=cpm-sources-v2-${{ matrix.config.artifacts_id }}-$options-${{ hashFiles('CMakeLists.txt', '3rdparty/CMakeLists.txt', 'cmake/CPM.cmake', 'cmake/patch_*.cmake', 'cmake/patches/**') }}" >> "$GITHUB_OUTPUT"
+
     - name: Restore CPM sources
       id: cpm-cache
+      continue-on-error: true
       uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/cpm_cache
-        key: cpm-sources-v1-${{ matrix.config.artifacts_id }}-${{ hashFiles('3rdparty/CMakeLists.txt', 'cmake/CPM.cmake', 'cmake/patch_*.cmake') }}
-        restore-keys: cpm-sources-v1-${{ matrix.config.artifacts_id }}-
+        key: ${{ steps.cpm-key.outputs.key }}
 
     - name: configure
       shell: sh
@@ -36,27 +49,34 @@ runs:
         cat "$RUNNER_TEMP/configure.log"
         exit $status
 
-    # With an exact cache hit, configure must take every package from the cache: CPM reports a
-    # cached package as "Adding package <name>@<version> (<tag> at <cache dir>)" and a download as
-    # "(<tag> to <cache dir>)".
+    # With an exact cache hit, configure must take every package from the cache. CPM reports each
+    # package it adds as "Adding package <name>@<version> (<tag> at <cache dir>)" when it comes
+    # from the cache; anything else (" to <cache dir>", or no cache dir at all) was downloaded.
     - name: Check the warm CPM cache made no downloads
       if: steps.cpm-cache.outputs.cache-hit == 'true'
       shell: sh
       run: |
-        downloads=$(grep -E "Adding package .*\(.* to .*cpm_cache" "$RUNNER_TEMP/configure.log" || true)
-        if [ -n "$downloads" ]; then
-          echo "::error::configure downloaded CPM packages although the source cache was warm"
-          echo "$downloads"
+        log="$RUNNER_TEMP/configure.log"
+        added=$(grep -c "Adding package" "$log" || true)
+        not_cached=$(grep "Adding package" "$log" | grep -Ev "\(.* at .*cpm_cache" || true)
+        if [ "$added" -eq 0 ]; then
+          echo "::error::configure reported no CPM packages; the check cannot tell where they came from"
           exit 1
         fi
-        echo "All $(grep -c "Adding package" "$RUNNER_TEMP/configure.log") CPM packages came from the cache."
+        if [ -n "$not_cached" ]; then
+          echo "::error::configure downloaded CPM packages although the source cache was warm"
+          echo "$not_cached"
+          exit 1
+        fi
+        echo "All $added CPM packages came from the cache."
 
     - name: Save CPM sources
       if: steps.cpm-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
       uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/cpm_cache
-        key: cpm-sources-v1-${{ matrix.config.artifacts_id }}-${{ hashFiles('3rdparty/CMakeLists.txt', 'cmake/CPM.cmake', 'cmake/patch_*.cmake') }}
+        key: ${{ steps.cpm-key.outputs.key }}
 
     - name: build
       shell: sh
