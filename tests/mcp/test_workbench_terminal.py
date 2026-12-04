@@ -26,6 +26,26 @@ class PythonResizeTests(unittest.TestCase):
         self.assertEqual(fields["terminal"]["rows"], 24.7)
 
 
+class PythonIdentifierTests(unittest.TestCase):
+    def sent(self, **identifiers):
+        fake = mock.Mock()
+        with mock.patch.object(client, "_get_client", return_value=fake):
+            app.terminal_screen(first_cell=40, attachment_id="a", tab_id="t", **identifiers)
+        _, fields = fake.command.call_args
+        return fields["terminal"]
+
+    def test_integers_become_exact_decimal_strings(self):
+        sent = self.sent(connection_generation=2 ** 63 + 1, revision="7")
+        self.assertEqual(sent["connection_generation"], "9223372036854775809")
+        self.assertEqual(sent["revision"], "7")
+
+    def test_other_values_reach_commander_unchanged_to_be_refused(self):
+        # A fraction is never truncated to a matching identifier, as through the CLI and MCP.
+        sent = self.sent(connection_generation=1.9, revision=True)
+        self.assertEqual(sent["connection_generation"], 1.9)
+        self.assertIs(sent["revision"], True)
+
+
 class RpcEncodingTests(unittest.TestCase):
     def rpc(self):
         # A client without a connection: only what request() and _send_message() use.

@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPointer>
+#include <QScrollArea>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -16,9 +17,23 @@ public:
         : QWidget( view )
         , view_( view )
     {
+        setObjectName( QStringLiteral( "terminalScreenCanvas" ) );
         setFont( QFontDatabase::systemFont( QFontDatabase::FixedFont ) );
         setAutoFillBackground( false );
         setSizePolicy( QSizePolicy::Expanding, QSizePolicy::Expanding );
+    }
+    QSize cellSize() const
+    {
+        const QFontMetrics metrics( font() );
+        return { std::max( 1, metrics.horizontalAdvance( QLatin1Char( 'M' ) ) ),
+                 std::max( 1, metrics.height() ) };
+    }
+    // The whole grid stays reachable: the canvas is at least as large as the screen it shows,
+    // and the scroll area around it scrolls when the pane is smaller.
+    void fitGrid( int columns, int rows )
+    {
+        const auto cell = cellSize();
+        setMinimumSize( std::max( 0, columns ) * cell.width(), std::max( 0, rows ) * cell.height() );
     }
 
 protected:
@@ -29,9 +44,9 @@ protected:
         const auto& cells = view_->cells_;
         if ( view_->columns_ <= 0 || cells.isEmpty() )
             return;
-        const QFontMetrics metrics( font() );
-        const int cellWidth = std::max( 1, metrics.horizontalAdvance( QLatin1Char( 'M' ) ) );
-        const int cellHeight = std::max( 1, metrics.height() );
+        const auto cell = cellSize();
+        const int cellWidth = cell.width();
+        const int cellHeight = cell.height();
         for ( int at = 0; at < cells.size(); ++at ) {
             const auto& cell = cells.at( at );
             if ( cell.width == 0 )
@@ -87,7 +102,14 @@ TerminalScreenView::TerminalScreenView( Executor executor, QWidget* parent )
     status_->setTextFormat( Qt::PlainText );
     layout->addWidget( status_ );
     canvas_ = new TerminalScreenCanvas( this );
-    layout->addWidget( canvas_, 1 );
+    auto* scroll = new QScrollArea( this );
+    scroll->setObjectName( QStringLiteral( "terminalScreenScroll" ) );
+    scroll->setAccessibleName( tr( "Terminal screen area" ) );
+    scroll->setFocusPolicy( Qt::NoFocus );
+    scroll->setFrameShape( QFrame::NoFrame );
+    scroll->setWidgetResizable( true );
+    scroll->setWidget( canvas_ );
+    layout->addWidget( scroll, 1 );
     refresh();
 }
 
@@ -134,6 +156,7 @@ void TerminalScreenView::reload()
     if ( attachment.isEmpty() ) {
         status_->setText( tr( "Read-only terminal: not attached." ) );
         cells_.clear();
+        canvas_->fitGrid( 0, 0 );
         canvas_->update();
         return;
     }
@@ -154,6 +177,7 @@ void TerminalScreenView::reload()
     if ( !loaded )
         parts << tr( "screen is changing" );
     status_->setText( parts.join( QStringLiteral( " | " ) ) );
+    canvas_->fitGrid( columns_, rows_ );
     canvas_->update();
 }
 

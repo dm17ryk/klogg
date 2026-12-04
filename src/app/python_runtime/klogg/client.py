@@ -1138,9 +1138,12 @@ class Application:
         request: Dict[str, Any] = dict(TabRef(tab_id, window_index, tab_index)._selector)
         terminal = {key: value for key, value in fields.items() if value is not None}
         for key in ("connection_generation", "revision"):
-            if key in terminal:
-                # Decimal strings keep 64-bit identifiers exact through JSON.
-                terminal[key] = str(int(terminal[key]))
+            value = terminal.get(key)
+            # Decimal strings keep 64-bit identifiers exact through JSON. Only a real integer is
+            # converted; any other value (a fraction, a bool) reaches Commander unchanged and is
+            # refused there, as through the CLI and MCP, instead of being truncated to a match.
+            if isinstance(value, int) and not isinstance(value, bool):
+                terminal[key] = str(value)
         if terminal:
             request["terminal"] = terminal
         return request
