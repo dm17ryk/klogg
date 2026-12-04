@@ -334,6 +334,11 @@ TEST_CASE( "ai wire formats", "[ai]" )
     CHECK_FALSE( reply.ok );
     CHECK( reply.error.contains( QStringLiteral( "Not allowed." ) ) );
     reply = wire::parseOpenAiReply(
+        R"({"choices":[{"message":{"content":[{"type":"refusal","refusal":"No logs today."}]},
+            "finish_reason":"stop"}]})" );
+    CHECK_FALSE( reply.ok );
+    CHECK( reply.error.contains( QStringLiteral( "No logs today." ) ) );
+    reply = wire::parseOpenAiReply(
         R"({"choices":[{"message":{"tool_calls":[{"id":"t"}]},"finish_reason":"tool_calls"}]})" );
     CHECK_FALSE( reply.ok );
     CHECK( reply.error.contains( QStringLiteral( "tool_calls" ) ) );
@@ -899,6 +904,9 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK( urlWithoutUserInfo( "https:/TOKEN@host" ) == "https:/host" );
     CHECK( urlWithoutUserInfo( "http:user:pw@host" ) == "host" );
     CHECK( urlWithoutUserInfo( "localhost:8000/v1" ) == "localhost:8000/v1" );
+    // A path with ':' and '@' (a model tag) is not user info.
+    CHECK( urlWithoutUserInfo( "http://host/v1/models/llama3:8b@q4" )
+           == "http://host/v1/models/llama3:8b@q4" );
     CHECK( text.contains( "localhost:8000/v1" ) );
 }
 

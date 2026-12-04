@@ -156,9 +156,17 @@ ChatResult parseOpenAiReply( const QByteArray& body )
     const auto choice = choices.first().toObject();
     const auto message = choice.value( QStringLiteral( "message" ) ).toObject();
     const auto content = message.value( QStringLiteral( "content" ) );
+    QString refusal = message.value( QStringLiteral( "refusal" ) ).toString();
     if ( content.isArray() ) {
         for ( const auto& part : content.toArray() ) {
-            result.text += part.toObject().value( QStringLiteral( "text" ) ).toString();
+            const auto partObject = part.toObject();
+            result.text += partObject.value( QStringLiteral( "text" ) ).toString();
+            // A refusal may also come as a content part of its own.
+            if ( refusal.isEmpty()
+                 && partObject.value( QStringLiteral( "type" ) ).toString()
+                        == QLatin1String( "refusal" ) ) {
+                refusal = partObject.value( QStringLiteral( "refusal" ) ).toString();
+            }
         }
     }
     else {
@@ -171,7 +179,6 @@ ChatResult parseOpenAiReply( const QByteArray& body )
     result.usage.outputTokens = usage.value( QStringLiteral( "completion_tokens" ) ).toInt( -1 );
     // No text is no answer: a refusal, a filtered answer, a tool call or a malformed reply.
     if ( result.text.trimmed().isEmpty() ) {
-        const auto refusal = message.value( QStringLiteral( "refusal" ) ).toString();
         if ( !refusal.isEmpty() ) {
             result.error = QStringLiteral( "The model declined: %1" ).arg( refusal );
         }

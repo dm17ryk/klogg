@@ -73,10 +73,7 @@ QString urlWithoutUserInfo( const QString& text )
     static const QRegularExpression afterScheme(
         QStringLiteral( "^([A-Za-z][A-Za-z0-9+. -]*:/+|//)[^/@]*@" ) );
     head.replace( afterScheme, QStringLiteral( "\\1" ) );
-    // A "name:password@" anywhere before the query: a password is never kept. A path segment
-    // with an '@' but no ':' ("/v1/user@name") is not user info and stays.
-    static const QRegularExpression withPassword( QStringLiteral( "[^/@\\s]*:[^/@\\s]*@" ) );
-    head.replace( withPassword, QString{} );
+    // Nothing after the authority is touched: a path such as "/models/llama3:8b@q4" stays.
     return head + stripped.mid( queryStart );
 }
 
