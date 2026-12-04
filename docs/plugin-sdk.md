@@ -1216,12 +1216,13 @@ packs](plugin-repositories.md) section 4). The example is
   refused, and when your own grow past that the packs' sets are not listed until you have fewer
   (a set of yours that replaces a pack set counts once). Exports and project snapshots contain
   your sets only; a project snapshot keeps which sets were on, pack sets included, by id.
-- `actions` (E16c3) is the JSON file **Export** in the Actions window writes: `version` 1, 3 or 4
-  (or none), an `actions` and a `responses` list, nothing else and no comments. Every action and
-  every response needs a whole-number `id` from 0, unique in its list (actions and responses have
-  ids of their own), and a name, and a response runs only actions of the same file (its
-  `action_id` may be -1 for none; every step names an action of the file, and none has a
-  `pack_action`); at most 4,096
+- `actions` (E16c3) is the JSON file **Export** in the Actions window writes: `version` 1, 3, 4
+  or 5 (or none), an `actions` and a `responses` list, nothing else and no comments. Every action
+  and every response needs a whole-number `id` from 0, unique in its list (actions and responses
+  have ids of their own), and a name, and a response runs only actions of the same file (its
+  `action_id` may be -1 for none; every step of kind `action` names an action of the file, and
+  none has a `pack_action`; a step of kind `inline` sends its own `action` object and names no
+  action, and needs `version` 5); at most 4,096
   actions and 4,096 responses, and each must be one CILogg would accept as yours. In CILogg each
   item gets a run-time id from 1,000,000 (assigned once and kept in your settings) and is named
   `<pack-id>/<local-id>` on every PC: Commander's `entityId` (or `entityKey`), the CLI's `--id` and

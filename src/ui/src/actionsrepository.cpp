@@ -46,7 +46,9 @@ QByteArray ActionsRepository::serialize( const QVector<ActionDefinition>& action
     }
 
     QJsonObject root;
-    root.insert( "version", 4 );
+    // Version 5 only when a response needs step kinds (#259), so older CILogg keeps reading the
+    // files that do not.
+    root.insert( "version", actionsFileVersionFor( responses ) );
     root.insert( "actions", actionsArray );
     root.insert( "responses", responsesArray );
 

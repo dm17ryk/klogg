@@ -56,6 +56,22 @@ Qt versions are selected per matrix row and passed as a Docker build argument.
 Shared Ubuntu images default to 6.10.1 so older compatibility targets do not
 change implicitly. The installer is pinned to aqtinstall 3.3.0.
 
+## AppImage host libraries
+
+The AppImage bundles Qt and most libraries, but not the host's graphics, X11 and
+font libraries. Both `cilogg` and the command-line search `cilogg_grep` load
+them, so on a headless server or a minimal container `cilogg_grep` stops at
+start-up (exit code 127, "error while loading shared libraries") until they are
+installed. `cilogg_grep` does not draw anything; it inherits the dependency from
+the Qt Gui and Widgets libraries it links (#295). Install:
+
+| Distribution | Packages |
+| --- | --- |
+| Debian / Ubuntu | `libopengl0 libglx0 libgl1 libegl1 libx11-6 libfontconfig1 libfreetype6` |
+| Fedora | `libglvnd-opengl libglvnd-glx libglvnd-egl libX11 fontconfig freetype` |
+
+A desktop installation normally has them already.
+
 ## Modern macOS packages
 
 The additional DMGs end in `-mac-x64-qt612.dmg` or `-mac-arm64-qt612.dmg`.
