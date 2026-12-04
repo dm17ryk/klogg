@@ -174,6 +174,84 @@ Qt5 and hosted platform/backend qualification remain release gates, separate fro
 local Qt6 tests. No GUI/CLI/native-MCP parity is claimed for this unused contract;
 future consumers must publish its versioned shape through the shared service.
 
+## F01f: formal wire schema (internal prerequisite)
+
+`schemas/cilogg-dataset-v1.schema.json` is the formal JSON Schema (2020-12) of the
+version-1 envelopes above: `fieldValue`, `eventRef` (one definition per origin kind),
+`datasetSchema`, `datasetRevision` and `datasetReference`, under `$defs`. Every
+envelope a decoder accepts is valid under it. It rejects the malformed forms a schema
+can express: unknown or missing members, wrong types, noncanonical numbers, values
+outside the native integer ranges, non-finite float bits, noncanonical base64 and
+bytes past 1 MiB, identifier lengths and control characters, the column limit, and the
+time-column rules (a time role needs the timestamp type, and a timestamp needs a clock
+domain). It also records which members are optional (for example `rawLexeme`, `bytes`,
+`provisionalLineStart`).
+
+Patterns start with `^` and end with `(?![\s\S])` instead of `$`: in PCRE and Python,
+`$` also matches before a final newline, so `"7\n"` would pass a validator built on them.
+Control characters are written as `\x00`-style escapes, which ECMA-262, PCRE and Python
+read alike.
+
+Some checks stay decoder-only, because they compare members with each other or need a
+computation. The list below is not exhaustive; the decoders are the authority:
+
+- identity hashes (`eventKey`, `schemaId`) and manifest bindings;
+- `fieldId` uniqueness and the 32 KiB UTF-8 budget across all columns of a schema;
+- first line at most the last line, and a byte range's begin at most its end;
+- the source snapshot shape: `completeLineCount` at most `lineCount` and at most one
+  less, with `provisionalLineStart` present exactly when they differ;
+- `provisionalLineStart` below `indexedBytes` (or below `frozenBytes` for a deferred
+  source), `frozenBytes` at most `capturedSize`, and line and byte ranges within their
+  counts;
+- unpaired UTF-16 surrogates.
+
+A PCRE2-based validator can stop at a match resource limit (JIT stack or heap) when it runs the base64
+pattern on a value close to 1 MiB, and Qt reports that as a plain no-match. ECMA-262
+and Python engines have no such limit. The test validator therefore refuses to search a
+value longer than 65536 characters (a test shows the pattern still matches a valid value of
+exactly that length), so no rejection in the tests rests on a failed search.
+
+JSON Schema `maxLength` counts code points while the codecs bound UTF-16 code units, so
+the codecs' tighter bounds apply. A schema-valid envelope can therefore still fail to
+decode. The other way round, a decodable envelope that the schema rejects, never happens.
+
+The schema documents the contract; the codecs stay the authority, and nothing loads
+the schema at run time. `tests/unit/datasetwireschema_test.cpp` (`[data][F01][wireschema]`)
+keeps the two in step with a small validator of exactly the keywords the file uses. An
+unknown keyword fails the test, and the patterns are used as shipped:
+
+- every keyword anywhere in the schema (the root, every `$defs` entry and every nested
+  subschema, whether or not a case validates against it) is one the validator implements;
+
+- the output of every encoder, for every value tag, origin kind, column role and type,
+  and with each optional member present and absent, is valid under its definition and
+  decodes and re-encodes unchanged; bytes at exactly 1 MiB decode, and the base64 length
+  rule at that size is checked with the schema's own values;
+- each distinct text limit is checked at the boundary on at least one member that has it:
+  exactly at it the envelope is valid and decodes (values also re-encode unchanged), one
+  past it the schema and the codec both refuse it; members that share a `$defs` text
+  definition share its schema bound;
+- the schema's value tags and column roles are exactly the codec's names;
+- malformed envelopes are rejected by both the schema and the decoder: extra or missing
+  members, value and bits on the wrong type, noncanonical, out-of-range or
+  newline-terminated integers, non-finite float bits, `-0`, leading zeros, decimal scale
+  and digit bounds, noncanonical base64 and bytes past 1 MiB, Invalid reasons and text
+  past their lengths, empty, overlong or control-character identifiers (NUL, U+001F,
+  U+007F, a newline), uppercase or nil UUIDs, malformed event and schema identities, an
+  `indexedBytes` past qint64, an extra byte-range member, a managed origin without bytes,
+  an overlong platform file identity, the time-column rules, shape metadata version 2
+  and 65 columns;
+- one case shows the code-point gap: a field ID of 100 astral characters is schema-valid,
+  and the codec refuses it for its 200 UTF-16 units;
+- each line of `test_data/analysis/typed-values.jsonl` (the exact values of F01a: UInt64
+  and Int64 bounds, an Int64 above 2^53, a decimal with trailing zeros, negative zero,
+  and the distinct Missing, Null, empty String, false, zero and Invalid) is valid, and
+  decodes and re-encodes to the same JSON object.
+
+Consumers that publish these shapes (dataset pages, `describe_dataset`, typed analysis
+results) reference these definitions; that consumer parity, revision-cursor issuance
+and query selectors remain later F01 work.
+
 ## F01g: query specification envelope and dataset pages
 
 `queryspec.h` defines the versioned query envelope and `datasetpage.h` the retained
