@@ -34,8 +34,23 @@ constexpr char ResponsesDir[] = "responses/";
 constexpr char ResponseOrderFile[] = "responses/order.txt";
 constexpr char JsonSuffix[] = ".json";
 constexpr char SetSuffix[] = ".set";
-// The actions file's version this CILogg writes (ActionsRepository); it reads 1, 3 and 4.
+// The actions file's version this CILogg writes (ActionsRepository) when no response needs step
+// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline response steps, and a file is
+// written as 5 only when a response has one, so older CILogg keeps reading the others.
 constexpr int ActionsVersion = 4;
+constexpr int ActionsStepKindsVersion = 5;
+
+// Whether a response item (as the actions file holds it) has an inline step: only a file of
+// version 5 can hold it.
+bool hasInlineStep( const QJsonObject& response )
+{
+    const auto steps = response.value( "response" ).toObject().value( "steps" ).toArray();
+    return std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
+        // In any case and with spaces, as CILogg reads the kind.
+        return step.toObject().value( "kind" ).toString().trimmed().toLower()
+               == QLatin1String( "inline" );
+    } );
+}
 // The filters file's group and the newest version this CILogg writes (PredefinedFiltersCollection).
 constexpr char FiltersGroup[] = "PredefinedFiltersCollection";
 constexpr int FiltersVersion = 3;
@@ -245,10 +260,74 @@ std::optional<QVector<std::pair<int, QJsonObject>>> actionList( const QJsonArray
     return items;
 }
 
+// Why an inline step (#259) is not one CILogg reads, or an empty string: its "action" is a string
+// or hexString payload with a value (hex: byte pairs, or the match's capture placeholders ${1},
+// ${name}, {name}, substituted when it is sent), and it names no action.
+QString inlineStepError( const QJsonObject& step )
+{
+    // As decodeHexStringToBytes reads a hex payload, with the match's capture placeholders
+    // (${1}, ${name}, {name}) taken as one byte each: hex digits with spaces or "_" between them
+    // and an optional leading "0x" (an odd count of digits is padded), at least one digit.
+    const auto hexPayloadReadable = []( QString text ) {
+        static const QRegularExpression placeholder(
+            QStringLiteral( R"(\$\{[^}]+\}|\{[A-Za-z0-9_]+\})" ) );
+        text.replace( placeholder, QStringLiteral( "00" ) );
+        text = text.trimmed();
+        if ( text.startsWith( QLatin1String( "0x" ), Qt::CaseInsensitive ) ) {
+            text = text.mid( 2 );
+        }
+        bool digit = false;
+        for ( const auto character : std::as_const( text ) ) {
+            // As normalizeHexInput: any digit QChar::isDigit takes, and a to f in either case.
+            const auto lower = character.toLower().unicode();
+            if ( character.isDigit() || ( lower >= u'a' && lower <= u'f' ) ) {
+                digit = true;
+            }
+            else if ( !character.isSpace() && character != QLatin1Char( '_' ) ) {
+                return false;
+            }
+        }
+        return digit;
+    };
+    // The saved-action fields (its id, its pack name, its parameter bindings) mean nothing to an
+    // inline step, which CILogg would read without them (Codex review of #277).
+    if ( step.contains( "action_id" ) || step.contains( "pack_action" )
+         || step.contains( "parameters" ) ) {
+        return QStringLiteral( "that also has a saved action's fields" );
+    }
+    const auto action = step.value( "action" );
+    if ( !action.isObject() ) {
+        return QStringLiteral( "without an action" );
+    }
+    const auto sequence = action.toObject();
+    // CILogg warns on any other property of a sequence, and a pack's warnings keep it from
+    // loading (independent review of #277).
+    for ( const auto& key : sequence.keys() ) {
+        if ( key != QLatin1String( "type" ) && key != QLatin1String( "value" ) ) {
+            return QStringLiteral( "whose action has an unknown property" );
+        }
+    }
+    const auto type = sequence.value( "type" ).toString().trimmed().toLower();
+    if ( type != QLatin1String( "string" ) && type != QLatin1String( "hexstring" ) ) {
+        return QStringLiteral( "whose action type is not string or hexString" );
+    }
+    // CILogg trims the value: a value of spaces is none (independent review of #277).
+    if ( !sequence.value( "value" ).isString()
+         || sequence.value( "value" ).toString().trimmed().isEmpty() ) {
+        return QStringLiteral( "whose action has no value" );
+    }
+    if ( type == QLatin1String( "hexstring" )
+         && !hexPayloadReadable( sequence.value( "value" ).toString() ) ) {
+        return QStringLiteral( "whose hex action is not hex" );
+    }
+    return {};
+}
+
 // Why a response runs an action that is not in `actions`, or an empty string: its "action_id" (an
 // action of the file, or -1 for none) and the "action_id" of each step (an action of the file:
-// CILogg drops a step that runs none, so the pack would change). A pack's response runs its own
-// pack's actions, so no step names another's ("pack_action").
+// CILogg drops a step that runs none, so the pack would change), except an inline step ("kind":
+// "inline" with an "action" object), which runs none. A pack's response runs its own pack's
+// actions, so no step names another's ("pack_action").
 QString responseLinkError( int id, const QJsonObject& response, const QSet<int>& actions )
 {
     const auto run = response.value( "response" ).toObject();
@@ -263,6 +342,59 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
     }
     for ( const auto& step : run.value( "steps" ).toArray() ) {
         const auto object = step.toObject();
+        // A step's delay is a whole number of milliseconds from 0. CILogg refuses a negative one
+        // when the pack loads and reads a non-number, a fraction or one beyond an int as 0: the
+        // store refuses those too rather than let the delay silently change (independent
+        // review of #277).
+        if ( object.contains( "delay_ms" ) ) {
+            const auto delay = object.value( "delay_ms" );
+            if ( !delay.isDouble() || delay.toDouble() < 0
+                 || delay.toDouble() > std::numeric_limits<int>::max()
+                 || delay.toDouble() != std::floor( delay.toDouble() ) ) {
+                return QStringLiteral( "response %1 has a step whose delay_ms is not a whole number "
+                                       "from 0." )
+                    .arg( id );
+            }
+        }
+        // A step holds only its kind's properties, as the schema says: CILogg reads a step without
+        // the others, so a pack that has them would lose them (an action step's inline payload, a
+        // misspelt key). Reviews of #277.
+        if ( step.isObject() ) {
+            const bool inlineKind = object.value( "kind" ).toString().trimmed().toLower()
+                                    == QLatin1String( "inline" );
+            static const QStringList actionKeys{ "kind", "action_id", "pack_action", "delay_ms",
+                                                 "parameters" };
+            static const QStringList inlineKeys{ "kind", "action", "delay_ms", "action_id",
+                                                 "pack_action", "parameters" };
+            for ( const auto& key : object.keys() ) {
+                if ( !( inlineKind ? inlineKeys : actionKeys ).contains( key ) ) {
+                    return key == QLatin1String( "action" )
+                               ? QStringLiteral( "response %1 has an action step with an inline "
+                                                 "action payload." )
+                                     .arg( id )
+                               : QStringLiteral( "response %1 has a step with an unknown property "
+                                                 "\"%2\"." )
+                                     .arg( id )
+                                     .arg( key.left( 64 ) );
+                }
+            }
+        }
+        // An inline step sends its own sequence (#259): it runs no action, so it links to none.
+        if ( step.isObject() && object.contains( "kind" ) ) {
+            // CILogg trims and lowercases the kind.
+            const auto kind = object.value( "kind" ).toString().trimmed().toLower();
+            if ( kind == QLatin1String( "inline" ) ) {
+                // Checked as CILogg reads it, so a pack the store takes also loads (Codex review
+                // of #277): a string or hex payload, nothing that names an action.
+                if ( const auto why = inlineStepError( object ); !why.isEmpty() ) {
+                    return QStringLiteral( "response %1 has an inline step %2." ).arg( id ).arg( why );
+                }
+                continue;
+            }
+            if ( kind != QLatin1String( "action" ) ) {
+                return QStringLiteral( "response %1 has a step of an unknown kind." ).arg( id );
+            }
+        }
         if ( !step.isObject() || !object.contains( "action_id" ) ) {
             return QStringLiteral( "response %1 has a step without an action_id." ).arg( id );
         }
@@ -876,8 +1008,20 @@ PackFiles fromActions( const QByteArray& actionsJson, QString* error )
     }
     if ( root.contains( "version" ) ) {
         const auto version = wholeId( root.value( "version" ) );
-        if ( !version || ( *version != 1 && *version != 3 && *version != ActionsVersion ) ) {
-            return reject( QStringLiteral( "its version is not 1, 3 or 4." ) );
+        if ( !version
+             || ( *version != 1 && *version != 3 && *version != ActionsVersion
+                  && *version != ActionsStepKindsVersion ) ) {
+            return reject( QStringLiteral( "its version is not 1, 3, 4 or 5." ) );
+        }
+        // Inline steps need version 5, which is what keeps an older CILogg from reading them as
+        // nothing (Codex review of #277).
+        if ( *version < ActionsStepKindsVersion ) {
+            for ( const auto& response : root.value( "responses" ).toArray() ) {
+                if ( hasInlineStep( response.toObject() ) ) {
+                    return reject( QStringLiteral( "a response has an inline step, which needs "
+                                                   "version 5." ) );
+                }
+            }
         }
     }
     if ( !root.value( "actions" ).isArray() || !root.value( "responses" ).isArray() ) {
@@ -980,6 +1124,9 @@ QByteArray toActions( const PackFiles& files, QString* error )
             auto item = ordered.at( index ).second;
             item[ "id" ] = ordered.at( index ).first;
             item[ "order" ] = static_cast<int>( index );
+            if ( list.kind == QLatin1String( "response" ) && hasInlineStep( item ) ) {
+                root[ "version" ] = ActionsStepKindsVersion;
+            }
             array.append( item );
         }
         root[ list.list ] = array;

@@ -732,8 +732,10 @@ TEST_CASE( "Native owner and token destruction and deadline recover cleanly", "[
     request.sessionOwner = &coldChannel;
     request.timeoutMs = 100;
     const auto timed = PreviewService::evaluateAndWait( request );
-    CHECK( ( timed.value( "reason" ) == "timeout"
-             || timed.value( "reason" ) == "execution_timeout" ) );
+    // The selector's deadline, or the cold engine's: it goes on starting (#268), and the next
+    // request on the channel finds it.
+    CHECK( ( timed.value( "reason" ) == "timeout" || timed.value( "reason" ) == "execution_timeout"
+             || timed.value( "reason" ) == "engine_starting" ) );
     request.timeoutMs = 10000;
     REQUIRE( PreviewService::evaluateAndWait( request ).value( "available" ).toBool() );
 }
@@ -788,10 +790,13 @@ TEST_CASE( "Native framed client rejects malformed output and recovers within bo
            "[previewdecoder]" )
 {
     RestoreEnvironment python( "CILOGG_SCRIPT_PYTHON" ), mode( "CILOGG_PREVIEW_FIXTURE_MODE" ),
-        pid( "CILOGG_PREVIEW_FIXTURE_PID" );
+        pid( "CILOGG_PREVIEW_FIXTURE_PID" ), start( "CILOGG_PREVIEW_START_TIMEOUT_MS" );
     qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
     qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
              QByteArray::number( QCoreApplication::applicationPid() ) );
+    // A stalled worker at its first request is retired at the deadline here: without a start
+    // budget (#268), as before it.
+    qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "0" );
     auto& client = TsharkPreviewClient::instance();
     const QVariantMap profile{ { "tshark", QCoreApplication::applicationFilePath() },
                                { "text2pcap", QCoreApplication::applicationFilePath() },
@@ -1313,12 +1318,19 @@ const QByteArray MappedCarrierDefinitions
 struct FixtureEngine {
     RestoreDecoder restore;
     RestoreEnvironment python{ "CILOGG_SCRIPT_PYTHON" }, mode{ "CILOGG_PREVIEW_FIXTURE_MODE" },
-        pid{ "CILOGG_PREVIEW_FIXTURE_PID" };
-    explicit FixtureEngine( QVariantMap config )
+        pid{ "CILOGG_PREVIEW_FIXTURE_PID" }, start{ "CILOGG_PREVIEW_START_TIMEOUT_MS" },
+        firstDelay{ "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" },
+        secondDelay{ "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" };
+    // `startBudget`: the engine's start budget (#268); none unless a test is about it, so that a
+    // stalled first request ends at its deadline.
+    explicit FixtureEngine( QVariantMap config, const QByteArray& startBudget = "0" )
     {
         qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
         qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
                  QByteArray::number( QCoreApplication::applicationPid() ) );
+        qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", startBudget );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
         config[ "enabled" ] = true;
         config[ "tshark" ] = QCoreApplication::applicationFilePath();
         config[ "text2pcap" ] = QCoreApplication::applicationFilePath();
@@ -1583,10 +1595,13 @@ TEST_CASE( "Native stop and worker timeout failures retain the same required env
 {
     RestoreDecoder restore;
     RestoreEnvironment python( "CILOGG_SCRIPT_PYTHON" ), mode( "CILOGG_PREVIEW_FIXTURE_MODE" ),
-        pid( "CILOGG_PREVIEW_FIXTURE_PID" );
+        pid( "CILOGG_PREVIEW_FIXTURE_PID" ), start( "CILOGG_PREVIEW_START_TIMEOUT_MS" );
     qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
     qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
              QByteArray::number( QCoreApplication::applicationPid() ) );
+    // The stall is a timeout without a start budget (#268); with one it is `engine_starting`
+    // (tested below, "A cold TShark ...").
+    qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "0" );
     REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
         { { "enabled", true },
           { "tshark", QCoreApplication::applicationFilePath() },
@@ -1973,5 +1988,373 @@ TEST_CASE( "External EHCI recovers exact fields after entered Lua timeout and ca
         }
         for ( const auto& process : owned )
             CHECK( ( !process || process->state() == QProcess::NotRunning ) );
+    }
+}
+
+namespace {
+QVariantMap fixtureProfile()
+{
+    return { { "tshark", QCoreApplication::applicationFilePath() },
+             { "text2pcap", QCoreApplication::applicationFilePath() },
+             { "lua", QVariantList{} },
+             { "dissector", "data" },
+             { "protocol", "" } };
+}
+// One TShark client request on `channel`, not waited for: its result lands in `result`.
+void submitOn( QObject* channel, const QString& id, int timeoutMs,
+               const std::shared_ptr<QVariantMap>& result )
+{
+    TsharkPreviewClient::instance().evaluate(
+        channel, fixtureProfile(), QByteArray::fromHex( "0102" ), timeoutMs, id,
+        [ result ]( QVariantMap value ) { *result = std::move( value ); } );
+}
+// One TShark client request on `channel`, waited for (at most its timeout and 3 s).
+QVariantMap evaluateOn( QObject* channel, const QString& id, int timeoutMs )
+{
+    const auto profile = fixtureProfile();
+    QEventLoop loop;
+    auto reply = std::make_shared<QVariantMap>();
+    const QPointer<QEventLoop> waiter( &loop );
+    TsharkPreviewClient::instance().evaluate( channel, profile, QByteArray::fromHex( "0102" ),
+                                              timeoutMs, id,
+                                              [ reply, waiter ]( QVariantMap value ) {
+                                                  *reply = std::move( value );
+                                                  if ( waiter )
+                                                      waiter->quit();
+                                              } );
+    QTimer::singleShot( timeoutMs + 3000, &loop, &QEventLoop::quit );
+    if ( reply->isEmpty() )
+        loop.exec();
+    return *reply;
+}
+} // namespace
+
+TEST_CASE( "A cold TShark that answers late says it is starting and is warm for the next request",
+           "[previewdecoder][issue268]" )
+{
+    // Issue #268: Python, TShark and its Lua starting cold took 11 s; at the request's deadline
+    // the worker was killed, so every retry started cold again and fell back with "timeout".
+    // The budgets leave room for a slow start of the fixture process itself (seconds on a busy
+    // computer): only the fixture's own delays decide what a request gets.
+    FixtureEngine engine( {}, "30000" );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+    auto& client = TsharkPreviewClient::instance();
+    // The one running worker (a retired one may linger until it has ended).
+    const auto worker = [ &client ]() -> QProcess* {
+        QList<QProcess*> running;
+        for ( auto* process : client.findChildren<QProcess*>() ) {
+            if ( process->state() != QProcess::NotRunning )
+                running << process;
+        }
+        return running.size() == 1 ? running.front() : nullptr;
+    };
+    SECTION( "the request that starts it carries the start budget" )
+    {
+        QObject channel;
+        const auto first = evaluateOn( &channel, "budget-first", 10000 );
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        REQUIRE( first.value( "state" ) == "completed" );
+        CHECK( firstValue( first ) == "30000" );
+        // The request of a warm worker has none.
+        CHECK( firstValue( evaluateOn( &channel, "budget-second", 10000 ) ) == "none" );
+    }
+    SECTION( "past its deadline the request fails with engine_starting; the worker goes on and a "
+             "request made meanwhile waits for it" )
+    {
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        QElapsedTimer requestTime;
+        requestTime.start();
+        const auto first = evaluateOn( &channel, "cold-first", 300 );
+        const auto requestMs = requestTime.elapsed();
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( first.value( "state" ) == "failed" );
+        CHECK( first.value( "reason" ) == "engine_starting" );
+        CHECK( first.value( "stage" ) == "session_start" );
+        // How long it has been starting (#285 review): part of the request's own time, which the
+        // test measures around it (no fixed bound: the launch begins after the resources are
+        // copied, which takes its own time on a slow runner).
+        // On a slow runner the deadline can pass while the files are copied, before the launch:
+        // the start time may then be 0.
+        const auto timings = first.value( "timings" ).toMap();
+        CHECK( timings.value( "coldStart" ).toBool() );
+        CHECK( timings.contains( "startMs" ) );
+        const auto startMs = timings.value( "startMs" ).toLongLong();
+        CHECK( startMs >= 0 );
+        CHECK( startMs <= requestMs );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        // Made while the worker still starts: sent once its late answer (dropped) came.
+        const auto second = evaluateOn( &channel, "cold-second", 10000 );
+        INFO( QJsonDocument::fromVariant( second ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( second.value( "state" ) == "completed" );
+        // The same worker, warm now: a short request is answered.
+        CHECK( worker() == started.data() );
+        const auto third = evaluateOn( &channel, "cold-third", 2000 );
+        INFO( QJsonDocument::fromVariant( third ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( third.value( "state" ) == "completed" );
+        CHECK( firstValue( third ) == "none" );
+        CHECK( worker() == started.data() );
+    }
+    SECTION( "a Lua error answered after the deadline reaches the next request, with its details" )
+    {
+        // Review of #285: the late answer was dropped when it was a failure, so the Lua error was
+        // never shown and every preview started TShark cold again.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "lua_details" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "lua-first", 300 ).value( "reason" ) == "engine_starting" );
+        // A request made meanwhile waits and gets the engine's failure, with its details.
+        const auto waited = evaluateOn( &channel, "lua-waited", 10000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "lua_failure" );
+        CHECK( waited.value( "stage" ) == "session_start" );
+        CHECK( waited.value( "diagnostics" ).toString().endsWith( "same description" ) );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+        // No request waiting: the owner's next request gets it, once, without a new start.
+        CHECK( evaluateOn( &channel, "lua-again", 300 ).value( "reason" ) == "engine_starting" );
+        REQUIRE( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 10000 ) );
+        const auto kept = evaluateOn( &channel, "lua-kept", 10000 );
+        INFO( QJsonDocument::fromVariant( kept ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( kept.value( "reason" ) == "lua_failure" );
+        CHECK( kept.value( "timings" ).toMap().value( "startMs" ).toInt() == 11400 );
+        CHECK( worker() == nullptr );
+        // The request after that tries again.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        CHECK( evaluateOn( &channel, "lua-retry", 10000 ).value( "state" ) == "completed" );
+    }
+    SECTION( "a user's cancellation does not end a worker that starts" )
+    {
+        // Review of #285: selecting another line (or leaving a hovered one) cancels the request;
+        // that retired the starting worker, so the next preview started cold again.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        auto first = std::make_shared<QVariantMap>();
+        submitOn( &channel, "cancel-first", 10000, first );
+        client.cancel( "cancel-first" );
+        CHECK( first->value( "reason" ) == "cancelled" );
+        // The previous section's worker may still be ending (no event loop has run yet).
+        REQUIRE( QTest::qWaitFor( [ & ] { return worker() != nullptr; }, 5000 ) );
+        const QPointer<QProcess> started = worker();
+        // A request waiting for the start, cancelled too: never sent, the worker goes on.
+        auto second = std::make_shared<QVariantMap>();
+        submitOn( &channel, "cancel-second", 10000, second );
+        client.cancel( "cancel-second" );
+        CHECK( second->value( "reason" ) == "cancelled" );
+        CHECK( worker() == started.data() );
+        // The next request is answered by the same worker.
+        const auto third = evaluateOn( &channel, "cancel-third", 10000 );
+        INFO( QJsonDocument::fromVariant( third ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( third.value( "state" ) == "completed" );
+        CHECK( worker() == started.data() );
+    }
+    SECTION( "an overdue delivery of a request sent behind the start keeps the worker" )
+    {
+        // Review of #285: its answer came just after its deadline; the overdue cancellation
+        // retired the worker just warmed.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "late-sent-first", 300 ).value( "reason" ) == "engine_starting" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        CHECK( evaluateOn( &channel, "late-sent", 10000 ).value( "state" ) == "completed" );
+        // What PreviewService::finish() does for an answer past its deadline.
+        CHECK( client.cancel( "late-sent", "timeout" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        CHECK( evaluateOn( &channel, "late-sent-next", 2000 ).value( "state" ) == "completed" );
+        CHECK( worker() == started.data() );
+    }
+    SECTION( "a drained answer that never comes retires the worker" )
+    {
+        // Review of #285: the host waits for it the request's budget and a grace period, then
+        // takes the worker as hung.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS", "60000" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "hung-first", 300 ).value( "reason" ) == "engine_starting" );
+        CHECK( evaluateOn( &channel, "hung-drained", 8000 ).value( "reason" ) == "timeout" );
+        REQUIRE( worker() );
+        // 8 s budget and 5 s grace from the drain.
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 20000 ) );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
+    }
+    SECTION( "a late failure of the first message's own decode is not handed on" )
+    {
+        // Review of #285: only a failure of the session's start says something about the next
+        // request; "no dissector for that line" does not.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "decode_failure" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "own-first", 300 ).value( "reason" ) == "engine_starting" );
+        // A request made meanwhile does not get the first message's failure.
+        const auto waited = evaluateOn( &channel, "own-waited", 10000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "worker_failure" );
+        CHECK_FALSE( waited.contains( "diagnostics" ) );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+        // Nor does the owner's next request: it starts a new worker.
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+        const auto next = evaluateOn( &channel, "own-next", 10000 );
+        CHECK( next.value( "state" ) == "completed" );
+    }
+    SECTION( "a request sent behind the start that passes its deadline keeps the worker" )
+    {
+        // Review of #285: its deadline came while the worker, warm by then, decoded it; the worker
+        // was retired and the next request started cold again.
+        // The waiting request's deadline (8 s) comes after the worker is warm (its start and first
+        // answer within ~6 s, a slow process launch included) and before its own answer (9 s
+        // later).
+        qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "1500" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS", "9000" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "drain-first", 300 ).value( "reason" ) == "engine_starting" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        const auto waited = evaluateOn( &channel, "drain-waited", 8000 );
+        INFO( QJsonDocument::fromVariant( waited ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( waited.value( "reason" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        // A short request queued behind that answer ends at its deadline; the worker stays.
+        CHECK( evaluateOn( &channel, "drain-short", 1000 ).value( "reason" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        // The next request waits for that answer (dropped) and is answered by the same worker.
+        const auto next = evaluateOn( &channel, "drain-next", 10000 );
+        INFO( QJsonDocument::fromVariant( next ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( next.value( "state" ) == "completed" );
+        CHECK( firstValue( next ) == "none" );
+        CHECK( worker() == started.data() );
+        qunsetenv( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
+    }
+    SECTION( "a deadline before the worker process started still sends its request" )
+    {
+        // Review of #285: the deadline came before the process had started (its `started` is
+        // asynchronous outside Windows), so the request's frame was never sent and the worker
+        // could not answer it: every request waited for the start budget.
+        QObject channel;
+        const auto first = evaluateOn( &channel, "unsent-first", 1 );
+        INFO( QJsonDocument::fromVariant( first ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( first.value( "reason" ) == "engine_starting" );
+        const auto second = evaluateOn( &channel, "unsent-second", 10000 );
+        INFO( QJsonDocument::fromVariant( second ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( second.value( "state" ) == "completed" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        // Warm: a short request is answered by the same worker.
+        const auto third = evaluateOn( &channel, "unsent-third", 2000 );
+        CHECK( third.value( "state" ) == "completed" );
+        CHECK( firstValue( third ) == "none" );
+        CHECK( worker() == started.data() );
+    }
+    SECTION( "a first answer delivered after its deadline keeps the worker" )
+    {
+        // Review of #285: the answer that starts the worker can be read just after the request's
+        // deadline; the service then ends the request with a timeout (cancel "timeout"). The worker
+        // is warm by then and stays, or the next request would start cold again.
+        QObject channel;
+        const auto first = evaluateOn( &channel, "late-first", 10000 );
+        REQUIRE( first.value( "state" ) == "completed" );
+        const QPointer<QProcess> started = worker();
+        REQUIRE( started );
+        CHECK( client.cancel( "late-first", "timeout" ) == "timeout" );
+        CHECK( worker() == started.data() );
+        const auto second = evaluateOn( &channel, "late-second", 2000 );
+        CHECK( second.value( "state" ) == "completed" );
+        CHECK( firstValue( second ) == "none" );
+        CHECK( worker() == started.data() );
+        // A later request's overdue answer retires it, as before (a warm worker's answer that
+        // came late says nothing about starting).
+        client.cancel( "late-second", "timeout" );
+        CHECK( QTest::qWaitFor( [ & ] { return worker() == nullptr; }, 5000 ) );
+    }
+    SECTION( "one that never answers within its start budget is retired, and the next one starts" )
+    {
+        qputenv( "CILOGG_PREVIEW_START_TIMEOUT_MS", "1000" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "stall" );
+        QObject channel;
+        CHECK( evaluateOn( &channel, "stall-first", 200 ).value( "reason" ) == "engine_starting" );
+        const QPointer<QProcess> stalled = worker();
+        REQUIRE( stalled );
+        // A request made while it still starts: past the start budget it fails with it.
+        const auto waited = evaluateOn( &channel, "stall-second", 3000 );
+        CHECK( waited.value( "reason" ) == "start_timeout" );
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+        const auto fresh = evaluateOn( &channel, "stall-third", 10000 );
+        INFO( QJsonDocument::fromVariant( fresh ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( fresh.value( "state" ) == "completed" );
+        // A new worker.
+        CHECK( worker() != nullptr );
+        CHECK( worker() != stalled.data() );
+    }
+}
+
+TEST_CASE( "Explicit TShark past its deadline while TShark starts says engine_starting",
+           "[previewdecoder][issue268]" )
+{
+    // Review of #285: the request's own deadline ended it with a bare "timeout", although the
+    // engine said it was still starting (and went on).
+    FixtureEngine engine( {}, "30000" );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "start_budget" );
+    // Longer than the request's whole budget, which also covers the selector's start.
+    qputenv( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS", "12000" );
+    QObject channel;
+    auto request = directRequest( "0102", "hex" );
+    request.sessionOwner = &channel;
+    const auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    CHECK( result.value( "backend" ) == "tshark_lua" );
+    CHECK( result.value( "state" ) == "failed" );
+    CHECK( result.value( "reason" ) == "engine_starting" );
+    CHECK( result.value( "engineDetails" ).toMap().value( "stage" ) == "session_start" );
+    CHECK( PreviewService::engineDetailLine( result ).startsWith( "TShark is still starting" ) );
+    // With how long it has been starting.
+    CHECK( PreviewService::engineDetailLine( result ).contains( "(cold start, start " ) );
+    // The worker went on starting.
+    CHECK( TsharkPreviewClient::instance().findChildren<QProcess*>().size() == 1 );
+}
+
+TEST_CASE( "A TShark failure shows its stage, stage times and Lua error", "[previewdecoder][issue268]" )
+{
+    FixtureEngine engine( { { "previewRoutes", QVariantMap{ { "Mapped carrier",
+                                                              QVariantMap{ { "dissector",
+                                                                             "synthetic" } } } } } } );
+    QObject channel;
+    auto request = directRequest( "AB", "" );
+    request.decoder = "auto";
+    request.dissector.clear();
+    request.sessionOwner = &channel;
+    request.definitions = MappedCarrierDefinitions;
+    // The details are under test, not the budget: room for a slow start of the selector process.
+    request.timeoutMs = 10000;
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "lua_details" );
+    const auto result = PreviewService::evaluateAndWait( request );
+    INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+    // Automatic shows the JSON preview, and why TShark/Lua failed.
+    CHECK( result.value( "backend" ) == "json_preview" );
+    CHECK( result.value( "fallbackReason" ) == "lua_failure" );
+    const auto details = result.value( "engineDetails" ).toMap();
+    CHECK( details.value( "stage" ) == "session_start" );
+    CHECK( details.value( "timings" ).toMap().value( "startMs" ).toInt() == 11400 );
+    CHECK( details.value( "diagnostics" ).toString().endsWith( "same description" ) );
+    const auto line = PreviewService::engineDetailLine( result );
+    CHECK( line.toStdString()
+           == "Lua error while TShark started (cold start, start 11.4 s): probe.lua:3: Proto_new: "
+              "there cannot be two protocols with the same description" );
+    CHECK( PreviewService::tooltipHtml( result ).contains( "<pre>Lua: Error during loading:" ) );
+    // Explicit TShark: the failure itself carries them.
+    TsharkPreviewClient::instance().reset();
+    request.decoder = "tshark";
+    const auto failed = PreviewService::evaluateAndWait( request );
+    CHECK( failed.value( "reason" ) == "lua_failure" );
+    CHECK( failed.value( "engineDetails" ).toMap().value( "stage" ) == "session_start" );
+    // A completed result names no stage, and stage times are whole milliseconds.
+    for ( const auto* mode : { "details_completed", "details_timing" } ) {
+        INFO( mode );
+        TsharkPreviewClient::instance().reset();
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", mode );
+        QObject other;
+        CHECK( evaluateOn( &other, QString( "details-%1" ).arg( mode ), 5000 ).value( "reason" )
+               == "worker_protocol_error" );
     }
 }

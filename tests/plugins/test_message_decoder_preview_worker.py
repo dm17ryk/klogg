@@ -766,6 +766,266 @@ class ProcessTests(unittest.TestCase):
         self.assertIsNone(session.engine)
 
 
+class ColdStartAndDiagnosticsTests(unittest.TestCase):
+    """Issue #268: a cold session's start budget, and a failed result's stage, times and TShark
+    diagnostics instead of a bare reason."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.session = worker.PreviewWorker(Path(self.temp.name))
+        self.addCleanup(self.session.close)
+
+    def test_the_start_budget_is_validated(self):
+        for value in (1, 30000, worker.START_TIMEOUT_LIMIT_MS):
+            worker.validate_request(request(startTimeoutMs=value))
+        for value in (0, worker.START_TIMEOUT_LIMIT_MS + 1, 1.5, "30000", True):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(wire.ProofError, "invalid_limits"):
+                    worker.validate_request(request(startTimeoutMs=value))
+        # Other members are still refused.
+        with self.assertRaisesRegex(wire.ProofError, "invalid_request"):
+            worker.validate_request(request(startTimeoutMs=1000, extra=1))
+
+    def deadline_of(self, value):
+        """The deadline the request's session start runs to, from the request's start."""
+        seen = []
+
+        def start(profile, deadline):
+            seen.append(deadline - time.monotonic())
+            raise wire.ProofError("stop_here")
+
+        with patch.object(self.session, "start", side_effect=start):
+            with self.assertRaisesRegex(wire.ProofError, "stop_here"):
+                self.session.evaluate(value)
+        return seen[0]
+
+    def test_a_cold_request_runs_to_its_start_budget_and_a_warm_one_to_its_timeout(self):
+        # Cold: the start budget, when longer than the request's timeout.
+        self.assertGreater(self.deadline_of(request(timeoutMs=100, startTimeoutMs=20000)), 19)
+        # A start budget shorter than the timeout does not shorten it.
+        self.assertGreater(self.deadline_of(request(timeoutMs=3000, startTimeoutMs=1)), 2.5)
+        # Without one, the timeout.
+        self.assertLess(self.deadline_of(request(timeoutMs=100)), 0.2)
+        # Warm: the timeout only; the session is started already.
+        # A warm session's engine, as far as evaluate() reads it before start().
+        self.session.engine = type(
+            "Engine", (), {"condition": threading.Condition(), "buffers": [bytearray(), bytearray()]}
+        )()
+        try:
+            self.assertLess(self.deadline_of(request(timeoutMs=100, startTimeoutMs=20000)), 0.2)
+        finally:
+            self.session.engine = None
+
+    def test_a_failed_tool_gives_its_stage_times_and_diagnostics(self):
+        # A Lua error TShark reports while it loads the scripts (here a stand-in tool).
+        script = (
+            "import sys\n"
+            "sys.stderr.write('noise\\r\\n' * 30)\n"
+            "sys.stderr.write('Lua: Error during loading:\\n "
+            "pack/a.lua:2: Proto_new: there cannot be two protocols with the same description\\x07\\n')\n"
+        )
+        self.session.timings = {"coldStart": True}
+        with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+            self.session.command([sys.executable, "-c", script], time.monotonic() + 30)
+        details = self.session.failure_details()
+        self.assertEqual(details["stage"], "session_start")
+        self.assertTrue(details["timings"]["coldStart"])
+        self.assertGreaterEqual(details["timings"]["startMs"], 0)
+        lines = details["diagnostics"].split("\n")
+        self.assertEqual(lines[-2:], [
+            "Lua: Error during loading:",
+            " pack/a.lua:2: Proto_new: there cannot be two protocols with the same description",
+        ])
+        # The last lines only, without control characters.
+        self.assertEqual(len(lines), worker.DIAGNOSTIC_TAIL_LINES)
+        self.assertNotIn("\x07", details["diagnostics"])
+        self.assertNotIn("\r", details["diagnostics"])
+
+    def test_a_failure_result_carries_the_details(self):
+        # The channel's failure response: the reason, the stage, the times and the diagnostics.
+        frames = io.BytesIO()
+        worker.write_frame(frames, request(timeoutMs=100, startTimeoutMs=200))
+        frames.seek(0)
+        output = io.BytesIO()
+
+        def start(profile, deadline):
+            self.session.tool_diagnostics = b"Lua: Error during loading:\nbad.lua:1: syntax\n"
+            raise wire.ProofError("lua_failure")
+
+        stdin = type("In", (), {"buffer": frames})()
+        stdout = type("Out", (), {"buffer": output})()
+        with patch.object(worker, "PreviewWorker", return_value=self.session), \
+                patch.object(self.session, "start", side_effect=start), \
+                patch.object(worker.sys, "stdin", stdin), patch.object(worker.sys, "stdout", stdout), \
+                patch.object(self.session, "close"):
+            self.assertEqual(worker.main([]), 1)
+        output.seek(0)
+        response = worker.read_frame(output)
+        self.assertEqual(response["reason"], "lua_failure")
+        self.assertEqual(response["stage"], "session_start")
+        self.assertTrue(response["timings"]["coldStart"])
+        self.assertEqual(response["diagnostics"], "Lua: Error during loading:\nbad.lua:1: syntax")
+
+    def test_a_lua_error_on_a_cold_sessions_first_packet_belongs_to_its_start(self):
+        # Review of #285: TShark loads its -X Lua while it reads the first packet, so a Lua load
+        # error surfaces there; on a cold session that wait is still the session's start. The
+        # worker's clock is the test's: the first packet's wait takes exactly 250 ms of it, so the
+        # stage times are exact, whatever the system timer's resolution.
+        clock = [1000.0]
+
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(b"Lua: Error during loading:\nbad.lua:1\n")]
+
+            def packet(self, deadline):
+                clock[0] += 0.25
+                raise wire.ProofError("lua_failure")
+
+        clock_patch = patch.object(worker.time, "monotonic", side_effect=lambda: clock[0])
+        clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+
+        def start(profile, deadline):
+            self.session.engine = Engine()
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
+
+        with patch.object(self.session, "start", side_effect=start), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request())
+        details = self.session.failure_details()
+        self.assertEqual(details["stage"], "session_start")
+        # The whole wait is the start's; no time went by in the other stages.
+        self.assertEqual(details["timings"], {"coldStart": True, "startMs": 250, "bridgeMs": 0})
+        self.assertEqual(details["diagnostics"], "Lua: Error during loading:\nbad.lua:1")
+        # Warm, the same failure is the decode's.
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request(id="two"))
+        warm = self.session.failure_details()
+        self.assertEqual(warm["stage"], "decode")
+        self.assertEqual(warm["timings"],
+                         {"coldStart": False, "startMs": 0, "bridgeMs": 0, "decodeMs": 250})
+        self.session.engine = None
+
+    def test_a_failure_shows_only_its_own_requests_diagnostics(self):
+        # Review of #285: TShark's stderr buffer holds the whole session's; a later failure must
+        # not show an earlier warning, and a text2pcap failure shows text2pcap's own text only.
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(b"old warning from the session start\n")]
+
+            def packet(self, deadline):
+                self.buffers[1].extend(b"this request's error\n")
+                raise wire.ProofError("lua_failure")
+
+        self.session.engine = Engine()
+        self.addCleanup(setattr, self.session, "engine", None)
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
+
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, "lua_failure"):
+                self.session.evaluate(request())
+        self.assertEqual(self.session.failure_details()["diagnostics"], "this request's error")
+
+        # text2pcap fails while TShark writes something: only text2pcap's own text is shown, and
+        # none of TShark's when text2pcap wrote nothing.
+        for tool_text, shown in ((b"text2pcap said this\n", "text2pcap said this"), (b"", "")):
+            with self.subTest(tool_text=tool_text):
+                def failing(arguments, deadline):
+                    self.session.engine.buffers[1].extend(b"tshark text during the bridge\n")
+                    self.session.tool_diagnostics = tool_text
+                    raise wire.ProofError("engine_failure")
+
+                with patch.object(self.session, "start"), \
+                        patch.object(self.session, "command", side_effect=failing):
+                    with self.assertRaisesRegex(wire.ProofError, "engine_failure"):
+                        self.session.evaluate(request(id="two"))
+                details = self.session.failure_details()
+                self.assertEqual(details["stage"], "bridge")
+                self.assertEqual(details["diagnostics"], shown)
+
+    def warm_failure(self, before, during, reason):
+        """A warm session whose TShark wrote `before` ahead of this request's mark and `during`
+        while the request ran, failing it with `reason`: the failure's diagnostics."""
+        class Engine:
+            def __init__(self):
+                self.process = type("P", (), {"stdin": io.BytesIO(), "pid": 1})()
+                self.condition = threading.Condition()
+                self.buffers = [bytearray(), bytearray(before)]
+
+            def packet(self, deadline):
+                self.buffers[1].extend(during)
+                raise wire.ProofError(reason)
+
+        self.session.engine = Engine()
+        self.addCleanup(setattr, self.session, "engine", None)
+
+        def command(arguments, deadline):
+            Path(arguments[-1]).write_bytes(b"pcap")
+            return b""
+
+        with patch.object(self.session, "start"), \
+                patch.object(self.session, "command", side_effect=command), \
+                patch.object(worker, "capture_record", return_value=(b"h", b"r")):
+            with self.assertRaisesRegex(wire.ProofError, reason):
+                self.session.evaluate(request())
+        return self.session.failure_details()["diagnostics"]
+
+    def test_a_lua_error_just_before_the_requests_mark_is_still_shown(self):
+        # Review of #285: check() fails on a Lua error anywhere in the session's stderr; one that
+        # arrived just before this request began is the one that failed it, and is shown, also
+        # when the request read other text, or the error's own tail, after the mark.
+        error = b"Lua: Error during loading:\nlate.lua:4\n"
+        self.assertEqual(self.warm_failure(error, b"", "lua_failure"),
+                         "Lua: Error during loading:\nlate.lua:4")
+        self.assertEqual(self.warm_failure(error, b"unrelated note\n", "lua_failure"),
+                         "Lua: Error during loading:\nlate.lua:4\nunrelated note")
+        self.assertEqual(
+            self.warm_failure(b"Lua: Error during loading:\n", b"late.lua:4\n", "lua_failure"),
+            "Lua: Error during loading:\nlate.lua:4")
+
+    def test_an_old_warning_is_not_shown_for_a_later_failure(self):
+        # Review of #285: without a Lua error, a later failure shows only its own request's text.
+        self.assertEqual(self.warm_failure(b"old warning\n", b"", "execution_timeout"), "")
+        self.assertEqual(self.warm_failure(b"old warning\n", b"new note\n", "execution_timeout"),
+                         "new note")
+        # Nor when this request's own text has the Lua error: the old warning stays out.
+        self.assertEqual(
+            self.warm_failure(b"old warning\n", b"Lua: Error during loading:\nnew.lua:2\n",
+                              "lua_failure"),
+            "Lua: Error during loading:\nnew.lua:2")
+
+    def test_diagnostic_tail_keeps_the_last_lines_within_its_limit(self):
+        self.assertEqual(worker.diagnostic_tail(b""), "")
+        text = worker.diagnostic_tail(b"x" * 10000)
+        self.assertEqual(len(text), worker.DIAGNOSTIC_TAIL_CHARS)
+        self.assertEqual(worker.diagnostic_tail(b"a\r\n\r\nb\xff\x1bc\n"), "a\nb�c")
+
+    def test_the_personal_wireshark_folders_point_into_the_session(self):
+        # Copies of a pack's dissectors in the user's own Wireshark plugins must not load (#268).
+        for name in ("WIRESHARK_CONFIG_DIR", "WIRESHARK_PLUGIN_DIR", "APPDATA", "LOCALAPPDATA",
+                     "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME"):
+            with self.subTest(name=name):
+                self.assertIn(self.session.root, Path(self.session.env[name]).parents)
+
+
 @unittest.skipUnless(
     os.environ.get("CILOGG_TSHARK") and os.environ.get("CILOGG_TEXT2PCAP"),
     "explicit real-engine paths were not supplied",
@@ -805,6 +1065,30 @@ class NativePreviewTests(unittest.TestCase):
                 field["attributes"].get("name", "").startswith("frame") for field in first["fields"]
             )
         )
+
+    def test_a_personal_copy_of_the_dissector_does_not_load(self):
+        # Issue #268: the user's own Wireshark folders hold an older copy of the same dissector.
+        # TShark run by the worker loads neither it nor anything else from those folders, so the
+        # selected Lua loads without "two protocols with the same description" and decodes.
+        personal = Path(self.temp.name) / "personal"
+        source = (ROOT / "test_data/message_decoders/pdu_probe.lua").read_text(encoding="utf-8")
+        for folder in ("Wireshark/plugins", "wireshark/plugins", ".local/lib/wireshark/plugins",
+                       ".config/wireshark/plugins"):
+            plugins = personal / folder
+            plugins.mkdir(parents=True, exist_ok=True)
+            (plugins / "old_probe.lua").write_text(source, encoding="utf-8")
+        values = {name: str(personal) for name in ("APPDATA", "LOCALAPPDATA", "HOME",
+                                                    "USERPROFILE")}
+        values["XDG_CONFIG_HOME"] = str(personal / ".config")
+        with patch.dict(os.environ, values):
+            session = worker.PreviewWorker(Path(self.temp.name))
+        self.addCleanup(session.close)
+        result = session.evaluate(request(profile=self.profile, timeoutMs=10000,
+                                          startTimeoutMs=30000))
+        self.assertTrue(result["available"], result)
+        self.assertTrue(result["timings"]["coldStart"])
+        self.assertEqual(sorted(result["timings"]),
+                         ["bridgeMs", "coldStart", "decodeMs", "startMs"])
 
     def test_a_tree_past_the_row_limit_is_cut_at_2048_rows_and_says_so(self):
         # Review of #192: the PDML node limit counted the transport nodes too, so a tree of

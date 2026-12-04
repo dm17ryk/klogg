@@ -9,7 +9,7 @@ target_include_directories(klogg_filewatch PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/i
 target_link_libraries(
   klogg_filewatch
   PUBLIC klogg_settings
-         klogg_utils
+         klogg_utils_core
          kdtoolbox
          efsw
 )
