@@ -44,9 +44,9 @@ protected:
         const auto& cells = view_->cells_;
         if ( view_->columns_ <= 0 || cells.isEmpty() )
             return;
-        const auto cell = cellSize();
-        const int cellWidth = cell.width();
-        const int cellHeight = cell.height();
+        const auto cellBox = cellSize();
+        const int cellWidth = cellBox.width();
+        const int cellHeight = cellBox.height();
         for ( int at = 0; at < cells.size(); ++at ) {
             const auto& cell = cells.at( at );
             if ( cell.width == 0 )
