@@ -16,7 +16,7 @@ class QLineEdit;
 class QPushButton;
 class QSpinBox;
 
-// The "AI" page of the preferences (#263 step 1): provider Off / Cloud / Local endpoint, private
+// The "AI" page of the preferences (#263 step 1): provider Off / Local endpoint / Cloud, private
 // mode, the endpoint and model, the API key (OS credential store) and a connection test.
 class AiSettingsWidget : public QWidget {
     Q_OBJECT
