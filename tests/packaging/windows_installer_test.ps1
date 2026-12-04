@@ -282,7 +282,15 @@ try {
         throw "The supervisor started no MCP server within 60 s, before the update`n$($beforeUpdate.Text)"
     }
 
+    $atUpdateStart = (Read-LogText $supervisorLog).Length
     $update = Invoke-Installer $setup 'update'
+    $atUpdateEnd = (Read-LogText $supervisorLog).Length
+    # The supervisor kept (re)starting servers while the update ran: at least one start attempt,
+    # successful or not, falls between the two reads (it tries every $RestartIntervalMs ms).
+    $duringUpdate = (Read-LogText $supervisorLog).Substring($atUpdateStart, $atUpdateEnd - $atUpdateStart)
+    if (([regex]::Matches($duringUpdate, '(?m) (started|start-failed) ')).Count -eq 0) {
+        throw "The supervisor made no server start attempt while the update ran`n$duringUpdate"
+    }
     if ($update.ExitCode -ne 0) { throw "Update failed with exit $($update.ExitCode)`n$($update.Log)`n$($update.Report)" }
     Assert-Running $stable 'An MCP server started before the update'
     Assert-Running @($other, $supervisor) 'A process outside the installation folder'
@@ -299,8 +307,7 @@ try {
     # Agents keep starting servers: once the update is done, every start must succeed again, from
     # the new files. (While files are replaced, a start may fail; that is counted, not required.)
     # Read a missing or empty log as '' (#301), and watch at least 3 s, and at least 3 s after the
-    # first start, so a start that fails soon after it is still counted (up to 60 s in all).
-    $atUpdateEnd = (Read-LogText $supervisorLog).Length
+    # first start, so a start that fails soon after it is still counted (up to 60 s for a first start).
     $watched = Wait-SupervisorStarts $supervisorLog $atUpdateEnd -minimumSeconds 3 -deadlineSeconds 60
     $supervisorText = $watched.Text
     $afterUpdate = $watched.After

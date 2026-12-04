@@ -11,11 +11,12 @@ function Read-LogText([string]$path) {
     return [string]$text
 }
 
-# Watches the log from character $fromOffset on. It returns once a server start has shown and at
-# least $minimumSeconds have passed both since the watch began and since that first start, so a
-# start that fails soon after a late first start is still seen; or at $deadlineSeconds. Returns the
-# whole text, the part after $fromOffset and the counts of ' started ' and ' start-failed ' lines
-# in that part.
+# Watches the log from character $fromOffset on. $deadlineSeconds bounds only the wait for the first
+# server start: once one has shown, the watch always lasts until at least $minimumSeconds have
+# passed both since it began and since that first start, so a start that fails soon after a late
+# first start is still seen. The counts come from the last read of the log, made at the moment the
+# watch ends. Returns the whole text, the part after $fromOffset and the counts of ' started ' and
+# ' start-failed ' lines in that part.
 function Wait-SupervisorStarts([string]$path, [int]$fromOffset, [double]$minimumSeconds = 3,
         [double]$deadlineSeconds = 60) {
     $began = Get-Date
@@ -28,9 +29,12 @@ function Wait-SupervisorStarts([string]$path, [int]$fromOffset, [double]$minimum
         $now = Get-Date
         if ($starts -gt 0 -and $null -eq $firstStart) { $firstStart = $now }
         $watched = ($now - $began).TotalSeconds
-        $sinceFirst = if ($null -eq $firstStart) { 0 } else { ($now - $firstStart).TotalSeconds }
-        if (($starts -gt 0 -and $watched -ge $minimumSeconds -and $sinceFirst -ge $minimumSeconds) -or
-                $watched -ge $deadlineSeconds) {
+        $done = if ($null -eq $firstStart) {
+            $watched -ge $deadlineSeconds
+        } else {
+            $watched -ge $minimumSeconds -and ($now - $firstStart).TotalSeconds -ge $minimumSeconds
+        }
+        if ($done) {
             return [pscustomobject]@{ Text = $text; After = $after; Started = $starts; Failed = $failed }
         }
         Start-Sleep -Milliseconds 250
