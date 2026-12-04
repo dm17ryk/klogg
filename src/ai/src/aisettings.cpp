@@ -78,24 +78,30 @@ QString urlWithoutUserInfo( const QString& text )
     if ( !result.contains( QLatin1Char( '@' ) ) ) {
         return result;
     }
-    const QUrl parsed( result, QUrl::StrictMode );
+    // Tolerant parsing: a path or query with characters strict parsing refuses ('|', a space)
+    // is still a well-formed address. A password made of digits followed by '/', '?' or '#'
+    // ("http://bob:1234/ss@host") reads as a host and port and cannot be told apart.
+    const QUrl parsed( result, QUrl::TolerantMode );
     if ( parsed.isValid() && !parsed.host().isEmpty() && parsed.userInfo().isEmpty() ) {
         return result;
     }
     // Only a ':' before the '@' can separate a password; a text that is only a path or a
-    // query ("/v1/user@name", "?contact=a@b") has no user info.
+    // query ("/v1/user@name", "?contact=a@b") has no user info. A leading "//" is not a path:
+    // it is an address without its scheme ("///user:pw@host").
     const auto lastAt = result.lastIndexOf( QLatin1Char( '@' ) );
-    if ( result.startsWith( QLatin1Char( '/' ) ) || result.startsWith( QLatin1Char( '?' ) )
+    const bool pathOnly = result.startsWith( QLatin1Char( '/' ) )
+                          && !result.startsWith( QLatin1String( "//" ) );
+    if ( pathOnly || result.startsWith( QLatin1Char( '?' ) )
          || result.startsWith( QLatin1Char( '#' ) )
          || !result.left( lastAt ).contains( QLatin1Char( ':' ) ) ) {
         return result;
     }
     // Any other text with an '@' after a ':' is not a usable address, and its user info cannot
-    // be told apart (a password with an unencoded '/', '?' or '#'): keep a leading scheme and
-    // drop everything through the last '@', rather than keep a password.
-    static const QRegularExpression schemePrefix(
-        QStringLiteral( "^[A-Za-z][A-Za-z0-9+. -]*:/*" ) );
-    return schemePrefix.match( result ).captured( 0 ) + result.mid( lastAt + 1 );
+    // be told apart (a password with an unencoded '/', '?' or '#'): keep an http(s) scheme, and
+    // nothing else of what comes before the last '@' (a user name looks like a scheme too).
+    static const QRegularExpression httpPrefix(
+        QStringLiteral( "^\\s*https?\\s*:/*" ), QRegularExpression::CaseInsensitiveOption );
+    return httpPrefix.match( result ).captured( 0 ) + result.mid( lastAt + 1 );
 }
 
 void AiConfiguration::saveToStorage( QSettings& settings ) const

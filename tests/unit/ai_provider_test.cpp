@@ -897,8 +897,9 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK( urlWithoutUserInfo( "user:secret@localhost:8000/v1//models" )
            == "localhost:8000/v1//models" );
     // Not a usable address, and a ':' comes before the '@': it could be a password, so the text
-    // loses everything through the '@' (an AI endpoint is never a file path).
-    CHECK( urlWithoutUserInfo( "file:/C:/models//user@name" ) == "file:/name" );
+    // loses everything through the '@'; only an http(s) scheme is kept (an endpoint is never a
+    // file path).
+    CHECK( urlWithoutUserInfo( "file:/C:/models//user@name" ) == "name" );
     CHECK( urlWithoutUserInfo( "http://host:8000/a//b@c" ) == "http://host:8000/a//b@c" );
     // Malformed separators keep no credentials either.
     CHECK( urlWithoutUserInfo( "https:/user:secret@host/v1" ) == "https:/host/v1" );
@@ -910,7 +911,10 @@ TEST_CASE( "ai settings round-trip and keys stay out of the settings file", "[ai
     CHECK( urlWithoutUserInfo( "http://bob:pa#ss@host:8000/v1" ) == "http://host:8000/v1" );
     CHECK( urlWithoutUserInfo( "http://bob:pa?ss@host/v1" ) == "http://host/v1" );
     CHECK( urlWithoutUserInfo( "http://bob:pa/ss@host/v1" ) == "http://host/v1" );
-    CHECK( urlWithoutUserInfo( "bob:p//w@host" ) == "bob:host" );
+    CHECK( urlWithoutUserInfo( "bob:p//w@host" ) == "host" );
+    CHECK( urlWithoutUserInfo( "john-doe:pa?ss@host/v1" ) == "host/v1" );
+    CHECK( urlWithoutUserInfo( "///user:pw@host" ) == "host" );
+    CHECK( urlWithoutUserInfo( "http://host/v1?q=a|b@c" ) == "http://host/v1?q=a|b@c" );
     CHECK( urlWithoutUserInfo( "host/v1//x@y" ) == "host/v1//x@y" );
     // A path with ':' and '@' (a model tag) is not user info.
     CHECK( urlWithoutUserInfo( "http://host/v1/models/llama3:8b@q4" )
