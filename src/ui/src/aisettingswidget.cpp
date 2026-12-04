@@ -477,6 +477,7 @@ void AiSettingsWidget::finishTest( quint64 generation, bool ok, const QString& t
     testPending_ = false;
     cancelTest_ = {};
     testResultLabel_->setText( text );
+    testResultShown_ = true;
     updateState();
     Q_EMIT testFinished( ok );
 }
@@ -484,8 +485,14 @@ void AiSettingsWidget::finishTest( quint64 generation, bool ok, const QString& t
 void AiSettingsWidget::invalidateTest()
 {
     if ( !testPending_ ) {
+        // A finished result ("Connected") describes settings that no longer apply.
+        if ( testResultShown_ ) {
+            testResultShown_ = false;
+            testResultLabel_->setText( tr( "The settings changed: test again." ) );
+        }
         return;
     }
+    testResultShown_ = false;
     // The running test is for settings that no longer apply: drop its result and stop it.
     ++testGeneration_;
     testPending_ = false;

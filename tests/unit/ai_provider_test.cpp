@@ -1016,6 +1016,9 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     CHECK( fake->chatRequests().size() == 1 );
     CHECK( page.testResultText().contains( QStringLiteral( "OK" ) ) );
     page.findChild<QLineEdit*>( QStringLiteral( "aiLocalModelEdit" ) )->setText( "qwen3" );
+    // A finished result does not stay next to settings it did not test.
+    CHECK_FALSE( page.testResultText().contains( QStringLiteral( "OK" ) ) );
+    CHECK( page.testResultText().contains( QStringLiteral( "test again" ) ) );
 
     // Without a typed key the stored one is used.
     keys->write( AiKeyStore::slotFor( settings, ProviderKind::LocalEndpoint ), "stored",
