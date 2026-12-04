@@ -419,6 +419,7 @@ QVariantMap HistoryEntry::toVariantMap() const
              { QStringLiteral( "totalLines" ), static_cast<qulonglong>( totalLines ) },
              { QStringLiteral( "bytes" ), bytes },
              { QStringLiteral( "partial" ), partial },
+             { QStringLiteral( "partialNote" ), partialNote },
              { QStringLiteral( "redactionRules" ), redactionRules },
              { QStringLiteral( "redactions" ), counts( redactions ) },
              { QStringLiteral( "provider" ), provider },
@@ -447,6 +448,7 @@ HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
     entry.totalLines = map.value( QStringLiteral( "totalLines" ) ).toULongLong();
     entry.bytes = map.value( QStringLiteral( "bytes" ) ).toLongLong();
     entry.partial = map.value( QStringLiteral( "partial" ) ).toBool();
+    entry.partialNote = map.value( QStringLiteral( "partialNote" ) ).toString();
     entry.redactionRules = map.value( QStringLiteral( "redactionRules" ) ).toStringList();
     const auto storedRedactions = map.value( QStringLiteral( "redactions" ) ).toMap();
     for ( auto it = storedRedactions.begin(); it != storedRedactions.end(); ++it ) {

@@ -277,6 +277,15 @@ void AiAskDock::showEntry( const QString& id )
                              QString::number( entry.value( "sentLineCount" ).toULongLong() ),
                              QString::number( entry.value( "totalLines" ).toULongLong() ),
                              entry.value( "provider" ).toString().toHtmlEscaped() );
+    // What this answer was based on, not what the panel previews now: an answer about a cut
+    // scope (size cap, a search stopped at its match limit) says so.
+    if ( entry.value( "partial" ).toBool() ) {
+        const auto note = entry.value( "partialNote" ).toString();
+        html += QStringLiteral( "<p><i>%1</i></p>" )
+                    .arg( ( note.isEmpty() ? tr( "Partial: not every line of the scope was sent." )
+                                           : note )
+                              .toHtmlEscaped() );
+    }
     if ( state == QLatin1String( "running" ) ) {
         html += tr( "Waiting for the answer..." );
     }

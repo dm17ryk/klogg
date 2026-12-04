@@ -226,6 +226,17 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
         CHECK( dock->state().value( "summary" ).toString().contains( "reloaded or replaced" ) );
         reloaded.sourceGeneration = generation;
         service.history().put( reloaded );
+
+        // A saved answer about a cut scope says so when it is shown again.
+        auto cut = reloaded;
+        cut.partial = true;
+        cut.partialNote = "The search stopped at its match limit.";
+        service.history().put( cut );
+        Q_EMIT service.historyChanged( answeredId );
+        CHECK( answer->toHtml().contains( "match limit" ) );
+        service.history().put( reloaded );
+        Q_EMIT service.historyChanged( answeredId );
+        CHECK_FALSE( answer->toHtml().contains( "match limit" ) );
     }
 
     // A tab marked "never send" is refused.

@@ -324,6 +324,8 @@ TEST_CASE( "ai ask history persists and keeps never-send tabs", "[ai]" )
         entry.citedLines = { 1, 2 };
         entry.sourceId = "source-" + QString::number( i );
         entry.sourceGeneration = static_cast<quint64>( i ) + 7;
+        entry.partial = true;
+        entry.partialNote = "cut at the match limit";
         history.put( entry );
     }
     CHECK( history.entries().size() == AiHistory::MaxEntries );
@@ -341,6 +343,8 @@ TEST_CASE( "ai ask history persists and keeps never-send tabs", "[ai]" )
     // The source load the citations belong to is kept, so a reloaded log is noticed later.
     CHECK( entry->sourceId == "source-10" );
     CHECK( entry->sourceGeneration == 17 );
+    CHECK( entry->partial );
+    CHECK( entry->partialNote == "cut at the match limit" );
     CHECK( loaded.isNeverSend( "C:/logs/private.log" ) );
     CHECK_FALSE( loaded.isNeverSend( "C:/logs/other.log" ) );
 }

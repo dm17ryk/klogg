@@ -207,6 +207,7 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     entry.totalLines = preview.totalLines;
     entry.bytes = preview.bytes;
     entry.partial = preview.partial;
+    entry.partialNote = preview.partialNote;
     entry.redactionRules = preview.redactionRules;
     entry.redactions = preview.redactions;
     entry.provider = providerDescription();

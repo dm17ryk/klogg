@@ -167,6 +167,7 @@ struct HistoryEntry {
     quint64 totalLines = 0;
     qint64 bytes = 0;
     bool partial = false;
+    QString partialNote; // why the scope was partial (size cap, search match limit)
     QStringList redactionRules;
     QMap<QString, int> redactions;
     QString provider;
