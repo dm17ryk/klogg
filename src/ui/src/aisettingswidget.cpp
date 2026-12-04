@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QApplication>
 #include <QMessageBox>
@@ -289,6 +290,9 @@ void AiSettingsWidget::apply()
             refreshStoredKeys();
         } );
         key.fill( '\0' );
+        // Storing the key changes nothing a test used: emptying the field must not mark a
+        // shown result as stale, nor overwrite the store's message.
+        const QSignalBlocker blocker( edit );
         edit->clear();
     }
 }
