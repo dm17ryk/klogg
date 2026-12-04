@@ -72,6 +72,18 @@ def supervise(arguments, artifacts, timeout, handshake=False):
 
 
 def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
+    # A host keeps one global script binding, so the cases that check the Python API share one.
+    from workbench_python import PythonSteps
+
+    python = PythonSteps(cli, command, artifacts)
+    try:
+        return exercise_cases(cases, cli, command, finish, rows, normalized, catalog, artifacts,
+                              python)
+    finally:
+        python.close()
+
+
+def exercise_cases(cases, cli, command, finish, rows, normalized, catalog, artifacts, python):
     results = []
     for case in cases:
         name = case["id"]
@@ -199,7 +211,7 @@ def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
         if case.get("kind") == "terminal-readonly":
             from workbench_terminal import exercise_terminal
 
-            results.append(exercise_terminal(cli, command, catalog, artifacts))
+            results.append(exercise_terminal(cli, command, catalog, artifacts, python))
             (artifacts / "case-results.json").write_text(
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
@@ -207,7 +219,7 @@ def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
         if case.get("kind") == "pane-operations":
             from workbench_panes import exercise_panes
 
-            results.append(exercise_panes(cli, command, catalog, artifacts))
+            results.append(exercise_panes(cli, command, catalog, artifacts, python))
             (artifacts / "case-results.json").write_text(
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
