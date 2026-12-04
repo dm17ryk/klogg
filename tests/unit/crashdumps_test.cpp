@@ -422,6 +422,12 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
         }
         const auto dumps
             = QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+        // #232: a dump written on a later attempt keeps the earlier attempts' errors; the log shows
+        // them, so the runner's cause is seen even when the retry or the snapshot succeeds.
+        if ( text.contains( "dump result: written (attempt" ) ) {
+            const auto from = text.indexOf( "dump result:" );
+            WARN( crashCase.mode << ": " << text.mid( from, text.indexOf( '\n', from ) - from ).toStdString() );
+        }
         if ( CrashDumps::minidumpsSupported() ) {
             REQUIRE( dumps.size() == 1 );
             CHECK( isMinidump( QDir( folder ).filePath( dumps.front() ) ) );
@@ -431,6 +437,105 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
         }
     }
 }
+
+#ifdef Q_OS_WIN
+namespace {
+quint32 readUInt32( const QByteArray& data, qint64 offset )
+{
+    if ( offset < 0 || offset + 4 > data.size() ) {
+        return 0;
+    }
+    const auto* bytes = reinterpret_cast<const uchar*>( data.constData() + offset );
+    return static_cast<quint32>( bytes[ 0 ] ) | static_cast<quint32>( bytes[ 1 ] ) << 8
+           | static_cast<quint32>( bytes[ 2 ] ) << 16 | static_cast<quint32>( bytes[ 3 ] ) << 24;
+}
+
+// The exception code of a minidump's exception stream (MINIDUMP_EXCEPTION_STREAM), 0 if it has none.
+quint32 dumpExceptionCode( const QString& path )
+{
+    QFile file( path );
+    if ( !file.open( QIODevice::ReadOnly ) ) {
+        return 0;
+    }
+    const auto data = file.readAll();
+    // MINIDUMP_HEADER: Signature, Version, NumberOfStreams, StreamDirectoryRva, ...
+    const auto streams = readUInt32( data, 8 );
+    const auto directory = readUInt32( data, 12 );
+    constexpr quint32 ExceptionStream = 6;
+    for ( quint32 index = 0; index < streams && index < 1024; ++index ) {
+        // MINIDUMP_DIRECTORY: StreamType, DataSize, Rva.
+        const auto entry = static_cast<qint64>( directory ) + index * 12;
+        if ( readUInt32( data, entry ) == ExceptionStream ) {
+            // ThreadId, __alignment, then MINIDUMP_EXCEPTION's ExceptionCode.
+            return readUInt32( data, static_cast<qint64>( readUInt32( data, entry + 8 ) ) + 8 );
+        }
+    }
+    return 0;
+}
+} // namespace
+
+TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says why", "[diagnostics]" )
+{
+    // #232: an in-process MiniDumpWriteDump failed on Windows CI for an uncaught exception, and the
+    // record said only "failed". The fixture makes the first attempts fail on purpose.
+    struct Case {
+        const char* failures;
+        const char* result; // the record's dump result line
+        int dumps;
+    };
+    const Case cases[] = {
+        { "1", "dump result: written (attempt 2 of 3; earlier errors: 0xe0000232)", 1 },
+        { "2", "dump result: written (attempt 3 of 3, snapshot; earlier errors: 0xe0000232 0xe0000232)", 1 },
+        { "3", "dump result: failed (errors: 0xe0000232 0xe0000232 0xe0000232)", 0 },
+    };
+    for ( const auto& failureCase : cases ) {
+        for ( const auto* mode : { "throw", "segv" } ) {
+            INFO( failureCase.failures << " forced failures, " << mode );
+            QTemporaryDir dir;
+            REQUIRE( dir.isValid() );
+            const auto folder = dir.filePath( "crashes" );
+            QProcess process;
+            process.setWorkingDirectory( dir.path() );
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", failureCase.failures );
+            process.setProcessEnvironment( environment );
+            process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                           { folder, QString::fromLatin1( mode ) } );
+            REQUIRE( process.waitForFinished( 120000 ) );
+            const auto records
+                = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
+            REQUIRE( records.size() == 1 );
+            const auto text = readText( QDir( folder ).filePath( records.front() ) );
+            INFO( text.toStdString() );
+            // With 1 forced failure the 2nd attempt is a real in-process dump, the very call that
+            // failed on CI: if it fails again the snapshot writes the dump and the record keeps the
+            // error, which is shown (case 2 checks the snapshot line exactly).
+            const auto retriedOnSnapshot
+                = QLatin1String( failureCase.failures ) == QLatin1String( "1" )
+                  && text.contains( "dump result: written (attempt 3 of 3, snapshot; earlier errors: "
+                                    "0xe0000232 0x" );
+            if ( retriedOnSnapshot ) {
+                const auto from = text.indexOf( "dump result:" );
+                WARN( mode << ": " << text.mid( from, text.indexOf( '\n', from ) - from ).toStdString() );
+            }
+            CHECK( ( retriedOnSnapshot
+                     || text.contains( QString::fromLatin1( failureCase.result ),
+                                       Qt::CaseInsensitive ) ) );
+            const auto dumps
+                = QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+            REQUIRE( dumps.size() == failureCase.dumps );
+            if ( failureCase.dumps == 1 ) {
+                const auto dump = QDir( folder ).filePath( dumps.front() );
+                CHECK( isMinidump( dump ) );
+                // The dump names the exception, also when it was written from the snapshot.
+                const quint32 expectedCode
+                    = QLatin1String( mode ) == QLatin1String( "throw" ) ? 0xE06D7363u : 0xC0000005u;
+                CHECK( dumpExceptionCode( dump ) == expectedCode );
+            }
+        }
+    }
+}
+#endif
 
 TEST_CASE( "A report whose attachment cannot be copied is incomplete, so a crash is retried",
            "[diagnostics]" )
