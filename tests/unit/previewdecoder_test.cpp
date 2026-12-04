@@ -2074,9 +2074,13 @@ TEST_CASE( "A cold TShark that answers late says it is starting and is warm for 
         // How long it has been starting (#285 review): part of the request's own time, which the
         // test measures around it (no fixed bound: the launch begins after the resources are
         // copied, which takes its own time on a slow runner).
-        CHECK( first.value( "timings" ).toMap().value( "coldStart" ).toBool() );
-        const auto startMs = first.value( "timings" ).toMap().value( "startMs" ).toLongLong();
-        CHECK( startMs > 0 );
+        // On a slow runner the deadline can pass while the files are copied, before the launch:
+        // the start time may then be 0.
+        const auto timings = first.value( "timings" ).toMap();
+        CHECK( timings.value( "coldStart" ).toBool() );
+        CHECK( timings.contains( "startMs" ) );
+        const auto startMs = timings.value( "startMs" ).toLongLong();
+        CHECK( startMs >= 0 );
         CHECK( startMs <= requestMs );
         const QPointer<QProcess> started = worker();
         REQUIRE( started );
