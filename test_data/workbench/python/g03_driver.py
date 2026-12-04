@@ -43,7 +43,9 @@ try:
                 app.script_args = lambda step=step: step["args"]
                 runpy.run_path(step["fixture"], run_name="__main__")
             except BaseException as error:  # noqa: BLE001 - a failed step must not end the driver
-                result = {"ok": False, "error": "".join(traceback.format_exception(error))}
+                # The three-argument form: the host's Python may be 3.9.
+                result = {"ok": False, "error": "".join(
+                    traceback.format_exception(type(error), error, error.__traceback__))}
             finally:
                 vars(app).pop("script_args", None)
             done = queue / path.name.replace(".step.json", ".done.json")
