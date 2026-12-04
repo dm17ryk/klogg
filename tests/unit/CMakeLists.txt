@@ -71,6 +71,8 @@ add_executable(cilogg_tests
     wrappedstring_test.cpp
     datasetschema_test.cpp
     datasetreference_test.cpp
+    queryspec_test.cpp
+    datasetpage_test.cpp
     tests_main.cpp
 )
 
@@ -130,3 +132,5 @@ endforeach()
 
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetschema_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetreference_test.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/queryspec_test.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetpage_test.cpp")

@@ -46,6 +46,11 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/datasetschema.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/datasetreference.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/datasetreference.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/datasetwire.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/queryspec.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/queryspec.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/datasetpage.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/datasetpage.cpp
   src/filedigest.cpp
 )
 
@@ -97,3 +102,5 @@ endif()
 
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetschema.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetreference.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/queryspec.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetpage.cpp")
