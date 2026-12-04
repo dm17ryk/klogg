@@ -95,30 +95,17 @@ void AiSettingsWidget::build()
     auto* top = new QFormLayout;
     providerBox_ = new QComboBox;
     providerBox_->setObjectName( QStringLiteral( "aiProviderBox" ) );
+    // Local first: CILogg analyses logs with a model running on this PC; the cloud is an option.
     providerBox_->addItem( tr( "Off" ), providerKindId( ProviderKind::Off ) );
-    providerBox_->addItem( tr( "Cloud: Anthropic API" ), providerKindId( ProviderKind::Cloud ) );
     providerBox_->addItem( tr( "Local endpoint (colibri, llama.cpp server, Ollama, LM Studio)" ),
                            providerKindId( ProviderKind::LocalEndpoint ) );
+    providerBox_->addItem( tr( "Cloud: Anthropic API" ), providerKindId( ProviderKind::Cloud ) );
     top->addRow( tr( "Provider:" ), providerBox_ );
     privateModeBox_ = new QCheckBox( tr( "Private mode: refuse any address that is not this PC "
                                          "(localhost, 127.0.0.1, ::1)" ) );
     privateModeBox_->setObjectName( QStringLiteral( "aiPrivateModeBox" ) );
     top->addRow( QString{}, privateModeBox_ );
     layout->addLayout( top );
-
-    cloudGroup_ = new QGroupBox( tr( "Cloud" ) );
-    auto* cloud = new QFormLayout( cloudGroup_ );
-    cloudModelEdit_ = new QLineEdit;
-    cloudModelEdit_->setObjectName( QStringLiteral( "aiCloudModelEdit" ) );
-    cloud->addRow( tr( "Model:" ), cloudModelEdit_ );
-    cloudKeyEdit_ = new QLineEdit;
-    cloudKeyEdit_->setObjectName( QStringLiteral( "aiCloudKeyEdit" ) );
-    cloudKeyEdit_->setEchoMode( QLineEdit::Password );
-    cloud->addRow( tr( "API key:" ), cloudKeyEdit_ );
-    cloudUrlEdit_ = new QLineEdit;
-    cloudUrlEdit_->setObjectName( QStringLiteral( "aiCloudUrlEdit" ) );
-    cloud->addRow( tr( "Address:" ), cloudUrlEdit_ );
-    layout->addWidget( cloudGroup_ );
 
     localGroup_ = new QGroupBox( tr( "Local endpoint" ) );
     auto* local = new QFormLayout( localGroup_ );
@@ -147,6 +134,20 @@ void AiSettingsWidget::build()
     localDecideBox_->setObjectName( QStringLiteral( "aiLocalDecideBox" ) );
     local->addRow( QString{}, localDecideBox_ );
     layout->addWidget( localGroup_ );
+
+    cloudGroup_ = new QGroupBox( tr( "Cloud" ) );
+    auto* cloud = new QFormLayout( cloudGroup_ );
+    cloudModelEdit_ = new QLineEdit;
+    cloudModelEdit_->setObjectName( QStringLiteral( "aiCloudModelEdit" ) );
+    cloud->addRow( tr( "Model:" ), cloudModelEdit_ );
+    cloudKeyEdit_ = new QLineEdit;
+    cloudKeyEdit_->setObjectName( QStringLiteral( "aiCloudKeyEdit" ) );
+    cloudKeyEdit_->setEchoMode( QLineEdit::Password );
+    cloud->addRow( tr( "API key:" ), cloudKeyEdit_ );
+    cloudUrlEdit_ = new QLineEdit;
+    cloudUrlEdit_->setObjectName( QStringLiteral( "aiCloudUrlEdit" ) );
+    cloud->addRow( tr( "Address:" ), cloudUrlEdit_ );
+    layout->addWidget( cloudGroup_ );
 
     auto* limits = new QFormLayout;
     timeoutSpin_ = new QSpinBox;

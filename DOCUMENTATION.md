@@ -1043,10 +1043,9 @@ AI assistance is optional and **off by default**. With the provider set to
 feature. Features that use a provider show what they will send and how much,
 and send nothing until you press Send.
 
-Providers:
+Providers, local first: *CILogg* is meant to analyse logs with a model running
+on your own PC, so the logs never leave it.
 
-*   **Cloud: Anthropic API.** Enter the model id (default `claude-opus-5-5`)
-    and your own API key.
 *   **Local endpoint.** Any engine on your PC that speaks the OpenAI
     (`/v1/chat/completions`) or Anthropic (`/v1/messages`) protocol, for example
     colibri (`coli serve`, default `http://127.0.0.1:8000`), llama.cpp
@@ -1056,6 +1055,8 @@ Providers:
     Tick *tool calling* if the engine supports it and *typed decisions* if it
     serves colibri's `/v1/systemone`; without it, decisions are asked through a
     normal prompt.
+*   **Cloud: Anthropic API**, an option when no local model is available. Enter
+    the model id (default `claude-opus-5-5`) and your own API key.
 
 **Private mode** (on by default) refuses every address that is not this PC
 (`localhost`, `127.0.0.1`, `::1`), the cloud provider included, so nothing can

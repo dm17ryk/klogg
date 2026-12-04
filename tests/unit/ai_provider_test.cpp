@@ -965,6 +965,9 @@ TEST_CASE( "ai settings page", "[ai][ui]" )
     REQUIRE( test );
     CHECK( page.current().kind == ProviderKind::Off );
     CHECK_FALSE( test->isEnabled() );
+    // Local first: after Off, the local endpoint is the first choice; the cloud comes after it.
+    CHECK( provider->itemData( 1 ).toString() == providerKindId( ProviderKind::LocalEndpoint ) );
+    CHECK( provider->itemData( 2 ).toString() == providerKindId( ProviderKind::Cloud ) );
 
     auto settings = localSettings( QStringLiteral( "http://10.0.0.5:8000" ), Protocol::OpenAi );
     page.load( settings );
