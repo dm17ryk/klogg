@@ -295,7 +295,7 @@ void AiAskDock::showEntry( const QString& id )
     }
     else {
         html += tr( "No answer (%1): %2" )
-                    .arg( state, entry.value( "error" ).toString().toHtmlEscaped() );
+                    .arg( state.toHtmlEscaped(), entry.value( "error" ).toString().toHtmlEscaped() );
     }
     answer_->setHtml( html );
 }
