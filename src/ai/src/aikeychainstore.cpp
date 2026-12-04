@@ -64,6 +64,9 @@ public:
         job->setKey( KeyName );
         QObject::connect( job, &QKeychain::Job::finished, [ state, slot, done ]( QKeychain::Job* finished ) {
             const auto error = finished->error();
+            if ( error == QKeychain::NoError || error == QKeychain::EntryNotFound ) {
+                state->worked = true;
+            }
             if ( error == QKeychain::NoError ) {
                 auto key = static_cast<QKeychain::ReadPasswordJob*>( finished )->binaryData();
                 done( key, {} );
@@ -99,6 +102,7 @@ public:
                               auto copy = key;
                               const auto error = finished->error();
                               if ( error == QKeychain::NoError ) {
+                                  state->worked = true;
                                   state->session.remove( slot, []( Status ) {} );
                                   done( {} );
                               }
@@ -129,6 +133,7 @@ public:
         QObject::connect( job, &QKeychain::Job::finished, [ state, done ]( QKeychain::Job* finished ) {
             const auto error = finished->error();
             if ( error == QKeychain::NoError || error == QKeychain::EntryNotFound ) {
+                state->worked = true;
                 done( {} );
             }
             else if ( storeUnusable( error ) ) {
@@ -149,8 +154,10 @@ private:
     struct State {
         MemoryAiKeyStore session;
         bool unusable = false;
+        // The store answered at least once in this session (a read, write or removal went through).
+        bool worked = false;
         // The store worked earlier in this session and then stopped: it may still hold an older
-        // key that a key kept in memory now cannot replace.
+        // key that a key kept in memory now cannot replace. A store that never worked holds none.
         bool lostDuringSession = false;
     };
 
@@ -173,7 +180,7 @@ private:
     static void markLost( const std::shared_ptr<State>& state )
     {
         state->unusable = true;
-        state->lostDuringSession = true;
+        state->lostDuringSession = state->worked;
     }
     static std::shared_ptr<State> processState()
     {
