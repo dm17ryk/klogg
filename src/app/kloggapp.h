@@ -901,40 +901,11 @@ class KloggApp : public QApplication {
         }
 
         // #259b: "approve_processes": true in the payload (the CLI's --approve-processes) approves
-        // the programs the response's process steps start, as the Edit Response question does;
-        // without it such a response runs none of its steps until they are approved.
-        // The approval is stored only once the save succeeded.
-        const bool approveSavedProcesses
-            = request.definitionPayload.value( QStringLiteral( "approve_processes" ) ).toBool();
-
-        if ( request.action == CommanderAction::CreateResponse ) {
-            QString errorMessage;
-            auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
-            if ( !errorMessage.isEmpty() ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
-            }
-            if ( !ActionsManager::instance().createResponse( response, &errorMessage,
-                                                             approveSavedProcesses ) ) {
-                return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
-            }
-            return commanderSuccess();
-        }
-
-        if ( request.action == CommanderAction::UpdateResponse ) {
-            if ( !request.entityId ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest,
-                                         QStringLiteral( "Missing response id." ) );
-            }
-            QString errorMessage;
-            const auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
-            if ( !errorMessage.isEmpty() ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
-            }
-            if ( !ActionsManager::instance().updateResponse( *request.entityId, response,
-                                                             &errorMessage, approveSavedProcesses ) ) {
-                return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
-            }
-            return commanderSuccess();
+        // the programs the response's process steps start, as the Edit Response question does,
+        // once the save succeeded (executeResponseSaveRequest, tested in commander_test.cpp).
+        if ( request.action == CommanderAction::CreateResponse
+             || request.action == CommanderAction::UpdateResponse ) {
+            return executeResponseSaveRequest( request );
         }
 
         if ( request.action == CommanderAction::DeleteResponse ) {

@@ -242,6 +242,8 @@ void ActionsManager::loadFromRepository()
     responses_ = result.responses;
     normalizeActionDefinitions( &actions_ );
     normalizeResponseDefinitions( &responses_ );
+    // Approvals of responses no longer in the set (edited away outside CILogg, say) go with them.
+    forgetApprovalsOfRemovedResponses();
     // An older CILogg let the user's ids reach the packs' range: the packs' never take them.
     applyPackItems();
     for ( const auto& action : actions_ ) {
@@ -305,6 +307,7 @@ ActionsImportResult ActionsManager::importFromDefinitions(
     actions_ = std::move( actions );
     responses_ = std::move( responses );
     reportedUnapproved_.clear();
+    forgetApprovalsOfRemovedResponses();
     result.ok = true;
     Q_EMIT actionsChanged();
     Q_EMIT responsesChanged();
@@ -663,6 +666,29 @@ bool ActionsManager::processApprovalCarries( const ResponseDefinition& source,
     const auto fingerprint = responseProcessFingerprint( source );
     return !fingerprint.isEmpty() && processesApproved( source )
            && responseProcessFingerprint( copy ) == fingerprint;
+}
+
+void ActionsManager::forgetApprovalsOfRemovedResponses()
+{
+    QSet<int> kept;
+    for ( const auto& response : responses_ ) {
+        kept.insert( response.id );
+    }
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.beginGroup( QStringLiteral( "Actions/processApprovals" ) );
+    // The user's approvals are the group's own keys; the packs' are under the "pack" group.
+    const auto keys = settings.childKeys();
+    settings.endGroup();
+    for ( const auto& key : keys ) {
+        bool isId = false;
+        const auto id = key.toInt( &isId );
+        if ( isId && kept.contains( id ) ) {
+            continue;
+        }
+        settings.remove( QStringLiteral( "Actions/processApprovals/%1" ).arg( key ) );
+        LOG_INFO << "Response process approval forgotten id=" << key.toStdString()
+                 << " (no such response any more)";
+    }
 }
 
 bool ActionsManager::deleteResponse( int id, QString* errorMessage )
@@ -1118,4 +1144,34 @@ bool ActionsManager::takeUnapprovedReport( const ResponseDefinition& response )
     }
     reportedUnapproved_.insert( key );
     return true;
+}
+
+CommanderResult executeResponseSaveRequest( const CommanderRequest& request )
+{
+    const bool update = request.action == CommanderAction::UpdateResponse;
+    if ( !update && request.action != CommanderAction::CreateResponse ) {
+        return commanderFailure( CommanderResultCode::InvalidRequest,
+                                 QStringLiteral( "Not a response create or update request." ) );
+    }
+    if ( update && !request.entityId ) {
+        return commanderFailure( CommanderResultCode::InvalidRequest,
+                                 QStringLiteral( "Missing response id." ) );
+    }
+    QString errorMessage;
+    const auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
+    if ( !errorMessage.isEmpty() ) {
+        return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
+    }
+    // The approval is stored only once the save succeeded (createResponse / updateResponse).
+    const bool approveSavedProcesses
+        = request.definitionPayload.value( QStringLiteral( "approve_processes" ) ).toBool();
+    auto& manager = ActionsManager::instance();
+    const bool saved
+        = update ? manager.updateResponse( *request.entityId, response, &errorMessage,
+                                           approveSavedProcesses )
+                 : manager.createResponse( response, &errorMessage, approveSavedProcesses );
+    if ( !saved ) {
+        return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
+    }
+    return commanderSuccess();
 }

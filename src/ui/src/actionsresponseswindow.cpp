@@ -1066,9 +1066,18 @@ void ActionsResponsesWindow::askToAllowCopiedPrograms( int copyId, const QString
     // A copy whose programs the approval did not carry to (#259b review round 2) asks, as saving
     // in Edit Response does; the copy is saved already, so a Yes is stored at once.
     auto& manager = ActionsManager::instance();
-    const auto* copy = manager.findResponseById( copyId );
-    if ( copy != nullptr && askResponseProcessApproval( this, *copy, title ) ) {
-        manager.approveProcesses( *copy );
+    const auto* found = manager.findResponseById( copyId );
+    if ( found == nullptr ) {
+        return;
+    }
+    // A value copy (#259b review round 3): the question runs a modal loop, in which Commander, the
+    // CLI, Python, MCP or an import can replace the responses, so a pointer into the manager may
+    // dangle. What is approved is the command the user saw; a response changed meanwhile does not
+    // match it, and one removed meanwhile gets no approval left behind for its id.
+    const ResponseDefinition shown = *found;
+    if ( askResponseProcessApproval( this, shown, title )
+         && manager.findResponseById( copyId ) != nullptr ) {
+        manager.approveProcesses( shown );
     }
 }
 
@@ -1186,6 +1195,9 @@ void ActionsResponsesWindow::deleteSelectedAction()
         return;
     }
 
+    // The id, not the row's pointer: the model is refilled while the question is open (#259b
+    // review round 3).
+    const auto actionId = action->id;
     if ( QMessageBox::question( this, tr( "Delete Action" ),
                                 tr( "Delete action \"%1\"?" ).arg( action->name ) )
          != QMessageBox::Yes ) {
@@ -1193,7 +1205,7 @@ void ActionsResponsesWindow::deleteSelectedAction()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().deleteAction( action->id, &errorMessage ) ) {
+    if ( !ActionsManager::instance().deleteAction( actionId, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Delete Action" ), errorMessage );
     }
 }
@@ -1300,6 +1312,9 @@ void ActionsResponsesWindow::deleteSelectedResponse()
         return;
     }
 
+    // The id, not the row's pointer: the model is refilled while the question is open (#259b
+    // review round 3).
+    const auto responseId = response->id;
     if ( QMessageBox::question( this, tr( "Delete Response" ),
                                 tr( "Delete response \"%1\"?" ).arg( response->name ) )
          != QMessageBox::Yes ) {
@@ -1307,7 +1322,7 @@ void ActionsResponsesWindow::deleteSelectedResponse()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().deleteResponse( response->id, &errorMessage ) ) {
+    if ( !ActionsManager::instance().deleteResponse( responseId, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Delete Response" ), errorMessage );
     }
 }

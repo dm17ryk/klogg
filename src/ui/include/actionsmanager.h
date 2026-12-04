@@ -6,6 +6,7 @@
 
 #include "actionsconfig.h"
 #include "actionsrepository.h"
+#include "commander.h"
 
 struct ActionsImportResult {
     bool ok = false;
@@ -162,6 +163,10 @@ class ActionsManager : public QObject {
     // approved, and the copy starts exactly the same ones.
     bool processApprovalCarries( const ResponseDefinition& source,
                                  const ResponseDefinition& copy ) const;
+    // Removes the approvals ("Actions/processApprovals/<id>") of ids no response of the user's
+    // has any more, once the set was replaced (an import, a load): a later response that gets such
+    // an id is asked about, whatever it starts (#259b review round 3). A pack's approvals stay.
+    void forgetApprovalsOfRemovedResponses();
 
     ActionsRepository repository_;
     QVector<ActionDefinition> actions_;
@@ -174,3 +179,9 @@ class ActionsManager : public QObject {
     // The unapproved responses already reported ("<id>:<fingerprint>").
     QSet<QString> reportedUnapproved_;
 };
+
+// Commander create_response / update_response (#259b): saves the payload's response through
+// ActionsManager. "approve_processes": true in the payload (the CLI's --approve-processes, Python's
+// approve_processes=True) approves the programs its process steps start, once the save succeeded
+// and only then; without it such a response runs none of its steps until they are approved.
+CommanderResult executeResponseSaveRequest( const CommanderRequest& request );

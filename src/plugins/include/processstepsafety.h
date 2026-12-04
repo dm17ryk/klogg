@@ -13,6 +13,8 @@
 // - the program and the working directory hold no placeholder (${...});
 // - the program holds no '"' (QProcess quotes the program itself; a program that already holds
 //   quotes is passed on as it is);
+// - the program holds no colon but a drive's (review round 3): "C:\x\notes.txt:run.bat" names an
+//   NTFS stream of notes.txt, which would be checked as notes.txt; no real program needs one;
 // - a program that reads its own arguments as a command line (cmd / cmd.exe, a .bat or a .cmd
 //   file, which Windows runs through cmd.exe and which QProcess does not quote for) holds no
 //   placeholder in its arguments.
@@ -22,6 +24,7 @@ enum class Refusal {
     None,
     ProgramPlaceholder,
     ProgramQuoted,
+    ProgramColon,
     WorkingDirectoryPlaceholder,
     InterpreterArgumentPlaceholder,
 };
@@ -29,12 +32,16 @@ enum class Refusal {
 // Whether `text` holds a placeholder (anything from "${").
 bool hasPlaceholder( const QString& text );
 
-// The program path as Windows resolves it: trimmed, without an NTFS stream suffix (":stream" or
-// "::$DATA" after the file name; a drive's colon stays) and without trailing dots and spaces.
+// Whether `program` (trimmed) holds a colon other than a drive's: the drive's is at index 1 after
+// a drive letter ("C:\x", "C:x") or right after a "\\?\" or "\\.\" prefix and a drive letter.
+bool holdsNonDriveColon( const QString& program );
+
+// The program path as Windows resolves it: trimmed and without trailing dots and spaces.
 QString normalisedProgram( const QString& program );
 
 // Whether `program`, once normalised, is a command interpreter that parses its own arguments:
-// its base name is cmd or cmd.exe, or its extension is .bat or .cmd (any case).
+// its base name (after the last separator or the drive's colon) is cmd or cmd.exe, or its
+// extension is .bat or .cmd (any case).
 bool parsesOwnArguments( const QString& program );
 
 // Why a step of this program, working directory and arguments may not run, or Refusal::None.

@@ -1223,6 +1223,17 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
                    .isEmpty() );
         CHECK( refused.contains( "remove the quotes" ) );
     }
+    // Review round 3: a colon other than the drive's (an NTFS stream) is refused, whatever the
+    // arguments.
+    for ( const auto* stream : processstepcases::Streams ) {
+        CAPTURE( stream );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( stream, QStringLiteral( "--fixed" ) ), false ), &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "colon other than its drive's" ) );
+        CHECK( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( stream ) ) );
+    }
     // The helper itself, as both layers call it.
     for ( const auto* interpreter : processstepcases::Interpreters ) {
         CAPTURE( interpreter );
@@ -1232,10 +1243,19 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         CAPTURE( other );
         CHECK_FALSE( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( other ) ) );
     }
-    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( " C:\\t\\x.bat. ::$DATA " ) )
+    for ( const auto* name : processstepcases::Interpreters ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( name ) ) );
+    }
+    for ( const auto* name : processstepcases::Plain ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( name ) ) );
+    }
+    // Streams are refused, so normalising strips only trailing dots and spaces.
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( " C:\\t\\x.bat. . " ) )
            == QStringLiteral( "C:\\t\\x.bat" ) );
     CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:cmd.exe:s" ) )
-           == QStringLiteral( "C:cmd.exe" ) );
+           == QStringLiteral( "C:cmd.exe:s" ) );
 
     // A batch file without placeholders, and an exe with one in its arguments, are taken, and
     // load as CILogg reads them.

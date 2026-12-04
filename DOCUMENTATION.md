@@ -138,15 +138,21 @@ never through a shell (unless the program is one), with its arguments as a list:
 - In each argument, `${line}` (the matched line), `${match}` (the matched text), `${1}`.. and
   named captures, `${port}` (the tab's port or source), `${tab}` (the tab's capture file name) and
   `${timestamp}` (local time, ISO 8601) are replaced. Each argument stays one argument, spaces
-  included. A placeholder with no value runs nothing.
+  included. A placeholder with no value runs nothing. Edit Response takes one argument per line;
+  arguments that form cannot show (an empty one, or one with a line break, from a file or
+  Commander) are shown quoted and read only, with a note, and kept exactly as they are when the
+  step is saved.
 - The **program** and the **working directory** are used as written and may hold no placeholder
   (`${...}`): the log never chooses what runs. The program may hold no quote (`"`) either: CILogg
-  quotes the path itself, so remove the quotes around a path copied with "Copy as path".
+  quotes the path itself, so remove the quotes around a path copied with "Copy as path". Nor may
+  it hold a colon other than its drive's (`C:\Tools\x.exe`, `C:x.exe`, `\\?\C:\Tools\x.exe`):
+  `C:\x\notes.txt:run.bat` names an NTFS stream, which Windows runs as a file of its own, so such
+  a program is refused.
 - **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
   runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
   arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
-  other commands. The program is checked as Windows resolves it: trailing dots and spaces and an
-  NTFS stream suffix (`x.bat.`, `x.bat::$DATA`) do not hide a batch file. Edit Response, the
+  other commands. The program is checked as Windows resolves it: trailing dots and spaces
+  (`x.bat.`) do not hide a batch file, and `C:cmd.exe` (drive-relative) is still cmd.exe. Edit Response, the
   actions file (the step is left out with a warning), the pack checks and the schema refuse such a
   step, by one rule, and a step that still reaches the runtime fails without starting anything
   (`process_failed`, `refused`). `cmd.exe` with fixed arguments is allowed.
@@ -176,13 +182,17 @@ never through a shell (unless the program is one), with its arguments as a list:
   start no run while a program an earlier run started on that tab still runs.
 - **Approval.** A response runs its programs only after you allowed exactly those programs,
   arguments and working directories: **Edit Response** asks when you save a response whose
-  programs are new or changed, showing each full command (program, arguments, working directory);
+  programs are new or changed, showing each full command (program, arguments, working directory;
+  each argument in quotes, with `\` and `"` escaped and a line break, a tab or another control
+  character shown as `\n`, `\t` or `\xNN`, so one argument cannot pass for two or for another line);
   No saves it, but it runs none of its steps until you allow them. The approval is stored only once
   the response is saved; a save that fails stores none. **Duplicate** and **Copy to My Responses**
   keep the approval when the source's programs were allowed (for a pack's response: the pack was
   trusted with those exact commands); otherwise they ask the same question. A response that is not allowed
   is logged once (debug log and `process_not_approved` in the journal), not on every line it
-  matches, until an approval is given or the configuration is loaded again.
+  matches, until an approval is given or the configuration is loaded again. An approval belongs to
+  the response's id: deleting the response, or an import or a reload that no longer has it, removes
+  it, so a later response that gets the same id is asked about again.
   Commander `create_response` / `update_response` take `"approve_processes": true` in the payload
   (CLI `--approve-processes`, Python `create_response(definition, approve_processes=True)`, MCP
   through `cilogg_execute`); without it such a response does not run until it is approved. The

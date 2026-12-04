@@ -42,6 +42,22 @@
 #include "previewdecodeutils.h"
 
 namespace {
+// A process step's arguments as the form's one-per-line text holds them: one per line, a
+// trailing carriage return dropped, an empty line no argument.
+QStringList processArgumentsFromLines( const QString& text )
+{
+    QStringList arguments;
+    for ( auto argument : text.split( QLatin1Char( '\n' ) ) ) {
+        if ( argument.endsWith( QLatin1Char( '\r' ) ) ) {
+            argument.chop( 1 );
+        }
+        if ( !argument.isEmpty() ) {
+            arguments.append( argument );
+        }
+    }
+    return arguments;
+}
+
 QByteArray displayedStringToBytes( const QString& text )
 {
     QByteArray bytes;
@@ -638,6 +654,20 @@ protected:
                 "cmd.exe or a batch file (.bat or .cmd), which parse their own command line." ) );
         processArgumentsEdit_->setTabChangesFocus( true );
         processArgumentsEdit_->setMinimumHeight( 70 );
+        // #259b review round 3: arguments one per line cannot show (an empty one, one with a line
+        // break, from a file or Commander) are kept as they are, shown quoted and read only.
+        processArgumentsNote_ = new QLabel(
+            tr( "Some arguments are empty or hold a line break, which one argument per line cannot "
+                "show: they are shown quoted and kept as they are. Change them in the response's "
+                "JSON text." ),
+            processPanel_ );
+        named( processArgumentsNote_, "responseStepProcessArgumentsNote" );
+        processArgumentsNote_->setWordWrap( true );
+        processArgumentsNote_->setVisible( false );
+        auto* argumentsColumn = new QVBoxLayout;
+        argumentsColumn->setContentsMargins( 0, 0, 0, 0 );
+        argumentsColumn->addWidget( processArgumentsEdit_ );
+        argumentsColumn->addWidget( processArgumentsNote_ );
 
         processWorkingDirectoryEdit_ = new QLineEdit( processPanel_ );
         named( processWorkingDirectoryEdit_, "responseStepProcessWorkingDirectory" );
@@ -702,7 +732,7 @@ protected:
         auto* processLayout = new QFormLayout( processPanel_ );
         processLayout->setContentsMargins( 0, 0, 0, 0 );
         processLayout->addRow( tr( "Program" ), programRow );
-        processLayout->addRow( tr( "Arguments" ), processArgumentsEdit_ );
+        processLayout->addRow( tr( "Arguments" ), argumentsColumn );
         processLayout->addRow( tr( "Working directory" ), processWorkingDirectoryEdit_ );
         processLayout->addRow( QString(), waitRow );
         processLayout->addRow( QString(), captureRow );
@@ -720,7 +750,23 @@ protected:
     void setProcess( const ResponseProcessStep& process )
     {
         processProgramEdit_->setText( process.program );
+        // The step's own arguments, kept as they are unless the text is edited (#259b review
+        // round 3): one per line, when that reads back the same; else each quoted and escaped, read
+        // only, with a note.
+        shownArguments_ = process.arguments;
         processArgumentsEdit_->setPlainText( process.arguments.join( QLatin1Char( '\n' ) ) );
+        const bool onePerLine
+            = processArgumentsFromLines( processArgumentsEdit_->toPlainText() ) == process.arguments;
+        if ( !onePerLine ) {
+            QStringList quoted;
+            for ( const auto& argument : process.arguments ) {
+                quoted.append( responseProcessQuotedText( argument ) );
+            }
+            processArgumentsEdit_->setPlainText( quoted.join( QLatin1Char( '\n' ) ) );
+        }
+        processArgumentsEdit_->setReadOnly( !onePerLine );
+        processArgumentsNote_->setVisible( !onePerLine );
+        shownArgumentsText_ = processArgumentsEdit_->toPlainText();
         processWorkingDirectoryEdit_->setText( process.workingDirectory );
         processWaitCheck_->setChecked( process.wait );
         processTimeoutSpin_->setValue( process.timeoutMs );
@@ -738,15 +784,12 @@ protected:
     {
         ResponseProcessStep process;
         process.program = processProgramEdit_->text().trimmed();
-        // One argument per line; an empty line is no argument.
-        for ( auto argument : processArgumentsEdit_->toPlainText().split( QLatin1Char( '\n' ) ) ) {
-            if ( argument.endsWith( QLatin1Char( '\r' ) ) ) {
-                argument.chop( 1 );
-            }
-            if ( !argument.isEmpty() ) {
-                process.arguments.append( argument );
-            }
-        }
+        // One argument per line; an empty line is no argument. Text that was not edited keeps the
+        // step's own arguments exactly (#259b review round 3).
+        const auto argumentsText = processArgumentsEdit_->toPlainText();
+        process.arguments = argumentsText == shownArgumentsText_
+                                ? shownArguments_
+                                : processArgumentsFromLines( argumentsText );
         process.workingDirectory = processWorkingDirectoryEdit_->text().trimmed();
         process.wait = processWaitCheck_->isChecked();
         process.timeoutMs = processTimeoutSpin_->value();
@@ -1052,6 +1095,10 @@ protected:
     QWidget* processPanel_ = nullptr;
     QLineEdit* processProgramEdit_ = nullptr;
     QPlainTextEdit* processArgumentsEdit_ = nullptr;
+    QLabel* processArgumentsNote_ = nullptr;
+    // The arguments setProcess showed, and the text it showed them as.
+    QStringList shownArguments_;
+    QString shownArgumentsText_;
     QLineEdit* processWorkingDirectoryEdit_ = nullptr;
     QCheckBox* processWaitCheck_ = nullptr;
     QSpinBox* processTimeoutSpin_ = nullptr;

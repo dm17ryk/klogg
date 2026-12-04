@@ -978,9 +978,10 @@ programs, arguments and working directories); an edit of a pack's response in th
 the text editor, History, Reset to Pack Version) that changes them asks again. A response whose
 programs are not approved, or have changed since (an update, or an edit not allowed), runs none of
 its steps until it is allowed or the pack is disabled and enabled and trusted again. A process
-step's program and working directory may hold no placeholder, its program no quote, nor the
-arguments of cmd.exe or a batch file (`.bat`, `.cmd`, also behind trailing dots or spaces or an
-NTFS stream suffix): the store refuses such a pack, by the same rule as Edit Response. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
+step's program and working directory may hold no placeholder, its program no quote and no colon
+other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), nor the
+arguments of cmd.exe or a batch file (`.bat`, `.cmd`, also behind trailing dots or spaces, or
+drive-relative as `C:cmd.exe`): the store refuses such a pack, by the same rule as Edit Response. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
 programs do not run until it is trusted in the GUI. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action

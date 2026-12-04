@@ -18,7 +18,12 @@
 #include <functional>
 #include <limits>
 
+#include <QLabel>
+#include <QTableView>
+#include <algorithm>
+
 #include "actionsmanager.h"
+#include "actionsresponseswindow.h"
 #include "responseeditdialog.h"
 
 namespace {
@@ -336,4 +341,172 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
     }
     REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
     forget();
+}
+
+namespace {
+ResponseDefinition processResponse( int id, const QStringList& arguments )
+{
+    ResponseDefinition response;
+    response.id = id;
+    response.name = QStringLiteral( "Runs a tool %1" ).arg( id );
+    response.match.value = QStringLiteral( "READY" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.process.program = QStringLiteral( "tool.exe" );
+    step.process.arguments = arguments;
+    response.response.steps = { step };
+    return response;
+}
+} // namespace
+
+TEST_CASE( "The response editor keeps arguments one per line cannot show (#259b review round 3)",
+           "[actions][ui][responses][process]" )
+{
+    // An empty argument, or one with a line break, from a file or Commander: an unrelated edit of
+    // the step keeps them exactly, and the form shows them quoted and read only, with a note.
+    const auto tricky = GENERATE( true, false );
+    CAPTURE( tricky );
+    const auto arguments = tricky ? QStringList{ QString(), QStringLiteral( "a\nb" ),
+                                                 QStringLiteral( "x" ) }
+                                  : QStringList{ QStringLiteral( "a" ), QStringLiteral( "two words" ) };
+    const auto response = processResponse( 778, arguments );
+
+    ResponseEditDialog dialog;
+    dialog.setResponse( response, {} );
+    dialog.show();
+    auto* table = childOf<QTableWidget>( &dialog, "responseStepsTable" );
+    REQUIRE( table->rowCount() == 1 );
+    table->selectRow( 0 );
+
+    bool opened = false;
+    whenOpen( QStringLiteral( "responseStepDialog" ), [ &opened, tricky ]( QWidget* stepDialog ) {
+        opened = true;
+        auto* edit = childOf<QPlainTextEdit>( stepDialog, "responseStepProcessArguments" );
+        auto* note = childOf<QLabel>( stepDialog, "responseStepProcessArgumentsNote" );
+        CHECK( edit->isReadOnly() == tricky );
+        CHECK( note->isVisible() == tricky );
+        if ( tricky ) {
+            CHECK( edit->toPlainText() == QStringLiteral( "\"\"\n\"a\\nb\"\n\"x\"" ) );
+        }
+        else {
+            CHECK( edit->toPlainText() == QStringLiteral( "a\ntwo words" ) );
+        }
+        // An unrelated edit.
+        childOf<QSpinBox>( stepDialog, "responseStepProcessTimeout" )->setValue( 1234 );
+        qobject_cast<QDialog*>( stepDialog )->accept();
+    } );
+    childOf<QPushButton>( &dialog, "responseEditStepButton" )->click();
+    REQUIRE( opened );
+
+    // Saved: the arguments are the step's own, exactly. The approval question is answered No.
+    whenOpen( QStringLiteral( "responseProcessApprovalBox" ), []( QWidget* box ) {
+        qobject_cast<QMessageBox*>( box )->button( QMessageBox::No )->click();
+    } );
+    static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
+    CHECK( dialog.result() == QDialog::Accepted );
+    const auto edited = dialog.response();
+    REQUIRE( edited.response.steps.size() == 1 );
+    CHECK( edited.response.steps.front().process.timeoutMs == 1234 );
+    CHECK( edited.response.steps.front().process.arguments == arguments );
+    CHECK( responseProcessFingerprint( edited ) == responseProcessFingerprint( response ) );
+
+    // A one-per-line list the user edits is read from the text, as before.
+    if ( !tricky ) {
+        ResponseEditDialog again;
+        again.setResponse( edited, {} );
+        again.show();
+        childOf<QTableWidget>( &again, "responseStepsTable" )->selectRow( 0 );
+        opened = false;
+        whenOpen( QStringLiteral( "responseStepDialog" ), [ &opened ]( QWidget* stepDialog ) {
+            opened = true;
+            childOf<QPlainTextEdit>( stepDialog, "responseStepProcessArguments" )
+                ->setPlainText( QStringLiteral( "b\n\nthree words" ) );
+            qobject_cast<QDialog*>( stepDialog )->accept();
+        } );
+        childOf<QPushButton>( &again, "responseEditStepButton" )->click();
+        REQUIRE( opened );
+        whenOpen( QStringLiteral( "responseProcessApprovalBox" ), []( QWidget* box ) {
+            qobject_cast<QMessageBox*>( box )->button( QMessageBox::No )->click();
+        } );
+        static_cast<QDialog&>( again ).accept();
+        REQUIRE( again.response().response.steps.size() == 1 );
+        CHECK( again.response().response.steps.front().process.arguments
+               == QStringList{ QStringLiteral( "b" ), QStringLiteral( "three words" ) } );
+    }
+}
+
+TEST_CASE( "Duplicate approves the command it showed, not one changed while it asked "
+           "(#259b review round 3)",
+           "[actions][ui][responses][process]" )
+{
+    // The question runs a modal loop, in which Commander, the CLI, Python, MCP or an import can
+    // replace the responses: the window asks about a value copy and approves that, never a
+    // pointer into the manager that may dangle by then.
+    auto& manager = ActionsManager::instance();
+    const auto ownResponses = manager.responses();
+    const auto ownActions = manager.actions();
+    const bool removed = GENERATE( false, true );
+    CAPTURE( removed );
+    const auto source = processResponse( 1, { QStringLiteral( "--old" ) } );
+    // The import forgets the approvals of every other id.
+    REQUIRE( manager.importFromDefinitions( {}, { source } ).ok );
+    const auto copyId = manager.nextResponseId();
+
+    ActionsResponsesWindow window;
+    auto* responsesTable = window.findChild<QTableView*>( QStringLiteral( "responsesTableView" ) );
+    REQUIRE( responsesTable != nullptr );
+    // The user's own response first (a pack's, if any, after it).
+    REQUIRE( responsesTable->model()->rowCount() >= 1 );
+    responsesTable->selectRow( 0 );
+
+    bool asked = false;
+    ResponseDefinition shown;
+    whenOpen( QStringLiteral( "responseProcessApprovalBox" ),
+              [ &asked, &shown, &manager, copyId, removed ]( QWidget* box ) {
+                  asked = true;
+                  auto* message = qobject_cast<QMessageBox*>( box );
+                  REQUIRE( message );
+                  CHECK( message->text().contains( QStringLiteral( "--old" ) ) );
+                  const auto* copy = manager.findResponseById( copyId );
+                  REQUIRE( copy != nullptr );
+                  shown = *copy;
+                  // Meanwhile the responses are replaced: the copy changed, or gone.
+                  auto changed = shown;
+                  changed.response.steps.front().process.arguments = { QStringLiteral( "--new" ) };
+                  auto replaced = manager.responses();
+                  replaced.erase( std::remove_if( replaced.begin(), replaced.end(),
+                                                  [ copyId ]( const ResponseDefinition& candidate ) {
+                                                      return candidate.id == copyId;
+                                                  } ),
+                                  replaced.end() );
+                  if ( !removed ) {
+                      replaced.append( changed );
+                  }
+                  REQUIRE( manager.importFromDefinitions( manager.actions(), replaced ).ok );
+                  message->button( QMessageBox::Yes )->click();
+              } );
+    childOf<QPushButton>( &window, "duplicateResponseButton" )->click();
+    REQUIRE( asked );
+    REQUIRE( shown.id == copyId );
+
+    if ( removed ) {
+        // No approval is left for the id: a later response with it and the same command asks.
+        CHECK( manager.findResponseById( copyId ) == nullptr );
+        CHECK_FALSE( manager.processesApproved( shown ) );
+    }
+    else {
+        // The stored approval is the command the user saw; the changed response is not approved.
+        const auto* current = manager.findResponseById( copyId );
+        REQUIRE( current != nullptr );
+        CHECK( current->response.steps.front().process.arguments
+               == QStringList{ QStringLiteral( "--new" ) } );
+        CHECK_FALSE( manager.processesApproved( *current ) );
+        CHECK( manager.processesApproved( shown ) );
+    }
+    REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
+    for ( const auto id : { source.id, copyId } ) {
+        auto none = processResponse( id, {} );
+        none.response.steps.clear();
+        manager.approveProcesses( none );
+    }
 }

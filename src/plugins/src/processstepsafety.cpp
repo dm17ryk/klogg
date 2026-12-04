@@ -5,18 +5,39 @@
 namespace cilogg::plugins::processstep {
 
 namespace {
-// Where the last path component (the file name) of `path` starts: after the last separator, or
-// after a drive ("C:name") when there is none.
+bool isSeparator( QChar character )
+{
+    return character == QLatin1Char( '/' ) || character == QLatin1Char( '\\' );
+}
+
+bool isDriveLetter( QChar character )
+{
+    return ( character >= QLatin1Char( 'a' ) && character <= QLatin1Char( 'z' ) )
+           || ( character >= QLatin1Char( 'A' ) && character <= QLatin1Char( 'Z' ) );
+}
+
+// Where the one colon a program may hold is in the trimmed `path`: a drive's, at index 1 ("C:...")
+// or right after a "\\?\" or "\\.\" prefix ("\\?\C:..."); -1 when the path starts with no drive.
+qsizetype driveColon( const QString& path )
+{
+    if ( path.size() >= 2 && isDriveLetter( path.at( 0 ) ) && path.at( 1 ) == QLatin1Char( ':' ) ) {
+        return 1;
+    }
+    const bool prefixed = path.size() >= 6 && isSeparator( path.at( 0 ) )
+                          && isSeparator( path.at( 1 ) )
+                          && ( path.at( 2 ) == QLatin1Char( '?' ) || path.at( 2 ) == QLatin1Char( '.' ) )
+                          && isSeparator( path.at( 3 ) ) && isDriveLetter( path.at( 4 ) )
+                          && path.at( 5 ) == QLatin1Char( ':' );
+    return prefixed ? 5 : -1;
+}
+
+// Where the last path component (the file name) of `path` starts: after the last separator or
+// the drive's colon ("C:name" is drive-relative, still "name").
 qsizetype fileNameStart( const QString& path )
 {
-    const auto separator = std::max( path.lastIndexOf( QLatin1Char( '/' ) ),
-                                     path.lastIndexOf( QLatin1Char( '\\' ) ) );
-    if ( separator >= 0 ) {
-        return separator + 1;
-    }
-    const bool drive = path.size() >= 2 && path.at( 1 ) == QLatin1Char( ':' )
-                       && path.at( 0 ).isLetter();
-    return drive ? 2 : 0;
+    return std::max( { path.lastIndexOf( QLatin1Char( '/' ) ), path.lastIndexOf( QLatin1Char( '\\' ) ),
+                       path.lastIndexOf( QLatin1Char( ':' ) ) } )
+           + 1;
 }
 
 bool isTrailingDotOrSpace( QChar character )
@@ -30,14 +51,21 @@ bool hasPlaceholder( const QString& text )
     return text.contains( QLatin1String( "${" ) );
 }
 
+bool holdsNonDriveColon( const QString& program )
+{
+    const auto path = program.trimmed();
+    const auto allowed = driveColon( path );
+    for ( qsizetype index = 0; index < path.size(); ++index ) {
+        if ( path.at( index ) == QLatin1Char( ':' ) && index != allowed ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QString normalisedProgram( const QString& program )
 {
     auto path = program.trimmed();
-    // An NTFS stream suffix ("x.bat::$DATA", "x.bat:stream") names the same file to run.
-    const auto streamColon = path.indexOf( QLatin1Char( ':' ), fileNameStart( path ) );
-    if ( streamColon >= 0 ) {
-        path.truncate( streamColon );
-    }
     // Windows strips trailing dots and spaces when it resolves a path ("x.bat." is x.bat).
     auto end = path.size();
     while ( end > 0 && isTrailingDotOrSpace( path.at( end - 1 ) ) ) {
@@ -63,6 +91,9 @@ Refusal refusal( const QString& program, const QString& workingDirectory,
     }
     if ( program.contains( QLatin1Char( '"' ) ) ) {
         return Refusal::ProgramQuoted;
+    }
+    if ( holdsNonDriveColon( program ) ) {
+        return Refusal::ProgramColon;
     }
     if ( hasPlaceholder( workingDirectory ) ) {
         return Refusal::WorkingDirectoryPlaceholder;

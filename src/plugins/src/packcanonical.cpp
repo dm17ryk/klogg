@@ -371,6 +371,9 @@ QString processStepError( const QJsonObject& step )
         return QStringLiteral( "whose program holds a placeholder" );
     case processstep::Refusal::ProgramQuoted:
         return QStringLiteral( "whose program holds quotes (remove the quotes around the program path)" );
+    case processstep::Refusal::ProgramColon:
+        return QStringLiteral( "whose program holds a colon other than its drive's (a file stream "
+                               "such as file.txt:run.bat is not a program)" );
     case processstep::Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral( "whose working_directory holds a placeholder" );
     case processstep::Refusal::InterpreterArgumentPlaceholder:

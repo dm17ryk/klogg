@@ -883,8 +883,8 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK_FALSE( validateResponseProcessStep( process, &error ) );
     CHECK( error.contains( "working directory" ) );
 
-    // A command interpreter (a batch file in any case, with spaces, trailing dots or an NTFS
-    // stream suffix, or cmd.exe itself, review round 2) with a placeholder argument.
+    // A command interpreter (a batch file in any case, with spaces or trailing dots, or cmd.exe
+    // itself, review round 2) with a placeholder argument.
     for ( const auto* interpreter : processstepcases::Interpreters ) {
         CAPTURE( interpreter );
         process = original;
@@ -915,6 +915,17 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         process.arguments = { QStringLiteral( "--fixed" ) };
         CHECK_FALSE( validateResponseProcessStep( process, &error ) );
         CHECK( error.contains( "remove the quotes" ) );
+    }
+    // Review round 3: a colon other than the drive's names an NTFS stream ("notes.txt:run.bat"
+    // runs the batch stream, not notes.txt): refused whatever its arguments, with a clear message.
+    for ( const auto* stream : processstepcases::Streams ) {
+        CAPTURE( stream );
+        process = original;
+        process.program = QString::fromLatin1( stream );
+        process.arguments = { QStringLiteral( "--fixed" ) };
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "colon only after its drive letter" ) );
+        CHECK_FALSE( responseProcessStepRefusal( process ).isEmpty() );
     }
     CHECK( responseProcessStepRefusal( original ).isEmpty() );
 
@@ -977,6 +988,12 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         CHECK_FALSE( parsed.warnings.isEmpty() );
         CHECK( keptSteps( parsed ) == 0 );
     }
+    for ( const auto* stream : processstepcases::Streams ) {
+        CAPTURE( stream );
+        const auto parsed = parseProgram( stream, QStringLiteral( "--fixed" ) );
+        CHECK_FALSE( parsed.warnings.isEmpty() );
+        CHECK( keptSteps( parsed ) == 0 );
+    }
 }
 
 TEST_CASE( "A process step's filter group must fit an int, as the pack check takes it",
@@ -1012,6 +1029,31 @@ TEST_CASE( "The approval questions show each process step's full command (#259b 
     CHECK( commands.front().startsWith( QStringLiteral( "tool.exe" ) ) );
     CHECK( commands.front().contains( QStringLiteral( "\"${port}\" \"two words\"" ) ) );
     CHECK( commands.front().contains( QStringLiteral( "C:/work" ) ) );
+}
+
+TEST_CASE( "The approval questions show each argument escaped (#259b review round 3)",
+           "[actionsconfig][responses][process]" )
+{
+    // A quote or a line break in an argument may not pass for the end of it, another argument or
+    // another line of the question; nor may a hidden character (a right-to-left override) hide.
+    auto response = processResponse();
+    auto& process = response.response.steps[ 1 ].process;
+    process.arguments = { QStringLiteral( "say \"hi\"\nrm -rf\tx" ), QStringLiteral( "C:\\dir\\" ),
+                          QString(), QStringLiteral( "a\r\nb" ),
+                          QString( QChar( 0x01 ) ) + QChar( 0x202E ) + QChar( 0x7F ) };
+    process.workingDirectory = QStringLiteral( "C:\\work\nnext" );
+    const auto commands = responseProcessCommands( response );
+    REQUIRE( commands.size() == 1 );
+    const auto& command = commands.front();
+    CHECK( command
+           == QStringLiteral( "tool.exe \"say \\\"hi\\\"\\nrm -rf\\tx\" \"C:\\\\dir\\\\\" \"\" "
+                              "\"a\\r\\nb\" \"\\x01\\u202E\\x7F\" (in \"C:\\\\work\\nnext\")" ) );
+    CHECK_FALSE( command.contains( QLatin1Char( '\n' ) ) );
+    CHECK_FALSE( command.contains( QLatin1Char( '\t' ) ) );
+    // A plain program and working directory are shown as written.
+    CHECK( responseProcessShownPath( QStringLiteral( "C:\\Tools\\x.exe" ) )
+           == QStringLiteral( "C:\\Tools\\x.exe" ) );
+    CHECK( responseProcessQuotedText( QStringLiteral( "plain" ) ) == QStringLiteral( "\"plain\"" ) );
 }
 
 TEST_CASE( "A process step's filter keeps lines plainly, inverted, case-insensitively or by group",
@@ -1173,6 +1215,15 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
     for ( const auto* name : processstepcases::Plain ) {
         CAPTURE( name );
         CHECK_FALSE( programForbidden.match( QString::fromLatin1( name ) ).hasMatch() );
+    }
+    for ( const auto* name : processstepcases::Interpreters ) {
+        CAPTURE( name );
+        CHECK_FALSE( programForbidden.match( QString::fromLatin1( name ) ).hasMatch() );
+    }
+    // Review round 3: and so is a colon other than the drive's (an NTFS stream).
+    for ( const auto* stream : processstepcases::Streams ) {
+        CAPTURE( stream );
+        CHECK( programForbidden.match( QString::fromLatin1( stream ) ).hasMatch() );
     }
     CHECK( batch.value( "properties" )
                .toObject()

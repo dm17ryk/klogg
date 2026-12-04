@@ -1865,7 +1865,7 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
     using cilogg::diagnostics::ActivityJournal;
     ScopedActionsState restore;
     ActionsManager::instance().setAutoResponsesEnabled( true );
-    const auto kind = GENERATE( 0, 1, 2, 3, 4, 5, 6 );
+    const auto kind = GENERATE( 0, 1, 2, 3, 4, 5, 6, 7 );
     const bool stop = GENERATE( true, false );
     CAPTURE( kind, stop );
     auto step = fixtureStep( { "--print", "x" } );
@@ -1885,9 +1885,13 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
         step.process.arguments = { QStringLiteral( "/c" ), QStringLiteral( "echo" ),
                                    QStringLiteral( "${line}" ) };
         break;
-    case 5: // a batch file behind an NTFS stream suffix
+    case 5: // review round 3: an NTFS stream (any colon but the drive's) is refused
         step.process.program = QStringLiteral( "C:/tools/run.bat::$DATA" );
         step.process.arguments = { QStringLiteral( "${line}" ) };
+        break;
+    case 7: // review round 3: a batch stream behind a plain file name, even with fixed arguments
+        step.process.program = QStringLiteral( "C:\\x\\notes.txt:run.bat" );
+        step.process.arguments = { QStringLiteral( "--fixed" ) };
         break;
     case 6: // a batch file behind a trailing dot, which Windows strips
         step.process.program = QStringLiteral( "C:/tools/run.bat." );
@@ -2059,18 +2063,14 @@ TEST_CASE( "A duplicate or a copy keeps the approval of the same programs, and o
     const auto approvals = QStringLiteral( "Actions/processApprovals/pack/copy.pack" );
     settings.remove( approvals );
     auto& manager = ActionsManager::instance();
+    // Review round 3: the import forgets the approvals of every id it does not keep, so no
+    // approval left by an earlier run waits under the id the next copy gets.
     REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
     auto source = testResponse( 7531 );
     source.response.steps = { fixtureStep( { "--print", "x" } ) };
     const auto forget = [ &manager ]( ResponseDefinition response ) {
         response.response.steps.clear();
         manager.approveProcesses( response );
-    };
-    // No approval left by an earlier run under the id the next copy gets.
-    const auto forgetNextId = [ &manager, &forget, &source ] {
-        auto next = source;
-        next.id = manager.nextResponseId();
-        forget( next );
     };
     const bool approved = GENERATE( true, false );
     CAPTURE( approved );
@@ -2080,7 +2080,6 @@ TEST_CASE( "A duplicate or a copy keeps the approval of the same programs, and o
     forget( source );
     REQUIRE( manager.createResponse( source, &error, approved ) );
     CHECK( manager.processesApproved( source ) == approved );
-    forgetNextId();
     const auto duplicate = manager.duplicateResponse( source.id, &error );
     REQUIRE( duplicate );
     CHECK( *duplicate != source.id );
@@ -2102,7 +2101,6 @@ TEST_CASE( "A duplicate or a copy keeps the approval of the same programs, and o
     }
     const auto packResponse = manager.packResponses().first().response;
     CHECK( manager.processesApproved( packResponse ) == approved );
-    forgetNextId();
     const auto copied = manager.copyPackResponse( packResponse.id, &error );
     REQUIRE( copied );
     const auto* ownCopy = manager.findResponseById( *copied );
@@ -2118,7 +2116,6 @@ TEST_CASE( "A duplicate or a copy keeps the approval of the same programs, and o
                                                           QStringLiteral( "other" ) };
         manager.setPackItems( { { "copy.pack", "Copy pack", {}, { changed } } } );
         REQUIRE( manager.packResponses().size() == 1 );
-        forgetNextId();
         const auto again
             = manager.copyPackResponse( manager.packResponses().first().response.id, &error );
         REQUIRE( again );
@@ -2169,6 +2166,57 @@ TEST_CASE( "A response's programs are approved only once it is saved",
     REQUIRE( manager.updateResponse( response.id, edited, &error, true ) );
     CHECK( manager.processesApproved( edited ) );
     forget( response );
+}
+
+TEST_CASE( "An import or a load forgets the approvals of the responses it removes",
+           "[actions][responses][process]" )
+{
+    // #259b review round 3: an approval is kept per id, so one left behind by a response an import
+    // or a reload removed would approve a later response that gets the same id and starts the same
+    // program, without asking.
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    auto response = testResponse( 7551 );
+    response.response.steps = { fixtureStep( { "--print", "x" } ) };
+    const auto key = QStringLiteral( "Actions/processApprovals/7551" );
+    QString error;
+    REQUIRE( manager.createResponse( response, &error, true ) );
+    REQUIRE( manager.processesApproved( response ) );
+
+    // An import of a set without it: its approval goes too.
+    auto other = testResponse( 7552 );
+    other.response.steps = { fixtureStep( { "--print", "other" } ) };
+    REQUIRE( manager.importFromDefinitions( {}, { other } ).ok );
+    CHECK_FALSE( settings.contains( key ) );
+    // A response added later with the same id and the same command is asked about again.
+    REQUIRE( manager.createResponse( response, &error, false ) );
+    CHECK_FALSE( manager.processesApproved( response ) );
+
+    // An import that keeps the id keeps its approval.
+    manager.approveProcesses( response );
+    REQUIRE( manager.importFromDefinitions( {}, { response, other } ).ok );
+    CHECK( manager.processesApproved( response ) );
+
+    // A load: the saved set no longer has 7552, whose approval was left (written outside CILogg,
+    // say); it goes, 7551's stays. A pack's approvals are not the user's ids: they stay.
+    manager.approveProcesses( other );
+    REQUIRE( manager.importFromDefinitions( {}, { response } ).ok );
+    CHECK_FALSE( manager.processesApproved( other ) );
+    manager.approveProcesses( other );
+    const auto packKey = QStringLiteral( "Actions/processApprovals/pack/forget.pack/3" );
+    settings.setValue( packKey, QStringLiteral( "kept" ) );
+    manager.loadFromRepository();
+    CHECK_FALSE( settings.contains( QStringLiteral( "Actions/processApprovals/7552" ) ) );
+    CHECK( manager.processesApproved( response ) );
+    CHECK( settings.value( packKey ).toString() == QStringLiteral( "kept" ) );
+    settings.remove( packKey );
+
+    // A failed import changes nothing (a pack id is refused before anything is saved).
+    auto packRange = testResponse( PackItemIdBase );
+    CHECK_FALSE( manager.importFromDefinitions( {}, { packRange } ).ok );
+    CHECK( manager.processesApproved( response ) );
 }
 
 TEST_CASE( "A pack change while a waiting program runs stops the rest of the run, not the program",

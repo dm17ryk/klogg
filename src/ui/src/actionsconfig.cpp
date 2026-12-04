@@ -1265,6 +1265,11 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
     case Refusal::ProgramQuoted:
         return QStringLiteral( "Response process step program may not hold quotes: remove the "
                                "quotes around the program path (CILogg quotes it itself)." );
+    case Refusal::ProgramColon:
+        // Review round 3: "notes.txt:run.bat" names an NTFS stream, not the file notes.txt.
+        return QStringLiteral( "Response process step program may hold a colon only after its "
+                               "drive letter (C:\\...): a file stream (file.txt:run.bat) is not a "
+                               "program." );
     case Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral(
             "Response process step working directory may not hold a placeholder (${...})." );
@@ -1510,6 +1515,65 @@ QStringList responseProcessPrograms( const ResponseDefinition& response )
     return programs;
 }
 
+namespace {
+// A character a question shows escaped: a control or formatting character (a line break, a tab,
+// a right-to-left override), or a line or paragraph separator.
+bool shownEscaped( QChar character )
+{
+    switch ( character.category() ) {
+    case QChar::Other_Control:
+    case QChar::Other_Format:
+    case QChar::Separator_Line:
+    case QChar::Separator_Paragraph:
+        return true;
+    default:
+        return false;
+    }
+}
+} // namespace
+
+QString responseProcessQuotedText( const QString& text )
+{
+    QString shown;
+    shown.reserve( text.size() + 2 );
+    shown += QLatin1Char( '"' );
+    for ( const auto character : text ) {
+        if ( character == QLatin1Char( '\\' ) || character == QLatin1Char( '"' ) ) {
+            shown += QLatin1Char( '\\' );
+            shown += character;
+        }
+        else if ( character == QLatin1Char( '\n' ) ) {
+            shown += QLatin1String( "\\n" );
+        }
+        else if ( character == QLatin1Char( '\r' ) ) {
+            shown += QLatin1String( "\\r" );
+        }
+        else if ( character == QLatin1Char( '\t' ) ) {
+            shown += QLatin1String( "\\t" );
+        }
+        else if ( shownEscaped( character ) ) {
+            const auto code = static_cast<uint>( character.unicode() );
+            const auto digits = QString::number( code, 16 ).toUpper();
+            shown += code <= 0xFFu
+                         ? QStringLiteral( "\\x" ) + digits.rightJustified( 2, QLatin1Char( '0' ) )
+                         : QStringLiteral( "\\u" ) + digits.rightJustified( 4, QLatin1Char( '0' ) );
+        }
+        else {
+            shown += character;
+        }
+    }
+    shown += QLatin1Char( '"' );
+    return shown;
+}
+
+QString responseProcessShownPath( const QString& path )
+{
+    const bool plain = std::none_of( path.cbegin(), path.cend(), []( QChar character ) {
+        return character == QLatin1Char( '"' ) || shownEscaped( character );
+    } );
+    return plain ? path : responseProcessQuotedText( path );
+}
+
 QStringList responseProcessCommands( const ResponseDefinition& response )
 {
     QStringList commands;
@@ -1517,13 +1581,16 @@ QStringList responseProcessCommands( const ResponseDefinition& response )
         if ( !step.isProcess() ) {
             continue;
         }
-        // Each argument quoted, so the user sees where one ends and the next starts.
-        auto command = step.process.program;
+        // Each argument quoted and escaped (#259b review round 3), so the user sees where one
+        // ends and the next starts, and a line break or a quote in one cannot pass for another
+        // argument or another line of the question.
+        auto command = responseProcessShownPath( step.process.program );
         for ( const auto& argument : step.process.arguments ) {
-            command += QStringLiteral( " \"%1\"" ).arg( argument );
+            command += QLatin1Char( ' ' ) + responseProcessQuotedText( argument );
         }
         if ( !step.process.workingDirectory.isEmpty() ) {
-            command += QStringLiteral( " (in %1)" ).arg( step.process.workingDirectory );
+            command += QStringLiteral( " (in %1)" )
+                           .arg( responseProcessShownPath( step.process.workingDirectory ) );
         }
         commands.append( command );
     }

@@ -164,12 +164,12 @@ bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
 bool responseProcessTextHasPlaceholder( const QString& text );
 // Whether `program` parses its own arguments as a command line (processstep::parsesOwnArguments):
 // cmd / cmd.exe, or a batch file (.bat or .cmd, which Windows runs through cmd.exe), any case,
-// after trailing dots and spaces and an NTFS stream suffix are stripped. QProcess does not quote
-// for cmd.exe's rules, so text from the log could add commands there.
+// after trailing dots and spaces are stripped. QProcess does not quote for cmd.exe's rules, so
+// text from the log could add commands there.
 bool responseProcessProgramParsesOwnArguments( const QString& program );
 // Why a process step may not run as written (a placeholder in its program or working directory,
-// a quote in its program, or a command interpreter with a placeholder in its arguments), or an
-// empty string. The validation, the actions file parser and the runtime all refuse such a step;
+// a quote or a colon other than the drive's in its program, or a command interpreter with a
+// placeholder in its arguments), or an empty string. The validation, the actions file parser and the runtime all refuse such a step;
 // the pack check uses the same rule (processstepsafety.h).
 QString responseProcessStepRefusal( const ResponseProcessStep& process );
 // `text` with each ${name} replaced by its value; a name without one is added to `missing` and
@@ -293,8 +293,15 @@ void syncResponseActionId( ResponseActionDefinition* response );
 bool responseNeedsStepKinds( const ResponseDefinition& response );
 // The programs a response's process steps start, in step order (#259b); empty when it has none.
 QStringList responseProcessPrograms( const ResponseDefinition& response );
-// One line per process step: its program, its arguments (each quoted) and its working directory,
-// as the approval questions show them (independent review of #259b).
+// `text` in double quotes, as the approval questions show an argument (#259b review round 3): '\'
+// and '"' escaped with '\', a line break, a carriage return and a tab as \n, \r and \t, and any
+// other control or formatting character (a right-to-left override, say) as \xNN or \uNNNN.
+QString responseProcessQuotedText( const QString& text );
+// A program or a working directory as the questions show it: as written, or quoted and escaped as
+// above when it holds a quote or a control or formatting character.
+QString responseProcessShownPath( const QString& path );
+// One line per process step: its program, its arguments (each quoted and escaped) and its working
+// directory, as the approval questions show them (independent review of #259b).
 QStringList responseProcessCommands( const ResponseDefinition& response );
 // A hash of what the response's process steps start (program, arguments, working directory), or
 // an empty string when it has none: an approval to run them holds while it is the same (#259b).
