@@ -11,6 +11,7 @@ add_executable(cilogg_tests
     analysissource_test.cpp
     analysisruns_test.cpp
     actionparametersdialog_test.cpp
+    responseeditdialog_test.cpp
     actionparameterseditorwidget_test.cpp
     commander_test.cpp
     crashdumps_test.cpp
@@ -90,6 +91,7 @@ target_compile_definitions(cilogg_tests PRIVATE
     CILOGG_APP_DIR="$<TARGET_FILE_DIR:klogg>"
     PREVIEW_PUBLIC_LUA_PATH="${CMAKE_SOURCE_DIR}/test_data/message_decoders/pdu_probe.lua"
     CILOGG_EXAMPLE_PACK_PATH="${CMAKE_SOURCE_DIR}/plugins/examples/protocol-pack"
+    CILOGG_ACTIONS_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/actions.schema.json"
     PREVIEW_DECODER_FIXTURE_PATH="$<TARGET_FILE:preview_decoder_fixture>"
     PREVIEW_FIXTURE_PATH="$<TARGET_FILE:preview_worker_fixture>"
     CRASH_FIXTURE_PATH="$<TARGET_FILE:crash_fixture>")

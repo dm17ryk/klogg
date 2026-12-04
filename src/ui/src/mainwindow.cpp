@@ -1799,6 +1799,8 @@ void MainWindow::createActions()
 
     lineNumbersVisibleInMainAction
         = new QAction( tr( action::lineNumbersVisibleInMainText ), this );
+    lineNumbersVisibleInMainAction->setObjectName(
+        QStringLiteral( "lineNumbersVisibleInMainAction" ) );
     lineNumbersVisibleInMainAction->setCheckable( true );
     lineNumbersVisibleInMainAction->setChecked( config.mainLineNumbersVisible() );
     connect( lineNumbersVisibleInMainAction, &QAction::toggled, this,
@@ -1806,6 +1808,8 @@ void MainWindow::createActions()
 
     lineNumbersVisibleInFilteredAction
         = new QAction( tr( action::lineNumbersVisibleInFilteredText ), this );
+    lineNumbersVisibleInFilteredAction->setObjectName(
+        QStringLiteral( "lineNumbersVisibleInFilteredAction" ) );
     lineNumbersVisibleInFilteredAction->setCheckable( true );
     lineNumbersVisibleInFilteredAction->setChecked( config.filteredLineNumbersVisible() );
     connect( lineNumbersVisibleInFilteredAction, &QAction::toggled, this,

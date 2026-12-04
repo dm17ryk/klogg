@@ -77,13 +77,14 @@ QString highlightSetError( const QByteArray& setText, const QString& id );
 // The set's text as CILogg writes it (canonical lines), or empty when it is not a set's text.
 QByteArray canonicalHighlightSet( const QByteArray& setText );
 
-// An actions file as CILogg exports it (JSON, version 1, 3 or 4, or none; an "actions" and a
+// An actions file as CILogg exports it (JSON, version 1, 3, 4 or 5, or none; an "actions" and a
 // "responses" list, nothing else) -> canonical files; `error` is set when it is not exactly such a
 // file. An item's identity is its id, so every action and every response needs a unique one, and a
 // response runs only actions of its own file. Comments are not kept, so a file with them is
 // refused.
 PackFiles fromActions( const QByteArray& actionsJson, QString* error = nullptr );
-// Canonical files -> the actions file (version 4; each list in the order of its order file, items
+// Canonical files -> the actions file (version 4, or 5 when a response has an inline step; each
+// list in the order of its order file, items
 // missing from it follow in id order; "order" from the list order). Empty, with `error` set, if an
 // item cannot be read.
 QByteArray toActions( const PackFiles& files, QString* error = nullptr );
