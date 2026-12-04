@@ -305,6 +305,18 @@ ViewMenuHost::ViewToggles MainWindow::viewToggles( QWidget* origin, bool filtere
     if ( pane == nullptr ) {
         return toggles;
     }
+    // Another tab of the same pane may have been selected meanwhile (the menu runs a nested
+    // event loop): select the view's own tab, then make its pane the active one.
+    auto* tabs = pane->tabs();
+    for ( int index = 0; index < tabs->count(); ++index ) {
+        const auto* tab = tabs->widget( index );
+        if ( tab != nullptr && ( tab == origin || tab->isAncestorOf( origin ) ) ) {
+            if ( tabs->currentIndex() != index ) {
+                tabs->setCurrentIndex( index );
+            }
+            break;
+        }
+    }
     paneArea_->setActivePane( pane );
     const auto* crawler = currentCrawlerWidget();
     if ( crawler != nullptr && crawler->isAncestorOf( origin ) ) {

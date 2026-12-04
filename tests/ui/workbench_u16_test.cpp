@@ -1313,10 +1313,18 @@ TEST_CASE( "view_toggle_context_menu: Wrap text, Show line numbers and Follow fi
     // The file tab goes to a pane of its own, so each menu is opened on a pane that is not the
     // active one.
     REQUIRE( window.moveTabToNewPane( fileTab, Qt::Horizontal ) != nullptr );
+    // Each pane gets a second tab, so a tab of the same pane can be selected while a menu is open.
+    REQUIRE( fixture.focusTab( fileTab ).ok() );
+    const auto fileNeighbour = fixture.open( writeLog( directory, "file-neighbour.log" ) );
+    REQUIRE( window.paneForTabId( fileNeighbour ) == window.paneForTabId( fileTab ) );
+    REQUIRE( fixture.focusTab( captureTab ).ok() );
+    const auto captureNeighbour = fixture.open( writeLog( directory, "capture-neighbour.log" ) );
+    REQUIRE( window.paneForTabId( captureNeighbour ) == window.paneForTabId( captureTab ) );
 
     for ( const auto& [ tabId, path ] :
           { std::pair{ fileTab, filePath }, std::pair{ captureTab, capturePath } } ) {
         INFO( "tab " << path.toStdString() );
+        REQUIRE( fixture.focusTab( tabId ).ok() );
         auto* crawler = crawlerOf( tabId );
         CommanderRequest search;
         search.action = CommanderAction::Search;
@@ -1378,6 +1386,21 @@ TEST_CASE( "view_toggle_context_menu: Wrap text, Show line numbers and Follow fi
         CHECK( fixture.currentTabId() == tabId );
         CHECK( textWrap->isChecked() == !wrapBefore );
         CHECK( otherCrawler->isTextWrapEnabled() == otherWrap );
+        useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
+
+        // ... or another tab of the same pane is selected meanwhile: the view's own tab is
+        // selected again, and the pick changes it.
+        const auto sibling = tabId == fileTab ? fileNeighbour : captureNeighbour;
+        auto* siblingCrawler = crawlerOf( sibling );
+        const auto siblingWrap = siblingCrawler->isTextWrapEnabled();
+        entry = useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true,
+                               [ & ] { static_cast<void>( fixture.focusTab( sibling ) ); } );
+        CHECK( entry.checked == wrapBefore );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() != wrapBefore; } ) );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( textWrap->isChecked() == !wrapBefore );
+        CHECK( siblingCrawler->isTextWrapEnabled() == siblingWrap );
         useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
         REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
 
