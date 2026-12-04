@@ -36,6 +36,7 @@ add_executable(cilogg_tests
     packexport_test.cpp
     packpropose_test.cpp
     packeditors_test.cpp
+    packitemforms_test.cpp
     mcp_test.cpp
     configuration_test.cpp
     highlighterset_test.cpp
@@ -61,6 +62,7 @@ add_executable(cilogg_tests
     serialcapturesettings_test.cpp
     streamsession_actions_test.cpp
     streamsession_owner_test.cpp
+    streamsession_terminal_test.cpp
     sessioninfo_test.cpp
     singleinstance_test.cpp
     ${CMAKE_SOURCE_DIR}/src/app/messagereceiver.h

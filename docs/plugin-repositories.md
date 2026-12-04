@@ -938,8 +938,11 @@ Highlighters menu shows pack sets as "<name> (<pack name>)" and follows `PackHig
 the Highlighters dialog lists them after the user's, read only (the set editor disabled), marked
 "replaced by your set" when a set of the user's has the id, with **Copy to My Highlighters** (a
 set of the user's with the same id, which stays active if the pack's was; removing that copy lists
-the pack's set again, still active if the copy was), **Edit...** (the pack
-item editor on `highlights/<id>.set`) and **Packs...**. `get_plugins` counts a pack's
+the pack's set again, still active if the copy was), **Edit...** (#257: the set
+in the same set editor as the user's, `pluginsui::editPackHighlighterSet`, read from and saved to
+`highlights/<id>.set` through the highlighters file Export writes, with **History...**, **Reset to
+Pack Version** and **Edit as Text...** for the pack item editor; a set the editor cannot read opens
+as text) and **Packs...**. `get_plugins` counts a pack's
 `highlighterSets`. Stores written before E16c kept the filters and highlighters files as they
 are, under `files/<path>`: every read of a store commit converts such a file to its items, with the
 commit's own manifest and any edit made to the file (`packcanonical::fromLegacyDocuments`), so
@@ -999,8 +1002,15 @@ the packs' responses give way with the actions they run. Disabling or updating a
 of its responses are on; removing it forgets that (`PluginManager::setPackRemoved`), so installing
 it again starts them off. The Actions and Responses windows list the packs' items after the user's
 as "<name> (<pack name>)", read only (Duplicate, Delete and Move disabled), with the pack and its
-`<pack-id>/<local-id>` in the tooltip: **Edit** opens the pack item editor on `actions/<id>.json`
-or `responses/<id>.json`, **Copy to My Actions** and **Copy to My Responses** call
+`<pack-id>/<local-id>` in the tooltip: **Edit** opens the same Edit Action or Edit Response form
+as for the user's items on `actions/<id>.json` or `responses/<id>.json` (#257,
+`pluginsui::editPackAction` / `editPackResponse`): read with `pack_read`, saved with `pack_edit`,
+with **History...** and **Reset to Pack Version** in the form. A pack's response form offers only
+its pack's actions, by their ids in the pack. The save writes over the stored item only the keys
+the form changed (`packItemWithEdit`), so keys the form does not know stay and the pack's later
+versions merge with the real edit only; an item the form cannot read opens in the pack item editor
+as text. Both forms have **Edit as JSON...** (the built-in editor, or an external one with Reload),
+whose Apply loads the text into the form (the id cannot change). **Copy to My Actions** and **Copy to My Responses** call
 `copyPackAction` / `copyPackResponse` (a response's copy brings copies of the actions it runs and
 starts off, so it never answers alongside the pack's), **Turn On All...** turns on every response
 of the selected response's pack after a confirmation that lists them, the Enabled check box turns

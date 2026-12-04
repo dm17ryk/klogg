@@ -112,6 +112,15 @@ void SerialCaptureWorker::stopChecked()
     stopping_ = true;
     readyPublished_ = false;
     QPointer<SerialCaptureWorker> guard( this );
+#ifdef KLOGG_ENABLE_TERMINAL
+    if ( terminalRx_ ) {
+        const auto admission = std::move( terminalRx_ );
+        if ( admission->retainedBytes() > 0 && !admission->overflowed() )
+            Q_EMIT terminalRxLost( admission->epoch().generation, admission->attachmentId() );
+        if ( !guard )
+            return;
+    }
+#endif
     if ( writeDriver_ )
         writeDriver_->beginClose( writeContext_->epoch );
     if ( port_ && port_->isOpen() )

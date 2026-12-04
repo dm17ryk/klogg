@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
@@ -1044,6 +1045,9 @@ TEST_CASE( "The pack check refuses shared names and merged limits", "[previewdec
     REQUIRE( registry.contributions().size() == 1 );
     CHECK( findIn( PreviewManager::instance().effective(), "Pack frame" ) );
     CHECK( PreviewDecoderSettings::instance().packs().lua.size() == 1 );
+    // #258: the decoder settings list the pack's Lua files with its name and version.
+    CHECK( PreviewDecoderSettings::instance().packs().luaPacks.value( "a.pack" )
+           == QVariantMap{ { "name", "Pack a.pack" }, { "version", "1.0.0" } } );
 
     const auto candidate = [ &root ]( const QString& id, const QJsonObject& manifest,
                                       const QString& previewName ) {
@@ -2158,6 +2162,27 @@ void answerNextQuestion( QMessageBox::StandardButton answer )
     } );
     timer->start();
 }
+
+// Notes the name of the next modal dialog named `objectName` and cancels it.
+void cancelNextDialog( const QString& objectName, QStringList* seen )
+{
+    auto* timer = new QTimer;
+    auto tries = std::make_shared<int>( 0 );
+    timer->setInterval( 10 );
+    QObject::connect( timer, &QTimer::timeout, [ timer, objectName, seen, tries ] {
+        auto* dialog = qobject_cast<QDialog*>( QApplication::activeModalWidget() );
+        const bool found = dialog != nullptr && dialog->objectName() == objectName;
+        if ( found || ++*tries > 500 ) {
+            timer->stop();
+            timer->deleteLater();
+        }
+        if ( found ) {
+            seen->append( objectName );
+            dialog->reject();
+        }
+    } );
+    timer->start();
+}
 } // namespace
 
 TEST_CASE( "The Actions window lists pack items read only, copies them and turns responses on",
@@ -2170,10 +2195,26 @@ TEST_CASE( "The Actions window lists pack items read only, copies them and turns
     REQUIRE( parsed.errors.isEmpty() );
     actions.setPackItems( { { "a.pack", "Pack A", parsed.actions, parsed.responses } } );
     ActionsResponsesWindow window;
+    // Edit on a pack's item reads it from the pack (pack_read) and opens the same form as for the
+    // user's own (#257); the form's saving is tested in packitemforms_test.cpp.
     QStringList edited;
-    window.setPackItemEditor( [ &edited ]( QWidget*, const QString& packId, const QString& path ) {
-        edited.append( packId + ':' + path );
+    window.setPackExecutor( [ &edited ]( const CommanderRequest& request ) {
+        const auto path = request.pluginArguments.value( "path" ).toString();
+        edited.append( request.pluginOperation + ' ' + request.pluginId + ':' + path );
+        const auto document = QJsonDocument::fromJson( PackActionsJson ).object();
+        const auto list = document.value( path.startsWith( "actions/" ) ? "actions" : "responses" )
+                              .toArray();
+        const auto id = path.section( '/', 1 ).section( '.', 0, 0 ).toInt();
+        CommanderResult result;
+        for ( const auto& item : list ) {
+            if ( item.toObject().value( "id" ).toInt() == id ) {
+                result.payload[ "content" ]
+                    = QString::fromUtf8( QJsonDocument( item.toObject() ).toJson() );
+            }
+        }
+        return result;
     } );
+    QStringList forms;
     int packsOpened = 0;
     window.setPacksOpener( [ &packsOpened ] { ++packsOpened; } );
     auto* actionsTable = window.findChild<QTableView*>( "actionsTableView" );
@@ -2201,8 +2242,10 @@ TEST_CASE( "The Actions window lists pack items read only, copies them and turns
     CHECK( !button( "deleteActionButton" )->isEnabled() );
     CHECK( !button( "duplicateActionButton" )->isEnabled() );
     CHECK( button( "copyPackActionButton" )->isEnabled() );
+    cancelNextDialog( "actionEditDialog", &forms );
     button( "editActionButton" )->click();
-    CHECK( edited == QStringList{ "a.pack:actions/7.json" } );
+    CHECK( edited == QStringList{ "pack_read a.pack:actions/7.json" } );
+    CHECK( forms == QStringList{ "actionEditDialog" } );
     button( "copyPackActionButton" )->click();
     REQUIRE( actions.actions().size() == 2 );
     CHECK( actions.actions().last().name == "Status" );
@@ -2237,12 +2280,14 @@ TEST_CASE( "The Actions window lists pack items read only, copies them and turns
     button( "copyPackResponseButton" )->click();
     CHECK( actions.responses().size() == 2 );
     CHECK( actions.actions().size() == before + 2 );
-    // The pack's response follows yours (now two) and opens in the pack item editor.
+    // The pack's response follows yours (now two) and opens in the response form.
     REQUIRE( responseModel->rowCount() == 3 );
     CHECK( responseModel->index( 2, 2 ).data().toString() == "After boot (Pack A)" );
     responsesTable->selectRow( 2 );
+    cancelNextDialog( "responseEditDialog", &forms );
     button( "editResponseButton" )->click();
-    CHECK( edited.last() == "a.pack:responses/3.json" );
+    CHECK( edited.last() == "pack_read a.pack:responses/3.json" );
+    CHECK( forms.last() == "responseEditDialog" );
 }
 
 TEST_CASE( "Pack run-time ids never take the user's, and the user's ids stay below them",
