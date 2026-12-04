@@ -77,8 +77,12 @@ DataError checkCompletion( DatasetCompletion& completion )
 bool fitsColumn( const FieldValue& value, const DatasetColumn& column )
 {
     const auto tag = value.tag();
-    return tag == column.type || tag == FieldType::Missing || tag == FieldType::Invalid
-           || ( tag == FieldType::Null && column.nullable );
+    if ( tag == FieldType::Missing || tag == FieldType::Invalid )
+        return true;
+    // Before the tag comparison: a Null-typed column that is not nullable takes no Null either.
+    if ( tag == FieldType::Null )
+        return column.nullable;
+    return tag == column.type;
 }
 DataError checkRow( const DatasetRow& row, const std::optional<DatasetSchema>& schema,
                     const QString& path )
@@ -130,7 +134,9 @@ QVariantMap encodeRow( const DatasetRow& row )
         values.push_back( encodeFieldValue( value ) );
     return { { "rowId", row.rowId() }, { "values", values } };
 }
-DataResult<DatasetRow> decodeRow( const QVariantMap& map )
+// `units` is the payload already decoded for the page; decoding stops as soon as the page budget
+// is exceeded, so an oversized page never retains more than one value beyond it.
+DataResult<DatasetRow> decodeRow( const QVariantMap& map, qint64& units )
 {
     DataError shapeError;
     if ( !wire::checkMembers( map, { "rowId", "values" }, {}, "invalid_dataset_row", shapeError ) )
@@ -151,6 +157,9 @@ DataResult<DatasetRow> decodeRow( const QVariantMap& map )
         auto value = decodeFieldValue( list.at( i ).toMap() );
         if ( !value.value )
             return failure<DatasetRow>( wire::at( std::move( value.error ), path ) );
+        units += fieldValuePayloadUnits( *value.value );
+        if ( units > MaxPagePayloadUnits )
+            return failure<DatasetRow>( wire::error( "page_payload_limit" ) );
         values.push_back( std::move( *value.value ) );
     }
     return makeDatasetRow( std::move( rowId ), std::move( values ) );
@@ -174,11 +183,16 @@ DataError decodeError( const QVariantMap& map, const char* shapeCode, DataError&
     DataError failed;
     if ( !wire::checkMembers( object, { "code", "message", "fieldId" }, {}, shapeCode, failed ) )
         return wire::nested( std::move( failed ), path );
-    for ( const auto& entry :
-          { std::make_pair( "code", &result.code ), std::make_pair( "message", &result.message ),
-            std::make_pair( "fieldId", &result.fieldId ) } )
-        if ( !wire::stringMember( object, entry.first, *entry.second ) )
-            return wire::error( shapeCode, member( path, entry.first ) );
+    struct ErrorMember {
+        const char* key;
+        QString DataError::*text;
+    };
+    static constexpr ErrorMember members[] = { { "code", &DataError::code },
+                                               { "message", &DataError::message },
+                                               { "fieldId", &DataError::fieldId } };
+    for ( const auto& entry : members )
+        if ( !wire::stringMember( object, entry.key, result.*entry.text ) )
+            return wire::error( shapeCode, member( path, entry.key ) );
     return {};
 }
 // Reads state, complete, reason and the optional error; the caller has checked the member set.
@@ -227,11 +241,12 @@ DataError decodeRows( const QVariantMap& map, std::vector<DatasetRow>& rows )
         return wire::error( "invalid_dataset_page", QStringLiteral( "rows" ) );
     if ( list.size() > MaxPageRows )
         return wire::error( "page_row_limit", QStringLiteral( "rows" ) );
+    qint64 units = 0;
     for ( int i = 0; i < list.size(); ++i ) {
         const auto path = wire::indexed( "rows", i );
         if ( list.at( i ).userType() != QMetaType::QVariantMap )
             return wire::error( "invalid_dataset_row", path );
-        auto row = decodeRow( list.at( i ).toMap() );
+        auto row = decodeRow( list.at( i ).toMap(), units );
         if ( !row.value )
             return wire::nested( std::move( row.error ), path );
         rows.push_back( std::move( *row.value ) );

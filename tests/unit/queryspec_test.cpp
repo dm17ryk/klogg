@@ -544,3 +544,21 @@ TEST_CASE( "F01g query decoding enforces the limits before building values",
         CHECK( over.error.fieldId == QStringLiteral( "stages[0]." ) + std::get<0>( item ) );
     }
 }
+TEST_CASE( "F01g query decoding stops at an oversized literal", "[data][F01][queryspec]" )
+{
+    using namespace QuerySpecLimits;
+    // An oversized literal followed by a malformed one: only a check made as each literal is
+    // decoded reports the literal budget before reaching the malformed element.
+    auto wire = encodeQuerySpec( spec() );
+    setStage( wire, "literals",
+              QVariantList{ encodeFieldValue( literal( QString( MaxLiteralUnits + 1,
+                                                                QLatin1Char( 'x' ) ) ) ),
+                            1 } );
+    const auto decoded = decodeQuerySpec( jsonRoundTrip( wire ) );
+    CHECK( decoded.error.code == "literal_limit" );
+    CHECK( decoded.error.fieldId == "stages[0].literals[0]" );
+    setStage( wire, "literals",
+              QVariantList{ encodeFieldValue( literal( QString( MaxLiteralUnits,
+                                                                QLatin1Char( 'x' ) ) ) ) } );
+    CHECK( decodeQuerySpec( jsonRoundTrip( wire ) ).value );
+}

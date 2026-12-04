@@ -316,7 +316,8 @@ Limits (`QuerySpecLimits`): IDs 256 units, field IDs 128, 1..64 stages, 64 input
 fields and 64 outputs per stage, 64 literals per stage and 1024 per query, 4096
 payload units per literal (string/raw-lexeme/decimal/reason units plus bytes),
 32 parameters, keys 64 units, string values 1024 units. Decoding checks the
-list limits before building values.
+list limits before building values, and each literal's budget as soon as that
+literal is decoded.
 
 ### Dataset descriptor and page
 
@@ -358,10 +359,12 @@ the revision's `schemaId`, and a `nextCursor` must be a cursor bound to the same
 revision, otherwise `cursor_revision_mismatch` (a malformed producer page).
 Rows have opaque, unique row IDs (256 units) and the same number of values (at
 most 64). With a schema, that count equals the column count and each value
-fits its column: its tag equals the column type, except that `missing` and
-`invalid` always fit and `null` fits a nullable column. Repeated columns are
-checked against their element type until array payloads exist. A page holds at
-most 1000 rows and 8 Mi payload units.
+fits its column: `missing` and `invalid` always fit, `null` fits only a nullable
+column whatever its type, and any other value's tag must equal the column type.
+Repeated columns are checked against their element type until array payloads
+exist. A page holds at most 1000 rows and 8 Mi payload units; decoding counts
+the payload as each value is decoded and stops at the first value past the
+budget, so an oversized page is never fully decoded.
 
 `checkPageCursor(cursor, current, lookup)` returns `stale_cursor` only when the
 cursor is bound to another revision than the current pinned one, without asking

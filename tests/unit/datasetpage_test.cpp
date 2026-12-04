@@ -698,3 +698,51 @@ TEST_CASE( "F01g repeated columns are checked against their element type",
     CHECK( result.error.code == "row_value_type_mismatch" );
     CHECK( result.error.fieldId == "rows[0].values[0]" );
 }
+TEST_CASE( "F01g page decoding stops at the payload budget", "[data][F01][datasetpage]" )
+{
+    using namespace DatasetPageLimits;
+    // Rows of one maximal text value each; once the budget is exceeded the next element is
+    // malformed, so only a check made while decoding reports the budget.
+    const auto text = encodeFieldValue( field( QString( FieldValueLimits::MaxTextUnits,
+                                                         QLatin1Char( 'x' ) ) ) );
+    const auto perRow = qint64( FieldValueLimits::MaxTextUnits );
+    const auto fitting = static_cast<int>( MaxPagePayloadUnits / perRow );
+    const auto pageWith = [ & ]( int count, bool malformedAfter ) {
+        QVariantList list;
+        for ( int i = 0; i < count; ++i )
+            list.push_back( QVariantMap{ { "rowId", QString::number( i ) },
+                                         { "values", QVariantList{ text } } } );
+        if ( malformedAfter )
+            list.push_back( 1 );
+        auto wire = encodeDatasetPage( page() );
+        wire.remove( "schema" );
+        wire.insert( "rows", list );
+        return decodeDatasetPage( wire );
+    };
+    CHECK( pageWith( fitting, false ).value );
+    const auto over = pageWith( fitting + 1, true );
+    CHECK( over.error.code == "page_payload_limit" );
+    CHECK( over.error.fieldId == QStringLiteral( "rows[%1]" ).arg( fitting ) );
+}
+TEST_CASE( "F01g a Null-typed column takes Null only when nullable", "[data][F01][datasetpage]" )
+{
+    for ( const bool nullable : { false, true } ) {
+        auto columns = schema().columns();
+        columns[ 1 ].type = FieldType::Null;
+        columns[ 1 ].nullable = nullable;
+        auto nullSchema = makeDatasetSchema( columns );
+        REQUIRE( nullSchema.value );
+        std::vector<DatasetRow> list{ row( QStringLiteral( "r" ),
+                                           { field( quint64( 1 ) ), field( NullValue{} ) } ) };
+        const auto made = makeDatasetPage( stamp( 1, nullSchema.value->schemaId() ), list, {},
+                                           done(), {}, *nullSchema.value );
+        INFO( "nullable=" << nullable );
+        if ( nullable ) {
+            CHECK( made.value );
+        }
+        else {
+            CHECK( made.error.code == "row_value_type_mismatch" );
+            CHECK( made.error.fieldId == "rows[0].values[1]" );
+        }
+    }
+}

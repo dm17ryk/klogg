@@ -193,6 +193,10 @@ DataError decodeLiterals( const QVariantMap& map, std::vector<FieldValue>& resul
         auto literal = decodeFieldValue( list.at( i ).toMap() );
         if ( !literal.value )
             return wire::at( std::move( literal.error ), path );
+        // Checked as each literal is decoded, so an oversized query never retains more than
+        // one value beyond the literal budget.
+        if ( fieldValuePayloadUnits( *literal.value ) > MaxLiteralUnits )
+            return wire::error( "literal_limit", path );
         result.push_back( std::move( *literal.value ) );
     }
     return {};
