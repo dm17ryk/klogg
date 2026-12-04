@@ -20,22 +20,29 @@
 #ifndef KLOGG_DISPATCH_TO_H
 
 #include <QAbstractEventDispatcher>
-#include <QApplication>
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QThread>
+
+// Only QCoreApplication is needed here, so the command-line search links Qt Core only (#295).
+// Widgets targets keep getting <QApplication> from this header, as they always have.
+#ifdef QT_WIDGETS_LIB
+#include <QApplication>
+#endif
 
 #include "log.h"
 
 // by
 // https://github.com/KubaO/stackoverflown/blob/master/questions/metacall-21646467/main.cpp
 template <typename F>
-static void dispatchToObject( F&& fun, QObject* obj = qApp )
+static void dispatchToObject( F&& fun, QObject* obj = QCoreApplication::instance() )
 {
     QMetaObject::invokeMethod( obj, std::forward<F>( fun ), Qt::QueuedConnection );
 }
 
 template <typename F>
-static void dispatchToThread( F&& fun, QThread* thread = qApp->thread() )
+static void dispatchToThread( F&& fun,
+                              QThread* thread = QCoreApplication::instance()->thread() )
 {
     auto* obj = QAbstractEventDispatcher::instance( thread );
     Q_ASSERT( obj );

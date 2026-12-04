@@ -39,24 +39,20 @@
 #include <algorithm>
 #include <mutex>
 
-#include <QFontInfo>
-#include <QKeySequence>
-#include <qcolor.h>
 #include <qglobal.h>
 #include <qvariant.h>
 
 #include "configuration.h"
 #include "log.h"
-#include "shortcuts.h"
-#include "styles.h"
 
 namespace {
-std::once_flag fontInitFlag;
 static const Configuration DefaultConfiguration = {};
 QString canonicalShortcutActionId( QString action )
 {
-    if ( action == QLatin1String( ShortcutAction::LogViewJumpToButtom ) ) {
-        action = QLatin1String( ShortcutAction::LogViewJumpToBottom );
+    // The misspelled id of older versions; the same strings as ShortcutAction::LogViewJumpToButtom
+    // and ::LogViewJumpToBottom (shortcuts.h, a GUI header this Core file does not include).
+    if ( action == QLatin1String( "logview.jump_to_buttom" ) ) {
+        action = QLatin1String( "logview.jump_to_bottom" );
     }
     return action.trimmed();
 }
@@ -68,40 +64,20 @@ Configuration::Configuration()
     splitterSizes_ << 400 << 100;
 }
 
-// Accessor functions
-QFont Configuration::mainFont() const
-{
-    std::call_once( fontInitFlag, [ this ]() {
-        mainFont_.setStyleHint( QFont::Courier, QFont::PreferOutline );
-
-        QFontInfo fi( mainFont_ );
-        LOG_INFO << "DefaultConfiguration font is " << fi.family().toStdString() << ": "
-                 << fi.pointSize();
-    } );
-
-    return mainFont_;
-}
-
-void Configuration::setMainFont( QFont newFont )
-{
-    LOG_DEBUG << "Configuration::setMainFont";
-
-    mainFont_ = newFont;
-}
-
 void Configuration::retrieveFromStorage( QSettings& settings )
 {
     LOG_DEBUG << "Configuration::retrieveFromStorage";
 
     // Fonts
     QString family
-        = settings.value( "mainFont.family", DefaultConfiguration.mainFont_.family() ).toString();
-    int size
-        = settings.value( "mainFont.size", DefaultConfiguration.mainFont_.pointSize() ).toInt();
+        = settings.value( "mainFont.family", DefaultConfiguration.mainFontFamily_ ).toString();
+    int size = settings.value( "mainFont.size", DefaultConfiguration.mainFontSize_ ).toInt();
 
     // If no config read, keep the DefaultConfiguration
-    if ( !family.isNull() )
-        mainFont_ = QFont( family, size );
+    if ( !family.isNull() ) {
+        mainFontFamily_ = family;
+        mainFontSize_ = size;
+    }
 
     forceFontAntialiasing_
         = settings.value( "mainFont.antialiasing", DefaultConfiguration.forceFontAntialiasing_ )
@@ -168,26 +144,12 @@ void Configuration::retrieveFromStorage( QSettings& settings )
                            .toInt() );
 
     mainSearchBackColor_
-#if QT_VERSION <= QT_VERSION_CHECK( 6, 4, 0 )
-        .setNamedColor(
-#else
-        .fromString(
-#endif
-            settings
-                .value( "regexpType.mainBackColor",
-                        DefaultConfiguration.mainSearchBackColor_.name( QColor::HexArgb ) )
-                .toString() );
+        = settings.value( "regexpType.mainBackColor", DefaultConfiguration.mainSearchBackColor_ )
+              .toString();
 
     qfBackColor_
-#if QT_VERSION <= QT_VERSION_CHECK( 6, 4, 0 )
-        .setNamedColor(
-#else
-        .fromString(
-#endif
-            settings
-                .value( "regexpType.quickfindBackColor",
-                        DefaultConfiguration.qfBackColor_.name( QColor::HexArgb ) )
-                .toString() );
+        = settings.value( "regexpType.quickfindBackColor", DefaultConfiguration.qfBackColor_ )
+              .toString();
 
     qfIgnoreCase_
         = settings.value( "quickfind.ignore_case", DefaultConfiguration.qfIgnoreCase_ ).toBool();
@@ -371,15 +333,8 @@ void Configuration::retrieveFromStorage( QSettings& settings )
                       DefaultConfiguration.comDefaultActionEditorLineEnding_ )
               .toString();
 
+    // style() checks it against the styles this Qt offers (GUI side).
     style_ = settings.value( "view.style", DefaultConfiguration.style_ ).toString();
-
-    auto styles = StyleManager::availableStyles();
-    if ( !styles.contains( style_ ) ) {
-        style_ = StyleManager::defaultPlatformStyle();
-    }
-    if ( !styles.contains( style_ ) ) {
-        style_ = styles.front();
-    }
 
     // DefaultConfiguration crawler settings
     searchAutoRefresh_
@@ -454,10 +409,8 @@ void Configuration::saveToStorage( QSettings& settings ) const
 {
     LOG_DEBUG << "Configuration::saveToStorage";
 
-    QFontInfo fi( mainFont_ );
-
-    settings.setValue( "mainFont.family", fi.family() );
-    settings.setValue( "mainFont.size", fi.pointSize() );
+    settings.setValue( "mainFont.family", mainFontFamily_ );
+    settings.setValue( "mainFont.size", mainFontSize_ );
     settings.setValue( "mainFont.antialiasing", forceFontAntialiasing_ );
     settings.setValue( "mainFont.bold", useBoldFont_ );
 
@@ -465,7 +418,7 @@ void Configuration::saveToStorage( QSettings& settings ) const
     settings.setValue( "regexpType.useHsCombinationBit", useHsCombinationBit_ );
 
     settings.setValue( "regexpType.main", static_cast<int>( mainRegexpType_ ) );
-    settings.setValue( "regexpType.mainBackColor", mainSearchBackColor_.name( QColor::HexArgb ) );
+    settings.setValue( "regexpType.mainBackColor", mainSearchBackColor_ );
     settings.setValue( "regexpType.mainHighlight", enableMainSearchHighlight_ );
     settings.setValue( "regexpType.mainHighlightVariate", enableMainSearchHighlightVariance_ );
     settings.setValue( "filteredView.matchedByColumn", filteredViewMatchedByColumn_ );
@@ -473,7 +426,7 @@ void Configuration::saveToStorage( QSettings& settings ) const
     settings.setValue( "regexpType.autoRunSearch", autoRunSearchOnPatternChange_ );
 
     settings.setValue( "regexpType.quickfind", static_cast<int>( quickfindRegexpType_ ) );
-    settings.setValue( "regexpType.quickfindBackColor", qfBackColor_.name( QColor::HexArgb ) );
+    settings.setValue( "regexpType.quickfindBackColor", qfBackColor_ );
 
     settings.setValue( "quickfind.incremental", quickfindIncremental_ );
     settings.setValue( "quickfind.ignore_case", qfIgnoreCase_ );
