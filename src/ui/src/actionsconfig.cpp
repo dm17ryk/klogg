@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -87,31 +88,42 @@ void normalizeResponseAction( ResponseActionDefinition* responseAction )
         return;
     }
 
-    // A step that names a pack action stays while no enabled pack has it (E16c3).
+    // A step that names a pack action stays while no enabled pack has it (E16c3); an inline step
+    // runs no action, so it has no action id to lose.
     responseAction->steps.erase(
         std::remove_if( responseAction->steps.begin(), responseAction->steps.end(),
                         []( const ResponseActionStep& step ) {
-                            return step.actionId < 0 && step.packAction.isEmpty();
+                            return !step.isInline() && step.actionId < 0
+                                   && step.packAction.isEmpty();
                         } ),
         responseAction->steps.end() );
 
-    if ( responseAction->steps.isEmpty() && responseAction->hasActionId
-         && responseAction->actionId >= 0 ) {
+    const auto hasActionStep
+        = std::any_of( responseAction->steps.cbegin(), responseAction->steps.cend(),
+                       []( const ResponseActionStep& step ) { return !step.isInline(); } );
+    if ( !hasActionStep && responseAction->hasActionId && responseAction->actionId >= 0 ) {
         responseAction->steps.push_back( { responseAction->actionId, 0 } );
     }
 
-    if ( !responseAction->steps.isEmpty() ) {
-        responseAction->hasActionId = true;
-        responseAction->actionId = responseAction->steps.front().actionId;
-    }
-    else {
-        responseAction->hasActionId = false;
-        responseAction->actionId = -1;
+    // The legacy inline action was sent first, at once, before the steps (#259): it becomes the
+    // first step, so the order is the same.
+    responseAction->steps = effectiveResponseSteps( *responseAction );
+    responseAction->hasInlineAction = false;
+    responseAction->inlineAction = {};
+
+    // Each kind keeps only what it uses, so two equal responses compare and serialize the same.
+    for ( auto& step : responseAction->steps ) {
+        if ( step.isInline() ) {
+            step.actionId = -1;
+            step.parameters.clear();
+            step.packAction.clear();
+        }
+        else {
+            step.inlineAction = {};
+        }
     }
 
-    if ( !responseAction->hasInlineAction ) {
-        responseAction->inlineAction = {};
-    }
+    syncResponseActionId( responseAction );
 }
 
 QString bytesToHexString( const QByteArray& bytes )
@@ -1135,6 +1147,23 @@ bool validateActionDefinition( const ActionDefinition& action, QString* errorMes
     return true;
 }
 
+bool validateResponseInlineStep( const QString& name, const ActionSequence& sequence,
+                                 QString* errorMessage )
+{
+    // An inline step is checked as the inline action always was: an action of its own. The
+    // match's captures (${1}, ${name}, {name}) are substituted when it is sent, so a hex payload
+    // is checked with each placeholder as one byte, not taken for bad hex (Codex review of #277).
+    ActionDefinition inlineAction;
+    inlineAction.name = name;
+    inlineAction.sequence = sequence;
+    if ( inlineAction.sequence.type == ActionSequenceType::HexString ) {
+        static const QRegularExpression placeholder(
+            QStringLiteral( R"(\$\{[^}]+\}|\{[A-Za-z0-9_]+\})" ) );
+        inlineAction.sequence.value.replace( placeholder, QStringLiteral( "00" ) );
+    }
+    return validateActionDefinition( inlineAction, errorMessage );
+}
+
 bool validateResponseDefinition( const ResponseDefinition& response, QString* errorMessage )
 {
     if ( response.name.trimmed().isEmpty() ) {
@@ -1155,10 +1184,11 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
         }
     }
 
-    for ( const auto& step : response.response.steps ) {
+    const auto steps = effectiveResponseSteps( response.response );
+    for ( const auto& step : steps ) {
         // A step that names a configuration pack's action no enabled pack has runs nothing
         // (E16c3); the actions manager says which.
-        if ( step.actionId < 0 && step.packAction.isEmpty() ) {
+        if ( !step.isInline() && step.actionId < 0 && step.packAction.isEmpty() ) {
             setError( errorMessage, QStringLiteral( "Response linked action id is invalid." ) );
             return false;
         }
@@ -1167,26 +1197,21 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
                       QStringLiteral( "Response linked action delay must be non-negative." ) );
             return false;
         }
-    }
-
-    if ( response.response.hasInlineAction ) {
-        ActionDefinition inlineAction;
-        inlineAction.name = response.name;
-        inlineAction.sequence = response.response.inlineAction;
-        if ( !validateActionDefinition( inlineAction, errorMessage ) ) {
-            return false;
+        if ( step.isInline() ) {
+            if ( !validateResponseInlineStep( response.name, step.inlineAction, errorMessage ) ) {
+                return false;
+            }
         }
     }
 
-    const auto hasLinkedSteps = !response.response.steps.isEmpty()
-                                || ( response.response.hasActionId
-                                     && response.response.actionId >= 0 );
+    const auto hasSteps = !steps.isEmpty()
+                          || ( response.response.hasActionId && response.response.actionId >= 0 );
     const auto hasSideEffects = !response.response.comment.isEmpty()
                                 || response.response.linebreak
                                 || response.response.timestamp
                                 || response.response.snapshot
                                 || response.response.stopCommunication;
-    if ( !hasLinkedSteps && !response.response.hasInlineAction && !hasSideEffects ) {
+    if ( !hasSteps && !hasSideEffects ) {
         setError( errorMessage,
                   QStringLiteral( "Response must perform at least one action or side effect." ) );
         return false;
@@ -1208,6 +1233,66 @@ void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses )
         }
     }
     normalizeResponseOrderValues( responses );
+}
+
+QString responseStepKindToString( ResponseStepKind kind )
+{
+    return kind == ResponseStepKind::Inline ? QStringLiteral( "inline" )
+                                            : QStringLiteral( "action" );
+}
+
+ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
+{
+    const auto normalized = text.trimmed().toLower();
+    const bool inlineKind = normalized == QLatin1String( "inline" );
+    if ( ok != nullptr ) {
+        *ok = inlineKind || normalized == QLatin1String( "action" );
+    }
+    return inlineKind ? ResponseStepKind::Inline : ResponseStepKind::Action;
+}
+
+QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefinition& response )
+{
+    if ( !response.hasInlineAction ) {
+        return response.steps;
+    }
+    QVector<ResponseActionStep> steps;
+    steps.reserve( response.steps.size() + 1 );
+    ResponseActionStep inlineStep;
+    inlineStep.kind = ResponseStepKind::Inline;
+    inlineStep.inlineAction = response.inlineAction;
+    steps.push_back( inlineStep );
+    steps.append( response.steps );
+    return steps;
+}
+
+void syncResponseActionId( ResponseActionDefinition* response )
+{
+    if ( response == nullptr ) {
+        return;
+    }
+    const auto first
+        = std::find_if( response->steps.cbegin(), response->steps.cend(),
+                        []( const ResponseActionStep& step ) { return !step.isInline(); } );
+    response->hasActionId = first != response->steps.cend();
+    response->actionId = response->hasActionId ? first->actionId : -1;
+}
+
+bool responseNeedsStepKinds( const ResponseDefinition& response )
+{
+    const auto steps = effectiveResponseSteps( response.response );
+    for ( qsizetype index = 0; index < steps.size(); ++index ) {
+        const auto& step = steps.at( index );
+        if ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int actionsFileVersionFor( const QVector<ResponseDefinition>& responses )
+{
+    return std::any_of( responses.cbegin(), responses.cend(), responseNeedsStepKinds ) ? 5 : 4;
 }
 
 QVariantMap actionDefinitionToVariantMap( const ActionDefinition& action )
@@ -1292,15 +1377,49 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     match.insert( QStringLiteral( "type" ), responseMatchTypeToString( response.match.type ) );
     match.insert( QStringLiteral( "value" ), response.match.value );
 
+    const auto sequenceMap = []( const ActionSequence& sequence ) {
+        QVariantMap map;
+        map.insert( QStringLiteral( "type" ), actionSequenceTypeToString( sequence.type ) );
+        map.insert( QStringLiteral( "value" ), sequence.value );
+        return map;
+    };
+
+    // A response older CILogg can read is written as it reads it (#259): its only inline step,
+    // if any, first and without a delay, as "action", and steps without a kind. Any other is
+    // written with each step's kind (an actions file of version 5).
+    auto allSteps = effectiveResponseSteps( response.response );
+    const bool withKinds = responseNeedsStepKinds( response );
+    // A value with a flag, not std::optional: GCC 12 and 14 report maybe-uninitialized when such
+    // an optional of a struct is copied (-Werror).
+    bool hasLegacyInline = false;
+    ActionSequence legacyInline;
+    if ( !withKinds && !allSteps.isEmpty() && allSteps.front().isInline() ) {
+        hasLegacyInline = true;
+        legacyInline = allSteps.front().inlineAction;
+        allSteps.removeFirst();
+    }
+    const bool hasInlineStep
+        = hasLegacyInline
+          || std::any_of( allSteps.cbegin(), allSteps.cend(),
+                          []( const ResponseActionStep& step ) { return step.isInline(); } );
+
     QVariantMap responseAction;
-    if ( response.response.hasActionId && !response.response.hasInlineAction ) {
+    if ( response.response.hasActionId && !hasInlineStep ) {
         responseAction.insert( QStringLiteral( "action_id" ), response.response.actionId );
     }
     QVariantList steps;
-    for ( const auto& step : response.response.steps ) {
+    for ( const auto& step : allSteps ) {
         QVariantMap stepMap;
-        stepMap.insert( QStringLiteral( "action_id" ), step.actionId );
+        if ( withKinds ) {
+            stepMap.insert( QStringLiteral( "kind" ), responseStepKindToString( step.kind ) );
+        }
         stepMap.insert( QStringLiteral( "delay_ms" ), step.delayMs );
+        if ( step.isInline() ) {
+            stepMap.insert( QStringLiteral( "action" ), sequenceMap( step.inlineAction ) );
+            steps.push_back( stepMap );
+            continue;
+        }
+        stepMap.insert( QStringLiteral( "action_id" ), step.actionId );
         if ( !step.packAction.isEmpty() ) {
             stepMap.insert( QStringLiteral( "pack_action" ), step.packAction );
         }
@@ -1316,12 +1435,8 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     responseAction.insert( QStringLiteral( "snapshot" ), response.response.snapshot );
     responseAction.insert( QStringLiteral( "stop_communication" ),
                            response.response.stopCommunication );
-    if ( response.response.hasInlineAction ) {
-        QVariantMap inlineAction;
-        inlineAction.insert( QStringLiteral( "type" ),
-                             actionSequenceTypeToString( response.response.inlineAction.type ) );
-        inlineAction.insert( QStringLiteral( "value" ), response.response.inlineAction.value );
-        responseAction.insert( QStringLiteral( "action" ), inlineAction );
+    if ( hasLegacyInline ) {
+        responseAction.insert( QStringLiteral( "action" ), sequenceMap( legacyInline ) );
     }
 
     QVariantMap map;
@@ -1478,10 +1593,32 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     for ( const auto& stepValue : stepsList ) {
         const auto stepMap = stepValue.toMap();
         ResponseActionStep step;
-        step.actionId = stepMap.value( QStringLiteral( "action_id" ), -1 ).toInt();
+        // A step without a kind runs a saved action, as before step kinds (#259).
+        bool kindOk = true;
+        if ( stepMap.contains( QStringLiteral( "kind" ) ) ) {
+            step.kind = responseStepKindFromString(
+                stepMap.value( QStringLiteral( "kind" ) ).toString(), &kindOk );
+        }
+        if ( !kindOk ) {
+            setError( errorMessage, QStringLiteral( "Invalid response step kind." ) );
+        }
         step.delayMs = stepMap.value( QStringLiteral( "delay_ms" ), 0 ).toInt();
-        step.parameters = stepMap.value( QStringLiteral( "parameters" ) ).toMap();
-        step.packAction = stepMap.value( QStringLiteral( "pack_action" ) ).toString();
+        if ( step.isInline() ) {
+            const auto sequenceMap = stepMap.value( QStringLiteral( "action" ) ).toMap();
+            bool typeOk = false;
+            step.inlineAction.type = actionSequenceTypeFromString(
+                sequenceMap.value( QStringLiteral( "type" ) ).toString(), &typeOk );
+            step.inlineAction.value = sequenceMap.value( QStringLiteral( "value" ) ).toString();
+            if ( !typeOk ) {
+                setError( errorMessage,
+                          QStringLiteral( "Invalid response inline step action type." ) );
+            }
+        }
+        else {
+            step.actionId = stepMap.value( QStringLiteral( "action_id" ), -1 ).toInt();
+            step.parameters = stepMap.value( QStringLiteral( "parameters" ) ).toMap();
+            step.packAction = stepMap.value( QStringLiteral( "pack_action" ) ).toString();
+        }
         response.response.steps.push_back( step );
     }
     response.response.hasInlineAction

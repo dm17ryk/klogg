@@ -81,11 +81,16 @@ def check_output(grep, args, log):
     result = subprocess.run(
         [*command_for(grep), *args, str(log)],
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         check=False,
     )
     if result.returncode != 0:
-        raise RuntimeError(f"{grep} {' '.join(args)} exited with {result.returncode}")
+        # The tail of stderr says why (e.g. a shared library the loader could not find, #293).
+        errors = result.stderr.decode("utf-8", "replace").strip()[-2000:]
+        raise RuntimeError(
+            f"{grep} {' '.join(args)} exited with {result.returncode}"
+            + (f":\n{errors}" if errors else "")
+        )
     return result.stdout.count(b"\n"), hashlib.sha256(result.stdout).hexdigest()
 
 

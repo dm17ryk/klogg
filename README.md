@@ -161,7 +161,7 @@ macOS package from the assets available for that release.
 | Platform | Start here |
 | --- | --- |
 | **Windows** | Use the installer, or extract a portable archive and run `cilogg.exe`. |
-| **Linux** | Choose the matching distribution package or AppImage. Make an AppImage executable before running it: `chmod +x <downloaded-file>.AppImage`. |
+| **Linux** | Choose the matching distribution package or AppImage. Make an AppImage executable before running it: `chmod +x <downloaded-file>.AppImage`. On a headless host, install the [AppImage host libraries](docs/qt-platforms.md#appimage-host-libraries) first. |
 | **macOS** | Open the macOS package and follow the installation instructions included with the release. |
 
 Check each release's notes for supported architectures and runtime requirements.
