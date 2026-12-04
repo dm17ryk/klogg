@@ -46,9 +46,14 @@ class FakeHost:
         klogg.app = fake_app
 
         def run():
-            with mock.patch.dict(sys.modules, {"klogg": klogg}):
-                runpy.run_path(str(DRIVER), run_name="__main__")
-            self.state = "finished"
+            # Like the host: a script that raises ends as failed, not as running.
+            try:
+                with mock.patch.dict(sys.modules, {"klogg": klogg}):
+                    runpy.run_path(str(DRIVER), run_name="__main__")
+                self.state = "finished"
+            except BaseException:
+                self.state = "failed"
+                raise
 
         self.state = "running"
         self.thread = threading.Thread(target=run, daemon=True)
