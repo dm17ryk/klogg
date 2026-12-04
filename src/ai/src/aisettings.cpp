@@ -380,7 +380,9 @@ public:
     void write( const QString& slot, const QByteArray& key, Done done ) override
     {
         inner_->write( slot, key, [ slot, done ]( Status status ) {
-            if ( status.error.isEmpty() ) {
+            // Listed whenever the key was kept, in the store or only for this session (with or
+            // without a warning): a kept key must stay readable.
+            if ( status.error.isEmpty() || status.sessionOnly ) {
                 auto& configuration = configurationForKeys();
                 configuration.setStoredKey( slot, true );
                 configuration.save();
@@ -409,8 +411,10 @@ private:
 
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {
-    static const std::shared_ptr<AiKeyStore> shared = std::make_shared<IndexedAiKeyStore>(
-        std::make_shared<SerializedAiKeyStore>( detail::createPlatformAiKeyStore() ) );
+    // The index sits inside the per-slot queue: it is checked when an operation runs, on the
+    // application thread, after the writes asked for before it have listed their slots.
+    static const std::shared_ptr<AiKeyStore> shared = std::make_shared<SerializedAiKeyStore>(
+        std::make_shared<IndexedAiKeyStore>( detail::createPlatformAiKeyStore() ) );
     return std::make_unique<SharedAiKeyStore>( shared );
 }
 
