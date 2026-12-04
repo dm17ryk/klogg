@@ -703,6 +703,10 @@ TEST_CASE( "ai system key store works without a D-Bus session", "[ai]" )
     }
     auto store = createSystemAiKeyStore();
     const auto slot = QStringLiteral( "local http://127.0.0.1:65000" );
+    // Listed as holding a key, so the read goes to the store itself.
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    configuration.setStoredKey( slot, true );
     std::optional<AiKeyStore::Status> status;
     std::optional<QByteArray> key;
     store->read( slot, [ & ]( std::optional<QByteArray> read, AiKeyStore::Status s ) {
@@ -725,8 +729,33 @@ TEST_CASE( "ai system key store works without a D-Bus session", "[ai]" )
         CHECK( status->error.isEmpty() );
     }
     CHECK( status->sessionOnly );
+    configuration.setStoredKey( slot, false );
 }
 #endif
+
+TEST_CASE( "ai system key store does not ask the credential store for a slot without a key", "[ai]" )
+{
+    // A local endpoint without a key must not open a keychain or wallet: the read answers at
+    // once, with no key and no error, without a job in the credential store.
+    auto store = createSystemAiKeyStore();
+    const auto slot = QStringLiteral( "local http://127.0.0.1:65001" );
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    REQUIRE_FALSE( configuration.hasStoredKey( slot ) );
+    bool answered = false;
+    store->read( slot, [ & ]( std::optional<QByteArray> key, AiKeyStore::Status status ) {
+        answered = true;
+        CHECK_FALSE( key.has_value() );
+        CHECK( status.error.isEmpty() );
+    } );
+    CHECK( answered ); // synchronously: nothing was started
+
+    // The list of slots holds names only and survives a save.
+    configuration.setStoredKey( slot, true );
+    CHECK( configuration.hasStoredKey( slot ) );
+    configuration.setStoredKey( slot, false );
+    CHECK_FALSE( configuration.hasStoredKey( slot ) );
+}
 
 TEST_CASE( "ai key store runs the operations on a slot in order", "[ai]" )
 {

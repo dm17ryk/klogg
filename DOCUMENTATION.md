@@ -1016,7 +1016,8 @@ Manager, macOS Keychain, Secret Service or KWallet), never in the settings
 file. A key belongs to the address it was entered for: after you change the
 address, enter the key again (the old key is never sent to the new address).
 If no credential store is available, a key is kept only until *CILogg*
-exits. *Forget stored key* removes it. *Test connection* sends the one-line
+exits. The credential store is opened only for an address you stored a key
+for, so a local endpoint without a key never asks for a keychain or wallet. *Forget stored key* removes it. *Test connection* sends the one-line
 prompt "Reply with the single word OK." and shows the answer or the error.
 
 The timeout and the longest answer (in tokens) apply to every request.

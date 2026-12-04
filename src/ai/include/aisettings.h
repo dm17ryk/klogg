@@ -19,6 +19,15 @@ public:
         settings_ = settings;
     }
 
+    // The key slots (AiKeyStore::slotFor) a key was stored for: names only, never a key. A slot
+    // that is not listed has no key, so the credential store is not asked (no keychain or wallet
+    // prompt for a local endpoint without a key).
+    bool hasStoredKey( const QString& slot ) const
+    {
+        return credentialSlots_.contains( slot );
+    }
+    void setStoredKey( const QString& slot, bool stored );
+
     void saveToStorage( QSettings& settings ) const;
     void retrieveFromStorage( QSettings& settings );
 
@@ -29,6 +38,7 @@ public:
 
 private:
     ProviderSettings settings_;
+    QStringList credentialSlots_;
 };
 
 // API keys in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service
