@@ -114,14 +114,29 @@ struct ResponseMatchDefinition {
     QRegularExpression compiled;
 };
 
+// What a response step sends (#259): a saved action (by its id) or an inline sequence of its own.
+enum class ResponseStepKind { Action, Inline };
+QString responseStepKindToString( ResponseStepKind kind );
+ResponseStepKind responseStepKindFromString( const QString& text, bool* ok = nullptr );
+
 struct ResponseActionStep {
     int actionId = -1;
+    // Counted from the previous step (or from the match for the first step).
     int delayMs = 0;
     QVariantMap parameters{};
     // E16c3: the configuration pack action it runs as "<pack-id>/<local-id>", the same on every
     // PC ("pack_action"); empty for the user's own action. actionId is that action's run-time id
     // here, or none while no enabled pack has it.
     QString packAction{};
+    // An Inline step sends inlineAction (with the match's captures substituted) and has no
+    // action id, parameters or pack action; an Action step ignores inlineAction.
+    ResponseStepKind kind = ResponseStepKind::Action;
+    ActionSequence inlineAction{};
+
+    bool isInline() const
+    {
+        return kind == ResponseStepKind::Inline;
+    }
 };
 
 enum class ResponseParameterBindingSource { Legacy, Literal, Capture, Expression };
@@ -139,9 +154,12 @@ ResponseParameterBinding responseParameterBindingFromVariant( const QVariant& va
 QVariant responseParameterBindingToVariant( const ResponseParameterBinding& binding );
 
 struct ResponseActionDefinition {
+    // These mirror the first Action-kind step (or none) once normalized.
     bool hasActionId = false;
     int actionId = -1;
     QVector<ResponseActionStep> steps;
+    // The legacy inline action ("response.action"): normalization moves it into steps as the
+    // first, Inline-kind step with no delay, so a normalized response has it false (#259).
     bool hasInlineAction = false;
     ActionSequence inlineAction;
     QString comment;
@@ -181,8 +199,23 @@ ActionSequenceResult actionDefinitionToBytesWithParameters( const ActionDefiniti
 bool validateActionDefinition( const ActionDefinition& action, QString* errorMessage = nullptr );
 bool validateResponseDefinition( const ResponseDefinition& response,
                                  QString* errorMessage = nullptr );
+// An inline step's payload, as a response and the step editor check it: capture placeholders
+// (${1}, ${name}, {name}) are allowed in hex, since they are substituted when it is sent.
+bool validateResponseInlineStep( const QString& name, const ActionSequence& sequence,
+                                 QString* errorMessage = nullptr );
 void normalizeActionDefinitions( QVector<ActionDefinition>* actions );
 void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses );
+// The steps a response runs, in order: its steps, after a legacy inline action that is not yet
+// normalized into them (#259).
+QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefinition& response );
+// Sets hasActionId and actionId from the first Action-kind step (none clears them).
+void syncResponseActionId( ResponseActionDefinition* response );
+// Whether the response can only be written with step kinds (actions file version 5): an inline
+// step that is not the first step, a first inline step with a delay, or more than one inline step.
+// Every other response is written in the legacy form older CILogg reads (version 4).
+bool responseNeedsStepKinds( const ResponseDefinition& response );
+// The actions file version for these responses: 5 when one needs step kinds, else 4.
+int actionsFileVersionFor( const QVector<ResponseDefinition>& responses );
 QVariantMap actionDefinitionToVariantMap( const ActionDefinition& action );
 QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response );
 ActionDefinition actionDefinitionFromVariantMap( const QVariantMap& map,

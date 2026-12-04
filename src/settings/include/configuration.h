@@ -40,11 +40,20 @@
 #ifndef KLOGG_CONFIGURATION_H
 #define KLOGG_CONFIGURATION_H
 
-#include <QColor>
-#include <QFont>
 #include <QSettings>
 #include <QSerialPort>
-#include <qcolor.h>
+#include <QString>
+
+// The font, colour and style accessors are defined in configuration_gui.cpp (klogg_settings_gui):
+// the rest of Configuration needs only Qt Core, so the command-line cilogg_grep can use it without
+// loading Qt Gui (#295). GUI code keeps getting <QColor> and <QFont> from this header.
+#ifdef QT_GUI_LIB
+#include <QColor>
+#include <QFont>
+#else
+class QColor;
+class QFont;
+#endif
 #include <string>
 #include <string_view>
 
@@ -342,10 +351,8 @@ class Configuration final : public Persistable<Configuration> {
     {
         return showTabsBarByDefault_;
     }
-    QString style() const
-    {
-        return style_;
-    }
+    // The stored style if this Qt offers it, else the platform default (GUI only).
+    QString style() const;
     void setMainLineNumbersVisible( bool lineNumbersVisible )
     {
         lineNumbersVisibleInMain_ = lineNumbersVisible;
@@ -529,23 +536,11 @@ class Configuration final : public Persistable<Configuration> {
         filteredViewMatchedByColumnChars_ = chars;
     }
 
-    QColor mainSearchBackColor() const
-    {
-        return mainSearchBackColor_;
-    }
-    void setMainSearchBackColor( QColor color )
-    {
-        mainSearchBackColor_ = color;
-    }
+    QColor mainSearchBackColor() const;
+    void setMainSearchBackColor( QColor color );
 
-    QColor qfBackColor() const
-    {
-        return qfBackColor_;
-    }
-    void setQfBackColor( QColor color )
-    {
-        qfBackColor_ = color;
-    }
+    QColor qfBackColor() const;
+    void setQfBackColor( QColor color );
 
     bool qfIgnoreCase() const
     {
@@ -720,7 +715,9 @@ class Configuration final : public Persistable<Configuration> {
 
   private:
     // Configuration settings
-    mutable QFont mainFont_ = { "DejaVu Sans Mono", 10 };
+    // The main font as saved: family and point size (mainFont() builds the QFont).
+    QString mainFontFamily_ = QStringLiteral( "DejaVu Sans Mono" );
+    int mainFontSize_ = 10;
     SearchRegexpType mainRegexpType_ = SearchRegexpType::ExtendedRegexp;
     SearchRegexpType quickfindRegexpType_ = SearchRegexpType::FixedString;
     bool quickfindIncremental_ = true;
@@ -790,8 +787,9 @@ class Configuration final : public Persistable<Configuration> {
     RegexpEngine regexpEngine_ = RegexpEngine::Hyperscan;
     bool useHsCombinationBit_ = false;
 
-    QColor qfBackColor_ = Qt::yellow;
-    QColor mainSearchBackColor_ = Qt::lightGray;
+    // Colours as saved, "#AARRGGBB" (Qt::yellow and Qt::lightGray by default).
+    QString qfBackColor_ = QStringLiteral( "#ffffff00" );
+    QString mainSearchBackColor_ = QStringLiteral( "#ffc0c0c0" );
     bool enableMainSearchHighlight_ = false;
     bool enableMainSearchHighlightVariance_ = false;
     bool filteredViewMatchedByColumn_ = true;

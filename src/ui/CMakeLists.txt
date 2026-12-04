@@ -20,6 +20,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/filteredview.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/matchlabeler.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/panemenuhost.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/viewmenuhost.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/searchbarlayout.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/highlightersdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/highlighteredit.h
@@ -322,6 +323,8 @@ target_link_libraries(
          klogg_ai
          klogg_lab
          klogg_logdata
+         klogg_crash_handler_gui
+         klogg_settings_gui
          klogg_versioncheck
          klogg_karchive
          Qt${QT_VERSION_MAJOR}::Widgets

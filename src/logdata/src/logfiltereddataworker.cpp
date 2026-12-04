@@ -52,8 +52,8 @@
 
 #include "configuration.h"
 #include "crashdumps.h"
+#include "diagnostics.h"
 #include "dispatch_to.h"
-#include "issuereporter.h"
 #include "linetypes.h"
 #include "log.h"
 #include "progress.h"
@@ -471,7 +471,7 @@ void SearchOperation::reportSearchFailure( const QString& operation, const QStri
     request.details = std::move( details );
     request.throwStack = std::move( throwStack );
     request.processDump = true;
-    dispatchToMainThread( [ request ]() { IssueReporter::reportException( request ); } );
+    dispatchToMainThread( [ request ]() { cilogg::diagnostics::reportException( request ); } );
 }
 
 void SearchOperation::doSearch( SearchData& searchData, LineNumber initialLine )

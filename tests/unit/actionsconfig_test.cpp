@@ -1,8 +1,81 @@
 #include <catch2/catch.hpp>
 
+#include <QJsonArray>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+
 #include "actionexpression.h"
 #include "actionsconfig.h"
 #include "actionsconfigparser.h"
+#include "actionsrepository.h"
+
+namespace {
+ResponseActionStep inlineStep( const QString& value, int delayMs,
+                               ActionSequenceType type = ActionSequenceType::String )
+{
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Inline;
+    step.delayMs = delayMs;
+    step.inlineAction.type = type;
+    step.inlineAction.value = value;
+    return step;
+}
+
+// A response whose steps are a saved action, an inline sequence, another saved action and another
+// inline sequence (#259): it needs step kinds.
+ResponseDefinition mixedStepsResponse()
+{
+    ResponseDefinition response;
+    response.id = 21;
+    response.name = QStringLiteral( "mixed" );
+    response.match.value = QStringLiteral( "READY" );
+    ResponseActionStep first{ 1, 0 };
+    first.parameters = QVariantMap{ { "mode", QStringLiteral( "${1}" ) } };
+    response.response.steps = { first, inlineStep( QStringLiteral( "AA 01" ), 50,
+                                                   ActionSequenceType::HexString ),
+                                { 2, 75 }, inlineStep( QStringLiteral( "BYE ${1}" ), 125 ) };
+    response.response.hasActionId = true;
+    response.response.actionId = 1;
+    return response;
+}
+
+void checkMixedSteps( const ResponseActionDefinition& response )
+{
+    REQUIRE( response.steps.size() == 4 );
+    CHECK_FALSE( response.hasInlineAction );
+    CHECK( response.hasActionId );
+    CHECK( response.actionId == 1 );
+    CHECK_FALSE( response.steps.at( 0 ).isInline() );
+    CHECK( response.steps.at( 0 ).actionId == 1 );
+    CHECK( response.steps.at( 0 ).delayMs == 0 );
+    CHECK( response.steps.at( 0 ).parameters.value( "mode" ) == QStringLiteral( "${1}" ) );
+    CHECK( response.steps.at( 1 ).isInline() );
+    CHECK( response.steps.at( 1 ).inlineAction.type == ActionSequenceType::HexString );
+    CHECK( response.steps.at( 1 ).inlineAction.value == QStringLiteral( "AA 01" ) );
+    CHECK( response.steps.at( 1 ).delayMs == 50 );
+    CHECK_FALSE( response.steps.at( 2 ).isInline() );
+    CHECK( response.steps.at( 2 ).actionId == 2 );
+    CHECK( response.steps.at( 2 ).delayMs == 75 );
+    CHECK( response.steps.at( 3 ).isInline() );
+    CHECK( response.steps.at( 3 ).inlineAction.type == ActionSequenceType::String );
+    CHECK( response.steps.at( 3 ).inlineAction.value == QStringLiteral( "BYE ${1}" ) );
+    CHECK( response.steps.at( 3 ).delayMs == 125 );
+}
+
+QVector<ActionDefinition> twoActions()
+{
+    ActionDefinition first;
+    first.id = 1;
+    first.name = QStringLiteral( "first" );
+    first.sequence.value = QStringLiteral( "ONE" );
+    ActionDefinition second = first;
+    second.id = 2;
+    second.name = QStringLiteral( "second" );
+    return { first, second };
+}
+} // namespace
 
 TEST_CASE( "Response definition roundtrips linked action steps", "[actionsconfig]" )
 {
@@ -247,7 +320,7 @@ TEST_CASE( "Action expression limits and frozen registry reject unsafe expansion
     REQUIRE( registrationError.contains( QStringLiteral( "frozen" ) ) );
 }
 
-TEST_CASE( "Actions parser accepts versions 1 3 and 4 and rejects unknown versions",
+TEST_CASE( "Actions parser accepts versions 1 3 4 and 5 and rejects unknown versions",
            "[actionsconfig]" )
 {
     const auto jsonForVersion = []( int version ) {
@@ -258,7 +331,7 @@ TEST_CASE( "Actions parser accepts versions 1 3 and 4 and rejects unknown versio
     };
 
     ActionsConfigParser parser;
-    for ( const auto version : { 1, 3, 4 } ) {
+    for ( const auto version : { 1, 3, 4, 5 } ) {
         const auto parsed = parser.parseJson( jsonForVersion( version ) );
         INFO( "version=" << version << " errors=" << parsed.errors.join( "; " ).toStdString() );
         REQUIRE( parsed.errors.isEmpty() );
@@ -268,9 +341,12 @@ TEST_CASE( "Actions parser accepts versions 1 3 and 4 and rejects unknown versio
                  == ActionParameterPresentation::RadioButtons );
     }
 
-    const auto unsupported = parser.parseJson( jsonForVersion( 2 ) );
-    REQUIRE_FALSE( unsupported.errors.isEmpty() );
-    REQUIRE( unsupported.errors.front().contains( QStringLiteral( "Unsupported" ) ) );
+    for ( const auto version : { 2, 6 } ) {
+        const auto unsupported = parser.parseJson( jsonForVersion( version ) );
+        INFO( "version=" << version );
+        REQUIRE_FALSE( unsupported.errors.isEmpty() );
+        REQUIRE( unsupported.errors.front().contains( QStringLiteral( "Unsupported" ) ) );
+    }
 }
 
 TEST_CASE( "Actions parser accepts expression-only actions", "[actionsconfig]" )
@@ -349,4 +425,248 @@ TEST_CASE( "Expression-only actions roundtrip without an empty sequence", "[acti
     REQUIRE( errorMessage.isEmpty() );
     REQUIRE( restored.sequence.value.isEmpty() );
     REQUIRE( restored.expression == action.expression );
+}
+
+TEST_CASE( "Mixed saved-action and inline response steps roundtrip through variant maps (#259)",
+           "[actionsconfig][actions]" )
+{
+    const auto response = mixedStepsResponse();
+    CHECK( responseNeedsStepKinds( response ) );
+    const auto map = responseDefinitionToVariantMap( response );
+    const auto responseMap = map.value( QStringLiteral( "response" ) ).toMap();
+    // Written with step kinds: no legacy inline action or action id.
+    CHECK_FALSE( responseMap.contains( QStringLiteral( "action" ) ) );
+    CHECK_FALSE( responseMap.contains( QStringLiteral( "action_id" ) ) );
+    const auto steps = responseMap.value( QStringLiteral( "steps" ) ).toList();
+    REQUIRE( steps.size() == 4 );
+    CHECK( steps.at( 0 ).toMap().value( "kind" ) == QStringLiteral( "action" ) );
+    CHECK( steps.at( 1 ).toMap().value( "kind" ) == QStringLiteral( "inline" ) );
+    CHECK_FALSE( steps.at( 1 ).toMap().contains( QStringLiteral( "action_id" ) ) );
+    CHECK( steps.at( 1 ).toMap().value( "action" ).toMap().value( "type" )
+           == QStringLiteral( "hexString" ) );
+
+    QString errorMessage;
+    const auto restored = responseDefinitionFromVariantMap( map, &errorMessage );
+    INFO( errorMessage.toStdString() );
+    REQUIRE( errorMessage.isEmpty() );
+    checkMixedSteps( restored.response );
+}
+
+TEST_CASE( "Actions files are version 5 only when a response needs step kinds (#259)",
+           "[actionsconfig][actions]" )
+{
+    ActionsConfigParser parser;
+    const auto actions = twoActions();
+
+    // Mixed steps: version 5, and the parser reads every step back in order.
+    const auto mixed = ActionsRepository::serialize( actions, { mixedStepsResponse() } );
+    CHECK( QJsonDocument::fromJson( mixed ).object().value( "version" ).toInt() == 5 );
+    const auto parsedMixed = parser.parseJson( mixed );
+    INFO( "errors=" << parsedMixed.errors.join( "; " ).toStdString()
+                    << " warnings=" << parsedMixed.warnings.join( "; " ).toStdString() );
+    REQUIRE( parsedMixed.errors.isEmpty() );
+    REQUIRE( parsedMixed.warnings.isEmpty() );
+    REQUIRE( parsedMixed.responses.size() == 1 );
+    checkMixedSteps( parsedMixed.responses.front().response );
+
+    // One inline step, first and without a delay: the legacy form older CILogg reads, version 4.
+    ResponseDefinition legacy;
+    legacy.id = 22;
+    legacy.name = QStringLiteral( "legacy" );
+    legacy.match.value = QStringLiteral( "READY" );
+    legacy.response.steps = { inlineStep( QStringLiteral( "PING" ), 0 ), { 2, 40 } };
+    CHECK_FALSE( responseNeedsStepKinds( legacy ) );
+    const auto legacyBytes = ActionsRepository::serialize( actions, { legacy } );
+    const auto legacyRoot = QJsonDocument::fromJson( legacyBytes ).object();
+    CHECK( legacyRoot.value( "version" ).toInt() == 4 );
+    const auto legacyRun
+        = legacyRoot.value( "responses" ).toArray().at( 0 ).toObject().value( "response" ).toObject();
+    CHECK( legacyRun.value( "action" ).toObject().value( "value" ).toString()
+           == QStringLiteral( "PING" ) );
+    const auto legacySteps = legacyRun.value( "steps" ).toArray();
+    REQUIRE( legacySteps.size() == 1 );
+    CHECK_FALSE( legacySteps.at( 0 ).toObject().contains( "kind" ) );
+    CHECK( legacySteps.at( 0 ).toObject().value( "action_id" ).toInt() == 2 );
+    const auto parsedLegacy = parser.parseJson( legacyBytes );
+    REQUIRE( parsedLegacy.errors.isEmpty() );
+    REQUIRE( parsedLegacy.warnings.isEmpty() );
+    REQUIRE( parsedLegacy.responses.size() == 1 );
+    const auto& legacyBack = parsedLegacy.responses.front().response;
+    REQUIRE( legacyBack.steps.size() == 2 );
+    CHECK( legacyBack.steps.at( 0 ).isInline() );
+    CHECK( legacyBack.steps.at( 0 ).inlineAction.value == QStringLiteral( "PING" ) );
+    CHECK( legacyBack.steps.at( 1 ).actionId == 2 );
+    CHECK( legacyBack.steps.at( 1 ).delayMs == 40 );
+
+    // A first inline step with a delay, or a second one, needs step kinds.
+    auto delayed = legacy;
+    delayed.response.steps.front().delayMs = 10;
+    CHECK( responseNeedsStepKinds( delayed ) );
+    auto twoInline = legacy;
+    twoInline.response.steps.push_back( inlineStep( QStringLiteral( "PONG" ), 0 ) );
+    CHECK( responseNeedsStepKinds( twoInline ) );
+    CHECK( actionsFileVersionFor( { legacy } ) == 4 );
+    CHECK( actionsFileVersionFor( { legacy, delayed } ) == 5 );
+}
+
+TEST_CASE( "A legacy response inline action loads as the first inline step (#259)",
+           "[actionsconfig][actions]" )
+{
+    const QByteArray payload = R"JSON({"version":4,
+        "actions":[{"id":2,"enabled":true,"hidden":false,"name":"second","sequence":{"type":"string","value":"TWO"}}],
+        "responses":[{"id":5,"enabled":true,"hidden":false,"name":"legacy",
+                      "match":{"type":"string","value":"READY"},
+                      "response":{"action":{"type":"string","value":"FIRST"},
+                                  "steps":[{"action_id":2,"delay_ms":30}]}}]})JSON";
+
+    ActionsConfigParser parser;
+    const auto parsed = parser.parseJson( payload );
+    REQUIRE( parsed.errors.isEmpty() );
+    REQUIRE( parsed.warnings.isEmpty() );
+    REQUIRE( parsed.responses.size() == 1 );
+    const auto& run = parsed.responses.front().response;
+    CHECK_FALSE( run.hasInlineAction );
+    CHECK( run.inlineAction.value.isEmpty() );
+    REQUIRE( run.steps.size() == 2 );
+    CHECK( run.steps.at( 0 ).isInline() );
+    CHECK( run.steps.at( 0 ).delayMs == 0 );
+    CHECK( run.steps.at( 0 ).inlineAction.value == QStringLiteral( "FIRST" ) );
+    CHECK_FALSE( run.steps.at( 1 ).isInline() );
+    CHECK( run.steps.at( 1 ).actionId == 2 );
+    CHECK( run.steps.at( 1 ).delayMs == 30 );
+    // The action id mirrors the first saved-action step.
+    CHECK( run.hasActionId );
+    CHECK( run.actionId == 2 );
+
+    // The Commander path reads the same legacy form.
+    const QVariantMap legacyRun{
+        { "action", QVariantMap{ { "type", "string" }, { "value", "FIRST" } } },
+        { "steps", QVariantList{ QVariantMap{ { "action_id", 2 }, { "delay_ms", 30 } } } } };
+    const QVariantMap map{ { "id", 5 },
+                           { "name", "legacy" },
+                           { "match", QVariantMap{ { "type", "string" }, { "value", "READY" } } },
+                           { "response", legacyRun } };
+    QString errorMessage;
+    const auto fromMap = responseDefinitionFromVariantMap( map, &errorMessage );
+    REQUIRE( errorMessage.isEmpty() );
+    REQUIRE( fromMap.response.steps.size() == 2 );
+    CHECK( fromMap.response.steps.at( 0 ).isInline() );
+    CHECK( fromMap.response.steps.at( 1 ).actionId == 2 );
+}
+
+TEST_CASE( "Inline response steps are validated like the inline action (#259)",
+           "[actionsconfig][actions]" )
+{
+    ResponseDefinition response;
+    response.name = QStringLiteral( "inline only" );
+    response.match.value = QStringLiteral( "READY" );
+    response.response.steps = { inlineStep( QStringLiteral( "OK" ), 0 ) };
+    QString errorMessage;
+    CHECK( validateResponseDefinition( response, &errorMessage ) );
+
+    response.response.steps = { inlineStep( QStringLiteral( "  " ), 0 ) };
+    CHECK_FALSE( validateResponseDefinition( response, &errorMessage ) );
+    CHECK( errorMessage.contains( "sequence" ) );
+
+    response.response.steps = { inlineStep( QStringLiteral( "OK" ), -5 ) };
+    CHECK_FALSE( validateResponseDefinition( response, &errorMessage ) );
+    CHECK( errorMessage.contains( "delay" ) );
+
+    // A step kind the Commander path does not know is refused.
+    const QVariantMap badStep{ { "kind", "script" }, { "action_id", 1 } };
+    const QVariantMap map{ { "id", 5 },
+                           { "name", "bad kind" },
+                           { "match", QVariantMap{ { "type", "string" }, { "value", "READY" } } },
+                           { "response", QVariantMap{ { "steps", QVariantList{ badStep } } } } };
+    errorMessage.clear();
+    responseDefinitionFromVariantMap( map, &errorMessage );
+    CHECK_FALSE( errorMessage.isEmpty() );
+}
+
+TEST_CASE( "A hex inline step may hold capture placeholders", "[actionsconfig][responses]" )
+{
+    // Codex review of #277: the captures are substituted when it is sent, so validation does not
+    // take ${1}, ${name} or {name} for bad hex; real bad hex is still refused.
+    ResponseDefinition response;
+    response.id = 1;
+    response.name = QStringLiteral( "Hex with captures" );
+    response.match.value = QStringLiteral( "boot" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Inline;
+    step.inlineAction.type = ActionSequenceType::HexString;
+    step.inlineAction.value = QStringLiteral( "AA ${1} {name} ${len} BB" );
+    response.response.steps = { step };
+    QString error;
+    CHECK( validateResponseDefinition( response, &error ) );
+    CHECK( error.isEmpty() );
+    response.response.steps[ 0 ].inlineAction.value = QStringLiteral( "AA ZZ ${1}" );
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    // The step editor checks a step the same way.
+    ActionSequence sequence;
+    sequence.type = ActionSequenceType::HexString;
+    sequence.value = QStringLiteral( "01 ${1} {len}" );
+    CHECK( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
+    sequence.value = QStringLiteral( "0G" );
+    CHECK_FALSE( validateResponseInlineStep( QStringLiteral( "Step" ), sequence, &error ) );
+}
+
+TEST_CASE( "The public schema accepts capture placeholders in a response's hex payload",
+           "[actionsconfig][responses]" )
+{
+    // Local Codex review of #277: an inline step's hex may hold ${1}, ${name} or {name}, which
+    // CILogg accepts, so the schema accepts them too (only for responses: a saved action's hex
+    // is plain).
+    QFile file( QStringLiteral( CILOGG_ACTIONS_SCHEMA_PATH ) );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto defs = QJsonDocument::fromJson( file.readAll() ).object().value( "$defs" ).toObject();
+    const QRegularExpression responseHex(
+        defs.value( "responseHexString" ).toObject().value( "pattern" ).toString() );
+    REQUIRE( responseHex.isValid() );
+    CHECK( responseHex.match( "AA ${1} {name} BB" ).hasMatch() );
+    CHECK( responseHex.match( "AA BB" ).hasMatch() );
+    CHECK_FALSE( responseHex.match( "AA ZZ" ).hasMatch() );
+    // Every form the decoder reads (Codex review of #277): an odd digit count, 0x, _ between
+    // bytes; nothing but 0x, or no digit at all, is not hex.
+    for ( const auto* accepted : { "ABC", "0x0102", "01_02", "A${1}", "  01 02  " } ) {
+        INFO( accepted );
+        CHECK( responseHex.match( QString::fromLatin1( accepted ) ).hasMatch() );
+    }
+    for ( const auto* refused : { "0x", "", "  ", "__", "0xZZ" } ) {
+        INFO( refused );
+        CHECK_FALSE( responseHex.match( QString::fromLatin1( refused ) ).hasMatch() );
+    }
+    const QRegularExpression plainHex(
+        defs.value( "hexString" ).toObject().value( "pattern" ).toString() );
+    CHECK_FALSE( plainHex.match( "AA ${1}" ).hasMatch() );
+    // Both a step's inline payload and the legacy inline action use the response form.
+    CHECK( defs.value( "responseStep" ).toObject().value( "properties" ).toObject().value( "action" )
+               .toObject().value( "$ref" ).toString()
+           == "#/$defs/responseSequence" );
+    CHECK( defs.value( "responseInstruction" ).toObject().value( "properties" ).toObject()
+               .value( "action" ).toObject().value( "$ref" ).toString()
+           == "#/$defs/responseSequence" );
+}
+
+TEST_CASE( "An actions file that says it is older than version 5 may not hold inline steps",
+           "[actionsconfig][responses]" )
+{
+    // Codex review of #277: version 5 is what keeps an older CILogg from reading an inline step
+    // as nothing, so a file declaring 1, 3 or 4 with one is refused; without a version it is read
+    // as current.
+    const auto file = []( const QString& version ) {
+        return QStringLiteral( R"({ %1 "actions": [],
+            "responses": [ { "id": 1, "name": "r", "match": { "type": "string", "value": "boot" },
+                             "response": { "steps": [ { "kind": "inline", "delay_ms": 0,
+                                 "action": { "type": "string", "value": "ping" } } ] } } ] })" )
+            .arg( version )
+            .toUtf8();
+    };
+    for ( const auto* older : { "\"version\": 1,", "\"version\": 3,", "\"version\": 4," } ) {
+        INFO( older );
+        const auto parsed = ActionsConfigParser().parseJson( file( QString::fromLatin1( older ) ) );
+        REQUIRE( !parsed.errors.isEmpty() );
+        CHECK( parsed.errors.first().contains( "version 5" ) );
+    }
+    CHECK( ActionsConfigParser().parseJson( file( "\"version\": 5," ) ).errors.isEmpty() );
+    CHECK( ActionsConfigParser().parseJson( file( QString() ) ).errors.isEmpty() );
 }

@@ -72,6 +72,7 @@
 #include "signalmux.h"
 #include "tabbedcrawlerwidget.h"
 #include "tabbedscratchpad.h"
+#include "viewmenuhost.h"
 class RegexLabDock;
 class PreviewDecoderSettingsDialog;
 class ValueCountDock;
@@ -93,7 +94,10 @@ struct SerialCaptureSettings;
 
 // Main window of the application, creates menus, toolbar and
 // the CrawlerWidget
-class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHost {
+class MainWindow : public QMainWindow,
+                   public PaneMenuHost,
+                   public PluginMenuHost,
+                   public ViewMenuHost {
     Q_OBJECT
 
   public:
@@ -102,6 +106,8 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
 
     // The pane commands in the context menu of a log view.
     void populatePaneMenu( QMenu& menu, QWidget* origin ) override;
+    // Issue #292: the View menu settings in the context menu of a log view.
+    ViewToggles viewToggles( QWidget* origin, bool filteredView ) override;
     // E17b: the plugin entries of a log view's context menu (location `log`).
     bool hasPluginLogEntries() const override;
     QList<QAction*> addPluginLogEntries( QMenu& menu, QAction* before, QWidget* origin,

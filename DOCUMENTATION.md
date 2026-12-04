@@ -110,6 +110,21 @@ The response editor links an incoming match to a sequence of actions and delays:
 
 [![Response editor showing a Gateway ready trigger and linked action steps](docs/images/response-editor-showcase.jpg)](docs/images/response-editor-showcase.jpg)
 
+Each step of a response is either a **Saved action** (an action of the Actions window, with its
+parameter bindings) or an **Inline action** (a string or hex sequence typed in the step itself,
+with `${name}` and `${1}` replaced by the match's captures). Steps of both kinds mix in any order,
+and each has its own delay, counted from the previous step. **Add** in the response editor works
+even before any action exists: such a step can only be inline. A response that cannot run every
+step (a saved action is gone, or its pack is disabled) sends nothing, its inline steps included.
+
+In the actions JSON (`response.steps`, Commander, CLI `--json-file`, MCP and Python) a step is
+`{"kind": "action", "action_id": 3, "delay_ms": 100}` (no `kind` means `action`) or
+`{"kind": "inline", "action": {"type": "string", "value": "PING\r\n"}, "delay_ms": 250}`. The older
+`response.action` (one inline action, sent first) still loads, as the first inline step with no
+delay. A response whose only inline step is that first step is still written in the older form, in
+an actions file of `version` 4 that older CILogg reads; a file with any other inline step is written
+as `version` 5.
+
 - [Commander and serial workflows](README.md#commander-automation)
 - [Routing actions across multiple serial tabs](docs/multiple-action-tabs.md)
 - [Automatic response controls and counters](docs/automatic-responses.md)
