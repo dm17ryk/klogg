@@ -1870,6 +1870,16 @@ void PreviewMessageTab::presentResult( const QVariantMap& result )
     const auto fallback = result.value( "fallbackReason" ).toString();
     if ( !fallback.isEmpty() )
         status += tr( " - fallback: %1" ).arg( fallback );
+    // Why TShark/Lua failed: the stage, its times and what TShark said, all of it in the tooltip
+    // (#268).
+    const auto engineLine = PreviewService::engineDetailLine( result );
+    if ( !engineLine.isEmpty() )
+        status += " - " + engineLine;
+    const auto engineDiagnostics = PreviewService::engineDiagnostics( result );
+    status_->setToolTip( engineDiagnostics.isEmpty()
+                             ? QString{}
+                             : QStringLiteral( "<pre>%1</pre>" )
+                                   .arg( engineDiagnostics.toHtmlEscaped() ) );
     if ( engine )
         status += tr( " - decoded-buffer offsets; source mapping unavailable" );
     status_->setText( status );
