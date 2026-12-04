@@ -62,6 +62,7 @@ private:
     std::unique_ptr<cilogg::ai::AiProvider> testProvider_;
     cilogg::ai::Cancel cancelTest_;
     bool testPending_ = false;
+    bool testResultShown_ = false; // a finished test's result is on display
     quint64 keyReadGeneration_[ 2 ] = { 0, 0 }; // cloud, local
     quint64 testGeneration_ = 0;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>( true );
