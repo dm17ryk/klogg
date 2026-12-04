@@ -133,7 +133,18 @@ void AiConfiguration::saveToStorage( QSettings& settings ) const
     }
     settings.setValue( QStringLiteral( "redactionRules" ),
                        QString::fromUtf8( QJsonDocument( rules ).toJson( QJsonDocument::Compact ) ) );
+    settings.setValue( QStringLiteral( "credentialSlots" ), credentialSlots_ );
     settings.endGroup();
+}
+
+void AiConfiguration::setStoredKey( const QString& slot, bool stored )
+{
+    if ( stored && !credentialSlots_.contains( slot ) ) {
+        credentialSlots_.append( slot );
+    }
+    else if ( !stored ) {
+        credentialSlots_.removeAll( slot );
+    }
 }
 
 void AiConfiguration::retrieveFromStorage( QSettings& settings )
@@ -182,6 +193,7 @@ void AiConfiguration::retrieveFromStorage( QSettings& settings )
                   object.value( QStringLiteral( "enabled" ) ).toBool( true ) } );
         }
     }
+    credentialSlots_ = settings.value( QStringLiteral( "credentialSlots" ) ).toStringList();
     settings.endGroup();
     settings_ = loaded;
     askSettings_ = ask;
@@ -373,10 +385,63 @@ private:
 };
 } // namespace
 
+namespace {
+AiConfiguration& configurationForKeys()
+{
+    return AiConfiguration::isInitialized() ? AiConfiguration::get() : AiConfiguration::getSynced();
+}
+
+// Asks the credential store only for slots a key was stored for (AiConfiguration keeps their
+// names): reading a slot without one answers at once, so a local endpoint without a key never
+// opens a keychain or wallet (which may prompt, or block when it cannot prompt).
+class IndexedAiKeyStore final : public AiKeyStore {
+public:
+    explicit IndexedAiKeyStore( std::shared_ptr<AiKeyStore> inner )
+        : inner_( std::move( inner ) )
+    {
+    }
+    void read( const QString& slot, ReadDone done ) override
+    {
+        if ( !configurationForKeys().hasStoredKey( slot ) ) {
+            done( std::nullopt, {} );
+            return;
+        }
+        inner_->read( slot, std::move( done ) );
+    }
+    void write( const QString& slot, const QByteArray& key, Done done ) override
+    {
+        inner_->write( slot, key, [ slot, done ]( Status status ) {
+            if ( status.error.isEmpty() ) {
+                auto& configuration = configurationForKeys();
+                configuration.setStoredKey( slot, true );
+                configuration.save();
+            }
+            done( status );
+        } );
+    }
+    void remove( const QString& slot, Done done ) override
+    {
+        inner_->remove( slot, [ slot, done ]( Status status ) {
+            // Only a removal that reached the store forgets the slot: a key that may still be
+            // stored stays listed, so it can be removed later.
+            if ( status.error.isEmpty() ) {
+                auto& configuration = configurationForKeys();
+                configuration.setStoredKey( slot, false );
+                configuration.save();
+            }
+            done( status );
+        } );
+    }
+
+private:
+    std::shared_ptr<AiKeyStore> inner_;
+};
+} // namespace
+
 std::unique_ptr<AiKeyStore> createSystemAiKeyStore()
 {
-    static const std::shared_ptr<AiKeyStore> shared
-        = std::make_shared<SerializedAiKeyStore>( detail::createPlatformAiKeyStore() );
+    static const std::shared_ptr<AiKeyStore> shared = std::make_shared<IndexedAiKeyStore>(
+        std::make_shared<SerializedAiKeyStore>( detail::createPlatformAiKeyStore() ) );
     return std::make_unique<SharedAiKeyStore>( shared );
 }
 
