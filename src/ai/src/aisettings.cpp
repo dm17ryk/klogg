@@ -28,12 +28,14 @@ QString withoutAuthorityUserInfo( const QString& text )
             queryStart = found;
         }
     }
-    // Only a "//" with nothing but a scheme before it (no '/' or '@') opens the authority: one
-    // later in a path ("host/v1//models") does not.
+    // Only a "//" with nothing or a scheme before it ("http:", a mistyped "https :") opens the
+    // authority: one later in a path ("host/v1//models") or inside a password ("bob:p//w@host")
+    // does not.
+    static const QRegularExpression schemeOnly( QStringLiteral( "^[A-Za-z][A-Za-z0-9+. -]*:$" ) );
     const auto slashes = text.left( queryStart ).indexOf( QLatin1String( "//" ) );
     const auto prefix = slashes < 0 ? QString{} : text.left( slashes );
-    const bool marksAuthority = slashes >= 0 && !prefix.contains( QLatin1Char( '/' ) )
-                                && !prefix.contains( QLatin1Char( '@' ) );
+    const bool marksAuthority
+        = slashes >= 0 && ( prefix.isEmpty() || schemeOnly.match( prefix ).hasMatch() );
     const qsizetype authorityStart = marksAuthority ? slashes + 2 : 0;
     auto authorityEnd = queryStart;
     const auto pathStart = text.indexOf( QLatin1Char( '/' ), authorityStart );
@@ -70,8 +72,30 @@ QString urlWithoutUserInfo( const QString& text )
     static const QRegularExpression afterScheme(
         QStringLiteral( "^([A-Za-z][A-Za-z0-9+. -]*:/+|//)[^/@]*@" ) );
     head.replace( afterScheme, QStringLiteral( "\\1" ) );
-    // Nothing after the authority is touched: a path such as "/models/llama3:8b@q4" stays.
-    return head + stripped.mid( queryStart );
+    const auto result = head + stripped.mid( queryStart );
+    // A well-formed URL with a host and no user info keeps every '@' it has: they are in its
+    // path or query ("/models/llama3:8b@q4", "?next=a@b").
+    if ( !result.contains( QLatin1Char( '@' ) ) ) {
+        return result;
+    }
+    const QUrl parsed( result, QUrl::StrictMode );
+    if ( parsed.isValid() && !parsed.host().isEmpty() && parsed.userInfo().isEmpty() ) {
+        return result;
+    }
+    // Only a ':' before the '@' can separate a password; a text that is only a path or a
+    // query ("/v1/user@name", "?contact=a@b") has no user info.
+    const auto lastAt = result.lastIndexOf( QLatin1Char( '@' ) );
+    if ( result.startsWith( QLatin1Char( '/' ) ) || result.startsWith( QLatin1Char( '?' ) )
+         || result.startsWith( QLatin1Char( '#' ) )
+         || !result.left( lastAt ).contains( QLatin1Char( ':' ) ) ) {
+        return result;
+    }
+    // Any other text with an '@' after a ':' is not a usable address, and its user info cannot
+    // be told apart (a password with an unencoded '/', '?' or '#'): keep a leading scheme and
+    // drop everything through the last '@', rather than keep a password.
+    static const QRegularExpression schemePrefix(
+        QStringLiteral( "^[A-Za-z][A-Za-z0-9+. -]*:/*" ) );
+    return schemePrefix.match( result ).captured( 0 ) + result.mid( lastAt + 1 );
 }
 
 void AiConfiguration::saveToStorage( QSettings& settings ) const
