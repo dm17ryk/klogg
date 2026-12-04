@@ -644,6 +644,9 @@ private:
     // Mirrors the window's View menu settings in the context menu, or hides the entries outside
     // a window that has them.
     void updateViewToggleEntries();
+    // Asks the window for the actions behind those entries; the window makes this view's tab
+    // the current one.
+    void resolveViewToggleSources();
 
     void considerMouseHovering( int xPos, int yPos );
 

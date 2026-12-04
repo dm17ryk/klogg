@@ -2606,6 +2606,10 @@ void AbstractLogView::createMenu()
         entry->setCheckable( true );
         entry->setVisible( false );
         connect( entry, &QAction::triggered, this, [ this, source ]( bool checked ) {
+            // The menu runs a nested event loop: another tab may have become the current one
+            // meanwhile (a Commander request, a new COM tab), so this view's tab is made current
+            // again before the window's per-tab action is triggered.
+            resolveViewToggleSources();
             const QPointer<QAction> target = this->*source;
             if ( target && target->isEnabled() && target->isChecked() != checked ) {
                 target->trigger();
@@ -2719,11 +2723,8 @@ QString AbstractLogView::pluginLinesText( const QList<QPair<qint64, qint64>>& fi
     return lines.join( QLatin1Char( '\n' ) );
 }
 
-void AbstractLogView::updateViewToggleEntries()
+void AbstractLogView::resolveViewToggleSources()
 {
-    if ( wrapTextEntry_ == nullptr ) {
-        return;
-    }
     ViewMenuHost::ViewToggles sources;
     if ( auto* host = dynamic_cast<ViewMenuHost*>( window() ) ) {
         sources = host->viewToggles( this, pluginViewKind() == QLatin1String( "filtered" ) );
@@ -2731,6 +2732,15 @@ void AbstractLogView::updateViewToggleEntries()
     wrapTextSource_ = sources.textWrap;
     lineNumbersSource_ = sources.lineNumbers;
     followSource_ = sources.follow;
+}
+
+void AbstractLogView::updateViewToggleEntries()
+{
+    if ( wrapTextEntry_ == nullptr ) {
+        return;
+    }
+    resolveViewToggleSources();
+    const ViewMenuHost::ViewToggles sources{ wrapTextSource_, lineNumbersSource_, followSource_ };
 
     // The label of the entry, with the shortcut of the window's action in the shortcut column
     // (text after a tab); the entry itself has no shortcut, so the key stays the window's.

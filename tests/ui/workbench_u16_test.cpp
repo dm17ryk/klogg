@@ -1209,8 +1209,10 @@ struct ViewToggleEntry {
     QString text;
 };
 
-// Right-clicks `view`, reads the entry `name` of its context menu and, with `pick`, picks it.
-ViewToggleEntry useViewToggle( AbstractLogView* view, const QString& name, bool pick )
+// Right-clicks `view`, reads the entry `name` of its context menu and, with `pick`, picks it;
+// `beforePick` runs while the menu is open, just before the pick.
+ViewToggleEntry useViewToggle( AbstractLogView* view, const QString& name, bool pick,
+                               const std::function<void()>& beforePick = {} )
 {
     ViewToggleEntry seen;
     PopupMenuDriver driver( [ & ]( QMenu& menu ) {
@@ -1221,6 +1223,9 @@ ViewToggleEntry useViewToggle( AbstractLogView* view, const QString& name, bool 
         seen = { true, entry->isVisible(), entry->isEnabled(), entry->isChecked(),
                  entry->text() };
         if ( pick ) {
+            if ( beforePick ) {
+                beforePick();
+            }
             entry->trigger();
         }
     } );
@@ -1352,6 +1357,30 @@ TEST_CASE( "view_toggle_context_menu: Wrap text, Show line numbers and Follow fi
         CHECK( textWrap->isChecked() == wrapBefore );
         CHECK( filteredView->isTextWrapEnabled() == wrapBefore );
 
+        // The window itself makes the view's tab the current one (not only the mouse press),
+        // and hands out the actions of the View menu.
+        REQUIRE( fixture.focusTab( other ).ok() );
+        const auto toggles = window.viewToggles( filteredView, true );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( toggles.textWrap == textWrap );
+        CHECK( toggles.lineNumbers == filteredLineNumbers );
+        CHECK( toggles.follow == follow );
+        CHECK( window.viewToggles( mainView, false ).lineNumbers == mainLineNumbers );
+
+        // Another tab becomes the current one while the menu is open (a Commander request, a
+        // new COM tab): the pick still changes the tab the menu was opened on, and only it.
+        auto* otherCrawler = crawlerOf( other );
+        const auto otherWrap = otherCrawler->isTextWrapEnabled();
+        entry = useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true,
+                               [ & ] { static_cast<void>( fixture.focusTab( other ) ); } );
+        CHECK( entry.checked == wrapBefore );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() != wrapBefore; } ) );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( textWrap->isChecked() == !wrapBefore );
+        CHECK( otherCrawler->isTextWrapEnabled() == otherWrap );
+        useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
+
         // Show line numbers: one global setting per view kind, as in the View menu.
         for ( auto* view : { mainView, filteredView } ) {
             auto* source = view == mainView ? mainLineNumbers : filteredLineNumbers;
@@ -1376,9 +1405,17 @@ TEST_CASE( "view_toggle_context_menu: Wrap text, Show line numbers and Follow fi
             CHECK( entry.checked == before );
         }
 
-        // Follow file: the toolbar button's action; the view follows new lines.
+        // Follow file: the toolbar button's action; the view follows new lines. With file
+        // watching off the window disables the action, and the entry shows it disabled.
         REQUIRE( fixture.focusTab( other ).ok() );
         REQUIRE_FALSE( crawler->isFollowEnabled() );
+        follow->setEnabled( false );
+        entry = useViewToggle( mainView, QStringLiteral( "logViewFollowAction" ), true );
+        CHECK_FALSE( entry.enabled );
+        CHECK_FALSE( crawler->isFollowEnabled() );
+        CHECK_FALSE( follow->isChecked() );
+        follow->setEnabled( true );
+        REQUIRE( fixture.focusTab( other ).ok() );
         entry = useViewToggle( filteredView, QStringLiteral( "logViewFollowAction" ), true );
         CHECK( entry.enabled );
         CHECK_FALSE( entry.checked );
