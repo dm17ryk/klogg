@@ -65,7 +65,7 @@ public:
         QObject::connect( job, &QKeychain::Job::finished, [ state, slot, done ]( QKeychain::Job* finished ) {
             const auto error = finished->error();
             if ( error == QKeychain::NoError || error == QKeychain::EntryNotFound ) {
-                state->worked = true;
+                markWorked( state );
             }
             if ( error == QKeychain::NoError ) {
                 auto key = static_cast<QKeychain::ReadPasswordJob*>( finished )->binaryData();
@@ -102,7 +102,7 @@ public:
                               auto copy = key;
                               const auto error = finished->error();
                               if ( error == QKeychain::NoError ) {
-                                  state->worked = true;
+                                  markWorked( state );
                                   state->session.remove( slot, []( Status ) {} );
                                   done( {} );
                               }
@@ -133,7 +133,7 @@ public:
         QObject::connect( job, &QKeychain::Job::finished, [ state, done ]( QKeychain::Job* finished ) {
             const auto error = finished->error();
             if ( error == QKeychain::NoError || error == QKeychain::EntryNotFound ) {
-                state->worked = true;
+                markWorked( state );
                 done( {} );
             }
             else if ( storeUnusable( error ) ) {
@@ -177,10 +177,19 @@ private:
         } );
     }
 
+    // Both are sticky: a failure on one slot and a success on another can arrive in any order.
     static void markLost( const std::shared_ptr<State>& state )
     {
         state->unusable = true;
-        state->lostDuringSession = state->worked;
+        state->lostDuringSession = state->lostDuringSession || state->worked;
+    }
+
+    static void markWorked( const std::shared_ptr<State>& state )
+    {
+        state->worked = true;
+        if ( state->unusable ) {
+            state->lostDuringSession = true; // it worked, and has stopped since
+        }
     }
     static std::shared_ptr<State> processState()
     {
