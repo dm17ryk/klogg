@@ -20,6 +20,7 @@
 #include <functional>
 #include <tuple>
 
+#include "actionsconfigparser.h"
 #include "actionsmanager.h"
 #include "packcanonical.h"
 #include "packmerge.h"
@@ -974,7 +975,64 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
         { "an inline step without an action",
           { QJsonObject{ { "kind", "inline" }, { "delay_ms", 1 } } } },
         { "a step of an unknown kind", { QJsonObject{ { "kind", "script" }, { "action_id", 3 } } } },
+        // Codex review of #277: the inline payload is checked as CILogg reads it.
+        { "an inline step with an empty action",
+          { QJsonObject{ { "kind", "inline" }, { "action", QJsonObject{} } } } },
+        { "an inline step of an unknown type",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "bytes" }, { "value", "01" } } } } } },
+        { "an inline step without a value",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "string" } } } } } },
+        { "an inline step whose action has an unknown property",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "string" },
+                                                  { "value", "x" },
+                                                  { "vlaue", "typo" } } } } } },
+        { "a step with a negative delay",
+          { QJsonObject{ { "kind", "inline" },
+                         { "delay_ms", -5 },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "an inline step whose value is only spaces",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "   " } } } } } },
+        { "an inline step with bad hex",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action", QJsonObject{ { "type", "hexString" }, { "value", "0G" } } } } } },
+        // A step holds only its kind's properties (reviews of #277).
+        { "an action step with an inline action payload",
+          { QJsonObject{ { "kind", "action" },
+                         { "action_id", 3 },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "an action step without a kind but with an inline action payload",
+          { QJsonObject{ { "action_id", 3 },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "a step with an unknown property (a misspelt delay)",
+          { QJsonObject{ { "action_id", 3 }, { "delay", 5 } } } },
+        { "an inline step with an unknown property",
+          { QJsonObject{ { "kind", "inline" },
+                         { "note", "x" },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "an inline step with parameter bindings",
+          { QJsonObject{ { "kind", "inline" },
+                         { "parameters", QJsonObject{ { "x", "1" } } },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "an inline step that also names an action",
+          { QJsonObject{ { "kind", "inline" },
+                         { "action_id", 3 },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
     };
+    // Hex as CILogg reads it is taken: capture placeholders, an odd digit count, "0x", "_"
+    // between bytes; the kind and the type in any case (independent review of #277).
+    for ( const auto* hex : { "AA ${1} {n} BB", "ABC", "0x0102", "01_02", "A${1}" } ) {
+        INFO( hex );
+        CHECK( !packcanonical::fromActions(
+                    withSteps( { QJsonObject{ { "kind", " Inline " },
+                                              { "action", QJsonObject{ { "type", "HEXSTRING" },
+                                                                       { "value", hex } } } } },
+                               5 ) )
+                    .isEmpty() );
+    }
     for ( const auto& [ why, steps ] : bad ) {
         INFO( why );
         QString refused;
@@ -984,6 +1042,11 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
     QString refused;
     CHECK( packcanonical::fromActions( withSteps( mixed, 6 ), &refused ).isEmpty() );
     CHECK( refused.contains( "version" ) );
+    // Inline steps need version 5: a file that says it is older may not hold them (Codex review
+    // of #277).
+    refused.clear();
+    CHECK( packcanonical::fromActions( withSteps( mixed, 4 ), &refused ).isEmpty() );
+    CHECK( refused.contains( "version 5" ) );
 }
 
 TEST_CASE( "Pack actions files take process response steps, and such a pack asks for trust",
@@ -1028,17 +1091,126 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
     CHECK( QJsonDocument::fromJson( packcanonical::toActions( skipOnly ) ).object().value( "version" )
            == 5 );
 
-    // A process step needs its program and names no action.
+    // Every field of a process step is taken, its kind in any case, and the pack also loads as
+    // CILogg reads it (no warning, which would keep the pack from loading).
+    const QJsonObject fullStep{
+        { "kind", " Process " },
+        { "program", "notify" },
+        { "arguments", QJsonArray{ "a", "b c" } },
+        { "working_directory", "/tmp" },
+        { "wait", true },
+        { "timeout_ms", 0 },
+        { "capture", true },
+        { "capture_stderr", true },
+        { "filter", QJsonObject{ { "pattern", "^OK (?<n>\\d)" },
+                                 { "invert", false },
+                                 { "case_insensitive", true },
+                                 { "group", "n" } } },
+        { "stop_on_failure", true },
+        { "delay_ms", 0 } };
+    for ( const auto& group : { QJsonValue( "n" ), QJsonValue( 1 ) } ) {
+        auto step = fullStep;
+        auto filter = step.value( "filter" ).toObject();
+        filter[ "group" ] = group;
+        step[ "filter" ] = filter;
+        const auto full = withSteps( { step }, false );
+        QString why;
+        CHECK( !packcanonical::fromActions( full, &why ).isEmpty() );
+        INFO( why.toStdString() );
+        const auto loaded = ActionsConfigParser().parseJson( full );
+        CHECK( loaded.errors.isEmpty() );
+        CHECK( loaded.warnings.isEmpty() );
+        REQUIRE( loaded.responses.size() == 1 );
+        REQUIRE( loaded.responses.first().response.steps.size() == 1 );
+        CHECK( loaded.responses.first().response.steps.first().isProcess() );
+    }
+
+    // A process step needs its program, names no action and holds only a process step's
+    // properties, each as CILogg reads it (merge of #277 into #259b).
+    const auto process = []( const QJsonObject& extra ) {
+        QJsonObject step{ { "kind", "process" }, { "program", "p" } };
+        for ( auto field = extra.begin(); field != extra.end(); ++field ) {
+            step.insert( field.key(), field.value() );
+        }
+        return QJsonArray{ step };
+    };
     const QVector<std::pair<const char*, QJsonArray>> bad{
         { "a process step without a program", { QJsonObject{ { "kind", "process" } } } },
-        { "a process step with an action",
-          { QJsonObject{ { "kind", "process" }, { "program", "p" }, { "action_id", 3 } } } },
+        { "a process step with a blank program", process( { { "program", "  " } } ) },
+        { "a process step with an action", process( { { "action_id", 3 } } ) },
+        { "a process step with a pack action", process( { { "pack_action", "a/1" } } ) },
+        { "a process step with parameter bindings",
+          process( { { "parameters", QJsonObject{ { "x", "1" } } } } ) },
+        { "a process step with an inline payload",
+          process( { { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } ) },
+        { "a process step with an unknown property", process( { { "timeout", 5 } } ) },
+        { "a process step whose arguments are not a list", process( { { "arguments", "a b" } } ) },
+        { "a process step with an argument that is not text",
+          process( { { "arguments", QJsonArray{ "a", 1 } } } ) },
+        { "a process step whose working directory is not text",
+          process( { { "working_directory", 1 } } ) },
+        { "a process step whose wait is not a boolean", process( { { "wait", "yes" } } ) },
+        { "a process step whose capture is not a boolean", process( { { "capture", 1 } } ) },
+        { "a process step whose stop_on_failure is not a boolean",
+          process( { { "stop_on_failure", "no" } } ) },
+        { "a process step with a negative timeout", process( { { "timeout_ms", -1 } } ) },
+        { "a process step with a fractional timeout", process( { { "timeout_ms", 1.5 } } ) },
+        { "a process step with a negative delay", process( { { "delay_ms", -1 } } ) },
+        { "a process step whose filter is not an object", process( { { "filter", "^OK" } } ) },
+        { "a process step whose filter has an unknown property",
+          process( { { "filter", QJsonObject{ { "regex", "^OK" } } } } ) },
+        { "a process step with an invalid filter pattern",
+          process( { { "filter", QJsonObject{ { "pattern", "(" } } } } ) },
+        { "a process step whose filter invert is not a boolean",
+          process( { { "filter", QJsonObject{ { "invert", 1 } } } } ) },
+        { "a process step with a negative filter group",
+          process( { { "filter", QJsonObject{ { "group", -1 } } } } ) },
+        { "an action step with a process field",
+          { QJsonObject{ { "action_id", 3 }, { "program", "p" } } } },
+        { "an inline step with a process field",
+          { QJsonObject{ { "kind", "inline" },
+                         { "wait", true },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
     };
     for ( const auto& [ why, badSteps ] : bad ) {
         INFO( why );
         QString refused;
         CHECK( packcanonical::fromActions( withSteps( badSteps, false ), &refused ).isEmpty() );
         CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
+    }
+    {
+        QString refused;
+        auto root
+            = QJsonDocument::fromJson( withSteps( { QJsonObject{ { "action_id", 3 } } }, false ) )
+                  .object();
+        auto responses = root[ "responses" ].toArray();
+        auto item = responses.first().toObject();
+        auto response = item[ "response" ].toObject();
+        response[ "skip_if_running" ] = "yes";
+        item[ "response" ] = response;
+        responses[ 0 ] = item;
+        root[ "responses" ] = responses;
+        CHECK( packcanonical::fromActions( QJsonDocument( root ).toJson(), &refused ).isEmpty() );
+        CHECK( refused.contains( "skip_if_running" ) );
+    }
+
+    // Process steps and skip_if_running need version 5: a file that says it is older may not hold
+    // them, in the pack store and as CILogg reads the file.
+    for ( const bool skip : { false, true } ) {
+        CAPTURE( skip );
+        auto root = QJsonDocument::fromJson(
+                        withSteps( skip ? QJsonArray{ QJsonObject{ { "action_id", 3 } } }
+                                        : QJsonArray{ processStep },
+                                   skip ) )
+                        .object();
+        root[ "version" ] = 4;
+        const auto older = QJsonDocument( root ).toJson();
+        QString refused;
+        CHECK( packcanonical::fromActions( older, &refused ).isEmpty() );
+        CHECK( refused.contains( "version 5" ) );
+        const auto parsed = ActionsConfigParser().parseJson( older );
+        REQUIRE( !parsed.errors.isEmpty() );
+        CHECK( parsed.errors.first().contains( "version 5" ) );
     }
 
     // The trust prompt: Lua, Python decoders, or responses that start programs.

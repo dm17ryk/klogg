@@ -625,6 +625,16 @@ TEST_CASE( "The public schema accepts capture placeholders in a response's hex p
     CHECK( responseHex.match( "AA ${1} {name} BB" ).hasMatch() );
     CHECK( responseHex.match( "AA BB" ).hasMatch() );
     CHECK_FALSE( responseHex.match( "AA ZZ" ).hasMatch() );
+    // Every form the decoder reads (Codex review of #277): an odd digit count, 0x, _ between
+    // bytes; nothing but 0x, or no digit at all, is not hex.
+    for ( const auto* accepted : { "ABC", "0x0102", "01_02", "A${1}", "  01 02  " } ) {
+        INFO( accepted );
+        CHECK( responseHex.match( QString::fromLatin1( accepted ) ).hasMatch() );
+    }
+    for ( const auto* refused : { "0x", "", "  ", "__", "0xZZ" } ) {
+        INFO( refused );
+        CHECK_FALSE( responseHex.match( QString::fromLatin1( refused ) ).hasMatch() );
+    }
     const QRegularExpression plainHex(
         defs.value( "hexString" ).toObject().value( "pattern" ).toString() );
     CHECK_FALSE( plainHex.match( "AA ${1}" ).hasMatch() );
@@ -635,6 +645,30 @@ TEST_CASE( "The public schema accepts capture placeholders in a response's hex p
     CHECK( defs.value( "responseInstruction" ).toObject().value( "properties" ).toObject()
                .value( "action" ).toObject().value( "$ref" ).toString()
            == "#/$defs/responseSequence" );
+}
+
+TEST_CASE( "An actions file that says it is older than version 5 may not hold inline steps",
+           "[actionsconfig][responses]" )
+{
+    // Codex review of #277: version 5 is what keeps an older CILogg from reading an inline step
+    // as nothing, so a file declaring 1, 3 or 4 with one is refused; without a version it is read
+    // as current.
+    const auto file = []( const QString& version ) {
+        return QStringLiteral( R"({ %1 "actions": [],
+            "responses": [ { "id": 1, "name": "r", "match": { "type": "string", "value": "boot" },
+                             "response": { "steps": [ { "kind": "inline", "delay_ms": 0,
+                                 "action": { "type": "string", "value": "ping" } } ] } } ] })" )
+            .arg( version )
+            .toUtf8();
+    };
+    for ( const auto* older : { "\"version\": 1,", "\"version\": 3,", "\"version\": 4," } ) {
+        INFO( older );
+        const auto parsed = ActionsConfigParser().parseJson( file( QString::fromLatin1( older ) ) );
+        REQUIRE( !parsed.errors.isEmpty() );
+        CHECK( parsed.errors.first().contains( "version 5" ) );
+    }
+    CHECK( ActionsConfigParser().parseJson( file( "\"version\": 5," ) ).errors.isEmpty() );
+    CHECK( ActionsConfigParser().parseJson( file( QString() ) ).errors.isEmpty() );
 }
 
 namespace {
@@ -923,4 +957,72 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
                .value( "properties" )
                .toObject()
                .contains( "skip_if_running" ) );
+}
+
+TEST_CASE( "An actions file older than version 5 may not hold process steps or skip_if_running",
+           "[actionsconfig][responses][process]" )
+{
+    // Merge of #277 into #259b: version 5 marks every file an older CILogg cannot read, so the
+    // parser and the schema refuse process steps and skip_if_running under 1, 3 or 4, as they do
+    // inline steps.
+    const auto file = []( const QString& version, const QString& run ) {
+        return QStringLiteral( R"({ %1 "actions": [ { "id": 3, "name": "a",
+                                     "sequence": { "type": "string", "value": "x" } } ],
+            "responses": [ { "id": 1, "name": "r", "match": { "type": "string", "value": "boot" },
+                             "response": %2 } ] })" )
+            .arg( version, run )
+            .toUtf8();
+    };
+    const auto process = QStringLiteral(
+        R"({ "steps": [ { "kind": " Process ", "program": "notify", "wait": false } ] })" );
+    const auto skip
+        = QStringLiteral( R"({ "skip_if_running": true, "steps": [ { "action_id": 3 } ] })" );
+    for ( const auto& run : { process, skip } ) {
+        INFO( run.toStdString() );
+        for ( const auto* older : { "\"version\": 1,", "\"version\": 3,", "\"version\": 4," } ) {
+            CAPTURE( older );
+            const auto parsed
+                = ActionsConfigParser().parseJson( file( QString::fromLatin1( older ), run ) );
+            REQUIRE( !parsed.errors.isEmpty() );
+            CHECK( parsed.errors.first().contains( "version 5" ) );
+        }
+        const auto current = ActionsConfigParser().parseJson( file( "\"version\": 5,", run ) );
+        CHECK( current.errors.isEmpty() );
+        CHECK( current.warnings.isEmpty() );
+        CHECK( ActionsConfigParser().parseJson( file( QString(), run ) ).errors.isEmpty() );
+    }
+
+    // The schema's rule for versions 1, 3 and 4 names both step kinds and skip_if_running.
+    QFile schemaFile( QStringLiteral( CILOGG_ACTIONS_SCHEMA_PATH ) );
+    REQUIRE( schemaFile.open( QIODevice::ReadOnly ) );
+    const auto schema = QJsonDocument::fromJson( schemaFile.readAll() ).object();
+    const auto responseRule = schema.value( "then" )
+                                  .toObject()
+                                  .value( "properties" )
+                                  .toObject()
+                                  .value( "responses" )
+                                  .toObject()
+                                  .value( "items" )
+                                  .toObject()
+                                  .value( "properties" )
+                                  .toObject()
+                                  .value( "response" )
+                                  .toObject();
+    CHECK( responseRule.value( "not" ).toObject().value( "required" ).toArray()
+           == QJsonArray{ "skip_if_running" } );
+    const auto kinds = responseRule.value( "properties" )
+                           .toObject()
+                           .value( "steps" )
+                           .toObject()
+                           .value( "items" )
+                           .toObject()
+                           .value( "not" )
+                           .toObject()
+                           .value( "properties" )
+                           .toObject()
+                           .value( "kind" )
+                           .toObject()
+                           .value( "enum" )
+                           .toArray();
+    CHECK( kinds == QJsonArray{ "inline", "process" } );
 }

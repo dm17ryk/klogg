@@ -395,18 +395,16 @@ void MainWindow::setPluginManager(
     if ( pluginController_ ) {
         return;
     }
+    // Pack actions and responses are read and saved through Commander like every pack edit.
+    const auto packExecutor = executor;
     pluginController_ = new PluginUiController( this, &manager, std::move( executor ) );
     // The controller's first refresh ran before it was ours: register the plugin shortcuts now.
     updatePluginShortcuts();
-    // Pack actions and responses are edited in place, and the packs managed, through the plugin
-    // controller (E16c3, design 4.5), in both the Actions and the Responses window.
+    // Pack actions and responses are edited in place in their form (E16c3, #257), and the packs
+    // managed through the plugin controller (design 4.5), in both the Actions and the Responses
+    // window.
     for ( auto* window : { &actionsResponsesWindow_, &responsesWindow_ } ) {
-        window->setPackItemEditor(
-            [ this ]( QWidget* parent, const QString& packId, const QString& path ) {
-                if ( pluginController_ ) {
-                    pluginController_->editPackItem( parent, packId, path );
-                }
-            } );
+        window->setPackExecutor( packExecutor );
         window->setPacksOpener( [ this, window ] {
             if ( pluginController_ ) {
                 pluginController_->openPacks( window );

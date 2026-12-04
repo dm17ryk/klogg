@@ -1,5 +1,6 @@
 #include "packeditors.h"
 
+#include "jsontexteditor.h"
 #include "log.h"
 #include "packmerge.h"
 #include "persistentinfo.h"
@@ -53,8 +54,10 @@ QString tr( const char* text )
     return QCoreApplication::translate( "PackEditors", text );
 }
 
+} // namespace
+
 CommanderRequest packRequest( const QString& operation, const QString& packId,
-                              const QVariantMap& options = {} )
+                              const QVariantMap& options )
 {
     CommanderRequest request;
     request.action = CommanderAction::PluginManage;
@@ -64,6 +67,8 @@ CommanderRequest packRequest( const QString& operation, const QString& packId,
     request.origin = CommanderOriginGui;
     return request;
 }
+
+namespace {
 
 QPushButton* button( QBoxLayout* row, QWidget* parent, const QString& text, const QString& name )
 {
@@ -198,8 +203,11 @@ QString takeFirstConflict( const QString& text, bool mine )
     return lines.join( '\n' );
 }
 
-void showHistory( QWidget* parent, Executor executor, const QString& packId, const QString& path,
-                  const QString& title, const std::function<void()>& changed )
+} // namespace
+
+void showPackItemHistory( QWidget* parent, Executor executor, const QString& packId,
+                          const QString& path, const QString& title,
+                          const std::function<void()>& changed )
 {
     const auto history = executor( packRequest( "pack_history", packId, { { "path", path } } ) );
     if ( !history.ok() ) {
@@ -249,7 +257,23 @@ void showHistory( QWidget* parent, Executor executor, const QString& packId, con
     dialog.resize( 640, 360 );
     dialog.exec();
 }
-} // namespace
+
+bool resetPackItem( QWidget* parent, Executor executor, const QString& packId, const QString& path,
+                    const QString& title )
+{
+    if ( QMessageBox::question( parent, title,
+                                tr( "Replace your edit with the pack's version? You can undo it "
+                                    "from History." ) )
+         != QMessageBox::Yes ) {
+        return false;
+    }
+    const auto result = executor( packRequest( "pack_reset", packId, { { "path", path } } ) );
+    if ( !result.ok() ) {
+        QMessageBox::warning( parent, title, result.message );
+        return false;
+    }
+    return true;
+}
 
 QString jobWarningSuffix( const QVariantMap& job )
 {
@@ -491,51 +515,32 @@ void openPackItemEditor( QWidget* parent, Executor executor, const QString& pack
         }
     };
     QObject::connect( external, &QPushButton::clicked, &dialog, [ & ] {
-        QFile file( externalFile );
-        if ( !folder->isValid() || !file.open( QIODevice::WriteOnly )
-             || file.write( text->toPlainText().toUtf8() ) < 0 ) {
+        if ( !folder->isValid() || !writeEditedTextFile( externalFile, text->toPlainText() ) ) {
             QMessageBox::warning( &dialog, title, tr( "Cannot write the file for the editor." ) );
             return;
         }
-        file.close();
         QDesktopServices::openUrl( QUrl::fromLocalFile( externalFile ) );
         reload->setEnabled( true );
     } );
     QObject::connect( reload, &QPushButton::clicked, &dialog, [ & ] {
-        QFile file( externalFile );
-        if ( !file.open( QIODevice::ReadOnly ) || file.size() > MaxItemBytes ) {
-            QMessageBox::warning( &dialog, title, tr( "Cannot read the edited file (at most 1 MiB)." ) );
-            return;
-        }
         // Saved in another encoding, the text would be loaded with replacement characters and
         // Save would store them: refused, and the editor keeps what it has.
-        auto decoder = QStringDecoder( QStringDecoder::Utf8 );
-        const QString edited = decoder( file.readAll() );
-        if ( decoder.hasError() ) {
-            QMessageBox::warning( &dialog, title,
-                                  tr( "The edited file is not UTF-8 text. Save it as UTF-8 in the "
-                                      "editor and reload it." ) );
-            return;
+        QString error;
+        if ( const auto edited = readEditedTextFile( externalFile, &error ) ) {
+            text->setPlainText( *edited );
         }
-        text->setPlainText( edited );
+        else {
+            QMessageBox::warning( &dialog, title, error );
+        }
     } );
     QObject::connect( history, &QPushButton::clicked, &dialog, [ & ] {
-        showHistory( &dialog, executor, packId, path, tr( "History of %1" ).arg( path ),
-                     reloadFromStore );
+        showPackItemHistory( &dialog, executor, packId, path, tr( "History of %1" ).arg( path ),
+                             reloadFromStore );
     } );
     QObject::connect( reset, &QPushButton::clicked, &dialog, [ & ] {
-        if ( QMessageBox::question( &dialog, title,
-                                    tr( "Replace your edit with the pack's version? You can undo "
-                                        "it from History." ) )
-             != QMessageBox::Yes ) {
-            return;
+        if ( resetPackItem( &dialog, executor, packId, path, title ) ) {
+            reloadFromStore();
         }
-        const auto result = executor( packRequest( "pack_reset", packId, { { "path", path } } ) );
-        if ( !result.ok() ) {
-            QMessageBox::warning( &dialog, title, result.message );
-            return;
-        }
-        reloadFromStore();
     } );
     QObject::connect( save, &QPushButton::clicked, &dialog, [ & ] {
         const auto result = executor( packRequest(
@@ -646,7 +651,8 @@ void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
     QObject::connect( history, &QPushButton::clicked, &dialog, [ & ] {
         const auto path = selected( Qt::UserRole );
         if ( !path.isEmpty() ) {
-            showHistory( &dialog, executor, packId, path, tr( "History of %1" ).arg( path ), refresh );
+            showPackItemHistory( &dialog, executor, packId, path, tr( "History of %1" ).arg( path ),
+                                 refresh );
         }
     } );
     const auto resetPath = [ & ]( const QString& path ) {

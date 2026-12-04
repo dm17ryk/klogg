@@ -159,6 +159,9 @@ void StreamSession::setupCheckedWorker()
                  acceptBackendData( generation, data, true );
              } );
     connectCaptureFileWritten();
+#ifdef KLOGG_ENABLE_TERMINAL
+    connectTerminalSignals( generation );
+#endif
     connect( worker_, &SerialCaptureWorker::errorOccurred, this,
              [ this, generation ]( const QString& message ) {
                  if ( generation != workerGeneration_ || stopping_ || closePublished_ ) {
@@ -230,6 +233,11 @@ void StreamSession::acceptBackendReady( quint64 generation )
     publishWritePolicy();
     QPointer<StreamSession> guard( this );
     Q_EMIT connectionOpened();
+#ifdef KLOGG_ENABLE_TERMINAL
+    // A requested inspection follows a reconnect with a fresh screen (no earlier history).
+    if ( guard )
+        startTerminalAttachment();
+#endif
     if ( guard )
         driveWrites();
 }
@@ -263,6 +271,9 @@ void StreamSession::closeCheckedConnection()
     lineBuffer_.clear();
     lineBufferActionsSegments_.clear();
     publishWritePolicy();
+#ifdef KLOGG_ENABLE_TERMINAL
+    closeTerminalAttachment();
+#endif
     qCDebug( serialSessionLog, "Admission closed generation=%llu leaseHeld=%d",
              static_cast<unsigned long long>( workerGeneration_ ), serialLease_.has_value() );
     if ( !destroying_ )

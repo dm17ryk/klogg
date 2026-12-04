@@ -57,6 +57,10 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginsourcesection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packeditors.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/packeditors.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/packitemforms.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/packitemforms.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/jsontexteditor.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/jsontexteditor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packexport.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/packexport.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/packexportdialog.h
@@ -353,4 +357,15 @@ else()
   # The flag changes QObject signals. Keep OFF metadata separate when reusing an ON build tree.
   set_target_properties(klogg_ui PROPERTIES
     AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/klogg_ui_autogen_legacy")
+endif()
+if(KLOGG_ENABLE_TERMINAL)
+  # UT02a: read-only terminal inspection on the checked serial owner (the root CMakeLists
+  # refuses this flag without KLOGG_SHARED_SERIAL_WRITER).
+  target_sources(klogg_ui PRIVATE include/serialreadbridge.h src/serialcapturereader.cpp
+    src/streamsessionterminal.cpp)
+  target_compile_definitions(klogg_ui PUBLIC KLOGG_ENABLE_TERMINAL=1)
+  target_link_libraries(klogg_ui PUBLIC cilogg_terminal_model)
+  # The flag changes QObject signals too; keep its metadata apart from a writer-only tree.
+  set_target_properties(klogg_ui PROPERTIES
+    AUTOGEN_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/klogg_ui_autogen_terminal")
 endif()

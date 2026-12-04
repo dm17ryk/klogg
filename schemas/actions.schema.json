@@ -39,6 +39,57 @@
             }
         }
     },
+    "$comment": "Inline and process response steps and skip_if_running need version 5: a file of version 1, 3 or 4 may not hold them (#259, #259b).",
+    "if": {
+        "required": [
+            "version"
+        ],
+        "properties": {
+            "version": {
+                "enum": [
+                    1,
+                    3,
+                    4
+                ]
+            }
+        }
+    },
+    "then": {
+        "properties": {
+            "responses": {
+                "items": {
+                    "properties": {
+                        "response": {
+                            "not": {
+                                "required": [
+                                    "skip_if_running"
+                                ]
+                            },
+                            "properties": {
+                                "steps": {
+                                    "items": {
+                                        "not": {
+                                            "required": [
+                                                "kind"
+                                            ],
+                                            "properties": {
+                                                "kind": {
+                                                    "enum": [
+                                                        "inline",
+                                                        "process"
+                                                    ]
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    },
     "$defs": {
         "hexString": {
             "type": "string",
@@ -84,8 +135,8 @@
         },
         "responseHexString": {
             "type": "string",
-            "description": "Hex pairs as in hexString, where a response may also use the match's captures (${1}, ${name}, {name}), substituted when it is sent.",
-            "pattern": "^(?:[0-9A-Fa-f]{2}|\\$\\{[^}]+\\}|\\{[A-Za-z0-9_]+\\})(?:\\s*(?:[0-9A-Fa-f]{2}|\\$\\{[^}]+\\}|\\{[A-Za-z0-9_]+\\}))*$"
+            "description": "Hex as CILogg's decoder reads it: hex digits with whitespace or _ between them, an optional leading 0x and an odd digit count padded, where a response may also use the match's captures (${1}, ${name}, {name}), substituted when it is sent.",
+            "pattern": "^\\s*(?:0[xX])?(?=[\\s_]*(?:[0-9A-Fa-f]|\\$\\{|\\{))(?:[0-9A-Fa-f_\\s]|\\$\\{[^}]+\\}|\\{[A-Za-z0-9_]+\\})+$"
         },
         "responseSequence": {
             "description": "A response's inline payload (string or hexString); hex may hold capture placeholders.",
@@ -446,6 +497,58 @@
                 }
             }
         },
+        "responseStepWithoutProcessFields": {
+            "description": "A step of kind \"action\" or \"inline\" holds none of a process step's fields (#259b).",
+            "not": {
+                "anyOf": [
+                    {
+                        "required": [
+                            "program"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "arguments"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "working_directory"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "wait"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "timeout_ms"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "capture"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "capture_stderr"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "filter"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "stop_on_failure"
+                        ]
+                    }
+                ]
+            }
+        },
         "responseStep": {
             "type": "object",
             "additionalProperties": false,
@@ -469,11 +572,7 @@
                             }
                         },
                         {
-                            "not": {
-                                "required": [
-                                    "program"
-                                ]
-                            }
+                            "$ref": "#/$defs/responseStepWithoutProcessFields"
                         }
                     ]
                 },
@@ -510,11 +609,7 @@
                             }
                         },
                         {
-                            "not": {
-                                "required": [
-                                    "program"
-                                ]
-                            }
+                            "$ref": "#/$defs/responseStepWithoutProcessFields"
                         }
                     ]
                 },

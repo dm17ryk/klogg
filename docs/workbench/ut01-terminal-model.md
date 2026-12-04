@@ -10,6 +10,9 @@ The QtCore/C++17 model uses the pinned MIT libvterm0.3.3 VT parser and screen.
 It has no QWidget, endpoint, process, clipboard, recorder or Commander consumer.
 KLOGG_ENABLE_TERMINAL defaults OFF. Tests compile it independently; the
 application does not link it, and a test-free feature-off build excludes it.
+Since UT02a2 the flag links the model into the application for read-only
+inspection of checked serial sessions ([UT02a](ut02a-terminal-attachment.md));
+it still defaults OFF and requires KLOGG_SHARED_SERIAL_WRITER.
 
 Feed accepts at most64KiB, consumes at most256bytes per call, and returns an
 explicit consumed prefix. The caller retains/reschedules the suffix on Yielded.

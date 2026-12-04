@@ -10,7 +10,15 @@ struct Size {
     int columns = 80;
     int rows = 24;
 };
-enum class Status { Ok, Yielded, InvalidRequest, WrongThread, StaleRevision, ResourceLimit };
+enum class Status {
+    Ok,
+    Yielded,
+    InvalidRequest,
+    WrongThread,
+    StaleRevision,
+    ResourceLimit,
+    StaleGeneration
+};
 struct Result {
     Status status = Status::Ok;
     int consumedBytes = 0;

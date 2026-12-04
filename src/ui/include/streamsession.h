@@ -17,6 +17,10 @@
 #include <QTimer>
 #include <functional>
 #endif
+#ifdef KLOGG_ENABLE_TERMINAL
+#include "terminalcontroller.h"
+#include <memory>
+#endif
 
 class StreamSession : public QObject {
     Q_OBJECT
@@ -65,6 +69,32 @@ public:
     QVariantList responseCounters() const;
     void resetResponseCounter( int responseId );
     void resetAllResponseCounters();
+#ifdef KLOGG_ENABLE_TERMINAL
+    // UT02a read-only terminal inspection of the received bytes. Presentation only: none of
+    // these send bytes, change capture settings or open/close the connection.
+    struct TerminalStatus {
+        bool requested = false;
+        bool automationPermitted = false;
+        std::optional<terminal::AttachmentState> attachment;
+    };
+    // Attach to the open connection from now on (no earlier history). Idempotent for the current
+    // connection; reattaches with a fresh screen after a reconnect until detached.
+    terminal::Result attachTerminal();
+    // Stops inspection; the connection stays as it is.
+    void detachTerminal();
+    TerminalStatus terminalStatus() const;
+    // The current connection's identity: endpoint id and generation (0 when never opened).
+    terminal::Epoch terminalEpoch() const;
+    // A continuation page (expectedRevision != 0) must name the attachment it continues:
+    // revisions restart with every attachment, so a revision alone could match a new screen.
+    terminal::Snapshot terminalScreen( int firstCell, int count, quint64 expectedRevision,
+                                       const QString& expectedAttachmentId = {} ) const;
+    // `automated` requests need the runtime automation permission of the current connection.
+    terminal::Result resizeTerminal( const terminal::Epoch& epoch, terminal::Size size,
+                                     bool automated );
+    // The permission is never saved and ends with the connection or the attachment.
+    terminal::Result setTerminalAutomationPermission( const terminal::Epoch& epoch, bool enabled );
+#endif
 
 public Q_SLOTS:
     void closeConnection();
@@ -88,6 +118,10 @@ Q_SIGNALS:
     void responseMatched( int responseId, const QString& responseName, int counter,
                           const QByteArray& lineBytes, const QString& lineText );
     void captureFileChanged( const QString& oldFilePath, const QString& newFilePath );
+#ifdef KLOGG_ENABLE_TERMINAL
+    // Coalesced: at most one is pending. Read the state/screen again when it arrives.
+    void terminalChanged();
+#endif
 
 private:
     void updateActionState( bool actionsEnabled, bool autoResponsesEnabled, const char* operation );
@@ -119,6 +153,25 @@ private:
     void publishWritePolicy();
     void finishWriterBackend();
     bool initializeWriter( quint64 generation );
+#ifdef KLOGG_ENABLE_TERMINAL
+    void connectTerminalSignals( quint64 generation );
+    void startTerminalAttachment();
+    void detachWorkerTerminal();
+    void closeTerminalAttachment();
+    void acceptTerminalAttached( quint64 generation, const QString& attachmentId );
+    void acceptTerminalRx( terminal::RxDeliveryPtr delivery );
+    void acceptTerminalOverflow( quint64 generation, const QString& attachmentId );
+    void acceptTerminalLoss( quint64 generation, const QString& attachmentId,
+                             const QString& reason );
+    void advanceTerminalRx();
+    void notifyTerminalChanged();
+    std::unique_ptr<terminal::TerminalController> terminal_;
+    terminal::Size terminalSize_;
+    bool terminalRequested_ = false;
+    bool terminalAutomationPermitted_ = false;
+    bool terminalAdvanceScheduled_ = false;
+    bool terminalNotificationPending_ = false;
+#endif
     std::function<bool( QString* )> capturePreflight_;
     std::function<qint64()> writerClock_;
     StreamSourceRegistry* registry_ = &StreamSourceRegistry::get();

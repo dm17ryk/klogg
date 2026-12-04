@@ -1730,3 +1730,82 @@ TEST_CASE( "Turning automatic responses off stops a run after its program, not t
     CHECK( journaledSends().isEmpty() );
     CHECK( keptOutput().isEmpty() );
 }
+TEST_CASE( "A waiting process step chains into a timed saved action and a delayed inline step",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // #259b in #277's chain: the step after a waiting program starts after the program's exit,
+    // its own delay after it; a saved action whose initial delay sends later continues the run
+    // from that send, as it does after any other step.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto slow = testAction( 7511 );
+    slow.sequence.value = QStringLiteral( "SLOW" );
+    slow.parameters.delay = 40;
+    REQUIRE( manager.importFromDefinitions( { slow }, {} ).ok );
+    auto response = testResponse( 7512 );
+    response.response.steps = { fixtureStep( { "--sleep", "300" } ),
+                                { slow.id, 50 },
+                                inlineResponseStep( QStringLiteral( "NEXT" ), 60 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_CHAIN" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    CHECK( error.isEmpty() );
+    CHECK( journaledSends().isEmpty() );
+    REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() >= 2; }, 15000 ) );
+    REQUIRE( waitForPrograms( session ) );
+    REQUIRE( waitForActionTimers() );
+    const auto exited = responseEntries( QStringLiteral( "process_exited" ) );
+    REQUIRE( exited.size() == 1 );
+    const auto sends = journaledSends();
+    REQUIRE( sends.size() == 2 );
+    CHECK( sends.at( 0 ).actionId == slow.id );
+    CHECK( sends.at( 1 ).actionId == -1 );
+    // The step's delay (50) and the action's own delay (40) count from the program's exit; the
+    // inline step's 60 from the action's actual send.
+    CHECK( exited.front().time.msecsTo( sends.at( 0 ).time ) >= 89 );
+    CHECK( sends.at( 0 ).time.msecsTo( sends.at( 1 ).time ) >= 59 );
+}
+
+TEST_CASE( "A pack change while a waiting program runs stops the rest of the run, not the program",
+           "[serial][session][actions][actionruntime][responses][process][E16]" )
+{
+    // A run that sends a pack action is stale once the packs change (#277); a waiting process
+    // step before it continues the run on its exit, and the stale run then sends nothing.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    manager.setPackItems( { { "a.pack", "Pack A", { testAction( 1 ) }, {} } } );
+    REQUIRE( manager.packActions().size() == 1 );
+    const auto packActionId = manager.packActions().first().action.id;
+    const bool changePacks = GENERATE( true, false );
+    CAPTURE( changePacks );
+    auto response = testResponse( 7513 );
+    response.response.steps = { fixtureStep( { "--sleep", "300" } ),
+                                { packActionId, 0 },
+                                inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_PACKS" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    if ( changePacks ) {
+        manager.setPackItems( {} );
+    }
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    REQUIRE( waitForActionTimers() );
+    // The program ran to its end either way; only the unchanged packs let the run go on.
+    CHECK( responseEntries( QStringLiteral( "process_failed" ) ).isEmpty() );
+    CHECK( journaledSends().size() == ( changePacks ? 0 : 2 ) );
+    manager.setPackItems( {} );
+    settings.remove( "PackActions" );
+}
