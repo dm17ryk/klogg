@@ -24,6 +24,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -50,7 +51,9 @@
 
 #include "../streamsession_testaccess.h"
 #include "abstractlogview.h"
+#include "configuration.h"
 #include "crawlerwidget.h"
+#include "filewatcher.h"
 #include "logpane.h"
 #include "mainwindow.h"
 #include "serialcaptureworker.h"
@@ -1194,6 +1197,276 @@ TEST_CASE( "pane_context_menus: log views and empty panes offer the pane command
     CHECK( emptyEntries.contains( "paneMenuCloseAction" ) );
     CHECK( emptyEntries.contains( "paneMenuMergeAction" ) );
     REQUIRE( waitUiState( [ empty, a ] { return paneTabIds( empty ) == QStringList{ a }; } ) );
+}
+
+namespace {
+// Issue #292: the state of one view-toggle entry of a log view's context menu.
+struct ViewToggleEntry {
+    bool found = false;
+    bool visible = false;
+    bool enabled = false;
+    bool checked = false;
+    QString text;
+};
+
+// Right-clicks `view`, reads the entry `name` of its context menu and, with `pick`, picks it;
+// `beforePick` runs while the menu is open, just before the pick.
+ViewToggleEntry useViewToggle( AbstractLogView* view, const QString& name, bool pick,
+                               const std::function<void()>& beforePick = {} )
+{
+    ViewToggleEntry seen;
+    PopupMenuDriver driver( [ & ]( QMenu& menu ) {
+        auto* entry = menu.findChild<QAction*>( name );
+        if ( entry == nullptr ) {
+            return;
+        }
+        seen = { true, entry->isVisible(), entry->isEnabled(), entry->isChecked(),
+                 entry->text() };
+        if ( pick ) {
+            if ( beforePick ) {
+                beforePick();
+            }
+            entry->trigger();
+        }
+    } );
+    const QPoint point( view->viewport()->width() / 2, view->fontMetrics().height() / 2 );
+    QTest::mousePress( view->viewport(), Qt::RightButton, Qt::NoModifier, point );
+    QTest::mouseRelease( view->viewport(), Qt::RightButton, Qt::NoModifier, point );
+    REQUIRE( driver.seen() == QStringLiteral( "logViewContextMenu" ) );
+    REQUIRE( seen.found );
+    return seen;
+}
+
+AbstractLogView* visibleView( CrawlerWidget* crawler, const QString& kind )
+{
+    for ( auto* view : crawler->findChildren<AbstractLogView*>() ) {
+        if ( view->pluginViewKind() == kind && view->isVisible() ) {
+            return view;
+        }
+    }
+    return nullptr;
+}
+
+// Restores the global line-number settings the test changes.
+struct LineNumbersRestoreGuard {
+    bool main = Configuration::get().mainLineNumbersVisible();
+    bool filtered = Configuration::get().filteredLineNumbersVisible();
+    ~LineNumbersRestoreGuard()
+    {
+        auto& config = Configuration::get();
+        config.setMainLineNumbersVisible( main );
+        config.setFilteredLineNumbersVisible( filtered );
+        config.save();
+    }
+};
+
+QByteArray numberedLines( int first, int count )
+{
+    QByteArray lines;
+    for ( int line = first; line < first + count; ++line ) {
+        lines += "ERROR line " + QByteArray::number( line ) + '\n';
+    }
+    return lines;
+}
+} // namespace
+
+// Issue #292: Wrap text, Show line numbers and Follow file in the context menu of both views,
+// in a file tab and a live COM tab, from a pane that is not the active one.
+TEST_CASE( "view_toggle_context_menu: Wrap text, Show line numbers and Follow file in both views",
+           "[ui][workbench][U16][issue292]" )
+{
+    SessionRestoreGuard sessionGuard;
+    LineNumbersRestoreGuard lineNumbersGuard;
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto filePath = writeLog( directory, "file.log", numberedLines( 0, 300 ) );
+    const auto capturePath = writeLog( directory, "capture.log", numberedLines( 0, 300 ) );
+
+    PaneFixture fixture( "U292ViewToggles" );
+    auto& window = fixture.window();
+    auto* textWrap = fixture.action( "textWrapAction" );
+    auto* follow = fixture.action( "followAction" );
+    auto* mainLineNumbers = fixture.action( "lineNumbersVisibleInMainAction" );
+    auto* filteredLineNumbers = fixture.action( "lineNumbersVisibleInFilteredAction" );
+    REQUIRE( follow->isEnabled() );
+
+    const auto fileTab = fixture.open( filePath );
+    const auto captureTab = fixture.open( capturePath );
+    const auto crawlerOf = [ & ]( const QString& tabId ) {
+        auto* pane = window.paneForTabId( tabId );
+        REQUIRE( pane != nullptr );
+        auto* crawler = qobject_cast<CrawlerWidget*>(
+            pane->tabs()->widget( pane->tabs()->findTabById( tabId ) ) );
+        REQUIRE( crawler != nullptr );
+        return crawler;
+    };
+
+    // The capture tab is a live COM tab: a logical session without a device or worker.
+    SerialCaptureSettings settings;
+    settings.portName = QStringLiteral( "CILOGG_TEST_ISSUE_292" );
+    settings.filePath = capturePath;
+    settings.useForActions = false;
+    auto stream = std::make_shared<StreamSession>( settings );
+    StreamSessionTestAccess::openConnection( *stream );
+    window.paneForTabId( captureTab )->tabs()->setStreamSessionForPath( capturePath, stream );
+
+    // The file tab goes to a pane of its own, so each menu is opened on a pane that is not the
+    // active one.
+    REQUIRE( window.moveTabToNewPane( fileTab, Qt::Horizontal ) != nullptr );
+    // Each pane gets a second tab, so a tab of the same pane can be selected while a menu is open.
+    REQUIRE( fixture.focusTab( fileTab ).ok() );
+    const auto fileNeighbour = fixture.open( writeLog( directory, "file-neighbour.log" ) );
+    REQUIRE( window.paneForTabId( fileNeighbour ) == window.paneForTabId( fileTab ) );
+    REQUIRE( fixture.focusTab( captureTab ).ok() );
+    const auto captureNeighbour = fixture.open( writeLog( directory, "capture-neighbour.log" ) );
+    REQUIRE( window.paneForTabId( captureNeighbour ) == window.paneForTabId( captureTab ) );
+
+    for ( const auto& [ tabId, path ] :
+          { std::pair{ fileTab, filePath }, std::pair{ captureTab, capturePath } } ) {
+        INFO( "tab " << path.toStdString() );
+        REQUIRE( fixture.focusTab( tabId ).ok() );
+        auto* crawler = crawlerOf( tabId );
+        CommanderRequest search;
+        search.action = CommanderAction::Search;
+        search.tabId = tabId;
+        search.searchText = QStringLiteral( "ERROR" );
+        search.searchAutoRefresh = true; // the filtered view gets the appended matches
+        REQUIRE( window.executeCommanderRequest( search ).ok() );
+        REQUIRE( waitUiState( [ & ] { return crawler->matchCount() == 300; } ) );
+        auto* mainView = visibleView( crawler, QStringLiteral( "main" ) );
+        auto* filteredView = visibleView( crawler, QStringLiteral( "filtered" ) );
+        REQUIRE( mainView != nullptr );
+        REQUIRE( filteredView != nullptr );
+
+        // The other tab is current: the context menu acts on the tab it was opened on.
+        const auto other = tabId == fileTab ? captureTab : fileTab;
+        REQUIRE( fixture.focusTab( other ).ok() );
+        REQUIRE( fixture.currentTabId() == other );
+
+        // Wrap text: per tab; the View menu shows the current tab.
+        const auto wrapBefore = crawler->isTextWrapEnabled();
+        auto entry = useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( entry.visible );
+        CHECK( entry.enabled );
+        CHECK( entry.checked == wrapBefore );
+        CHECK( entry.text.startsWith( QStringLiteral( "Wrap text" ) ) );
+        if ( !textWrap->shortcut().isEmpty() ) {
+            CHECK( entry.text.endsWith(
+                QLatin1Char( '\t' ) + textWrap->shortcut().toString( QKeySequence::NativeText ) ) );
+        }
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() != wrapBefore; } ) );
+        CHECK( textWrap->isChecked() == !wrapBefore );
+        CHECK( mainView->isTextWrapEnabled() == !wrapBefore );
+        CHECK( filteredView->isTextWrapEnabled() == !wrapBefore );
+        entry = useViewToggle( filteredView, QStringLiteral( "logViewWrapTextAction" ), true );
+        CHECK( entry.checked == !wrapBefore );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
+        CHECK( textWrap->isChecked() == wrapBefore );
+        CHECK( filteredView->isTextWrapEnabled() == wrapBefore );
+
+        // The window itself makes the view's tab the current one (not only the mouse press),
+        // and hands out the actions of the View menu.
+        REQUIRE( fixture.focusTab( other ).ok() );
+        const auto toggles = window.viewToggles( filteredView, true );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( toggles.textWrap == textWrap );
+        CHECK( toggles.lineNumbers == filteredLineNumbers );
+        CHECK( toggles.follow == follow );
+        CHECK( window.viewToggles( mainView, false ).lineNumbers == mainLineNumbers );
+
+        // Another tab becomes the current one while the menu is open (a Commander request, a
+        // new COM tab): the pick still changes the tab the menu was opened on, and only it.
+        auto* otherCrawler = crawlerOf( other );
+        const auto otherWrap = otherCrawler->isTextWrapEnabled();
+        entry = useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true,
+                               [ & ] { static_cast<void>( fixture.focusTab( other ) ); } );
+        CHECK( entry.checked == wrapBefore );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() != wrapBefore; } ) );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( textWrap->isChecked() == !wrapBefore );
+        CHECK( otherCrawler->isTextWrapEnabled() == otherWrap );
+        useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
+
+        // ... or another tab of the same pane is selected meanwhile: the view's own tab is
+        // selected again, and the pick changes it.
+        const auto sibling = tabId == fileTab ? fileNeighbour : captureNeighbour;
+        auto* siblingCrawler = crawlerOf( sibling );
+        const auto siblingWrap = siblingCrawler->isTextWrapEnabled();
+        entry = useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true,
+                               [ & ] { static_cast<void>( fixture.focusTab( sibling ) ); } );
+        CHECK( entry.checked == wrapBefore );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() != wrapBefore; } ) );
+        CHECK( fixture.currentTabId() == tabId );
+        CHECK( textWrap->isChecked() == !wrapBefore );
+        CHECK( siblingCrawler->isTextWrapEnabled() == siblingWrap );
+        useViewToggle( mainView, QStringLiteral( "logViewWrapTextAction" ), true );
+        REQUIRE( waitUiState( [ & ] { return crawler->isTextWrapEnabled() == wrapBefore; } ) );
+
+        // Show line numbers: one global setting per view kind, as in the View menu.
+        for ( auto* view : { mainView, filteredView } ) {
+            auto* source = view == mainView ? mainLineNumbers : filteredLineNumbers;
+            auto* otherSource = view == mainView ? filteredLineNumbers : mainLineNumbers;
+            const auto before = source->isChecked();
+            const auto otherBefore = otherSource->isChecked();
+            INFO( "view " << view->pluginViewKind().toStdString() );
+            entry = useViewToggle( view, QStringLiteral( "logViewLineNumbersAction" ), true );
+            CHECK( entry.visible );
+            CHECK( entry.checked == before );
+            CHECK( entry.text.startsWith( QStringLiteral( "Show line numbers" ) ) );
+            CHECK( source->isChecked() == !before );
+            CHECK( otherSource->isChecked() == otherBefore );
+            const auto saved = view == mainView ? Configuration::get().mainLineNumbersVisible()
+                                                : Configuration::get().filteredLineNumbersVisible();
+            CHECK( saved == !before );
+            REQUIRE( waitUiState( [ & ] { return view->areLineNumbersVisible() == !before; } ) );
+            // The View menu turns it back, and the context menu shows that.
+            source->trigger();
+            REQUIRE( waitUiState( [ & ] { return view->areLineNumbersVisible() == before; } ) );
+            entry = useViewToggle( view, QStringLiteral( "logViewLineNumbersAction" ), false );
+            CHECK( entry.checked == before );
+        }
+
+        // Follow file: the toolbar button's action; the view follows new lines. With file
+        // watching off the window disables the action, and the entry shows it disabled.
+        REQUIRE( fixture.focusTab( other ).ok() );
+        REQUIRE_FALSE( crawler->isFollowEnabled() );
+        follow->setEnabled( false );
+        entry = useViewToggle( mainView, QStringLiteral( "logViewFollowAction" ), true );
+        CHECK_FALSE( entry.enabled );
+        CHECK_FALSE( crawler->isFollowEnabled() );
+        CHECK_FALSE( follow->isChecked() );
+        follow->setEnabled( true );
+        REQUIRE( fixture.focusTab( other ).ok() );
+        entry = useViewToggle( filteredView, QStringLiteral( "logViewFollowAction" ), true );
+        CHECK( entry.enabled );
+        CHECK_FALSE( entry.checked );
+        CHECK( entry.text.startsWith( QStringLiteral( "Follow file" ) ) );
+        REQUIRE( waitUiState( [ & ] { return crawler->isFollowEnabled(); } ) );
+        CHECK( follow->isChecked() );
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::Append ) );
+        REQUIRE( file.write( numberedLines( 300, 200 ) ) > 0 );
+        file.close();
+        FileWatcher::getFileWatcher().fileChangedOnDisk( QDir::toNativeSeparators( path ) );
+        REQUIRE( waitUiState( [ & ] { return crawler->matchCount() == 500; } ) );
+        INFO( "main end=" << mainView->visibleLineEnd().get()
+                          << " filtered end=" << filteredView->visibleLineEnd().get() );
+        REQUIRE( waitUiState( [ & ] { return mainView->visibleLineEnd().get() == 499u; } ) );
+        REQUIRE( waitUiState( [ & ] { return filteredView->visibleLineEnd().get() == 499u; } ) );
+        entry = useViewToggle( mainView, QStringLiteral( "logViewFollowAction" ), true );
+        CHECK( entry.checked );
+        REQUIRE( waitUiState( [ & ] { return !crawler->isFollowEnabled(); } ) );
+        CHECK_FALSE( follow->isChecked() );
+        // The toolbar button turns it back on, and the context menu shows that.
+        follow->trigger();
+        REQUIRE( waitUiState( [ & ] { return crawler->isFollowEnabled(); } ) );
+        entry = useViewToggle( mainView, QStringLiteral( "logViewFollowAction" ), false );
+        CHECK( entry.checked );
+        follow->trigger();
+        REQUIRE( waitUiState( [ & ] { return !crawler->isFollowEnabled(); } ) );
+    }
 }
 
 TEST_CASE( "narrow_pane_search_bar: a narrow pane folds buttons, keeps the pattern box usable",
