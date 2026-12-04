@@ -35,6 +35,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <limits>
 
 #include "actionsmanager.h"
 #include "configuration.h"
@@ -612,7 +613,8 @@ protected:
         processProgramEdit_ = new QLineEdit( processPanel_ );
         named( processProgramEdit_, "responseStepProcessProgram" );
         processProgramEdit_->setToolTip(
-            tr( "The program to start. It is started directly, not through a shell." ) );
+            tr( "The program to start, as written (no ${...} placeholder). It is started "
+                "directly, not through a shell." ) );
         auto* browse = new QPushButton( tr( "Browse..." ), processPanel_ );
         named( browse, "responseStepProcessBrowse" );
         connect( browse, &QPushButton::clicked, this, [ this ]() {
@@ -632,7 +634,8 @@ protected:
         processArgumentsEdit_->setAccessibleName( tr( "Program arguments" ) );
         processArgumentsEdit_->setToolTip(
             tr( "One argument per line; each stays one argument, spaces included. ${line}, "
-                "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced." ) );
+                "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced; not for "
+                "a batch file (.bat or .cmd), which runs through cmd.exe." ) );
         processArgumentsEdit_->setTabChangesFocus( true );
         processArgumentsEdit_->setMinimumHeight( 70 );
 
@@ -646,7 +649,9 @@ protected:
                                            "else at once." ) );
         processTimeoutSpin_ = new QSpinBox( processPanel_ );
         named( processTimeoutSpin_, "responseStepProcessTimeout" );
-        processTimeoutSpin_->setRange( 0, 86400000 );
+        // Every timeout the validation takes (a whole number from 0 that fits an int), so a
+        // larger one read from a file is kept, not clipped.
+        processTimeoutSpin_->setRange( 0, std::numeric_limits<int>::max() );
         processTimeoutSpin_->setSuffix( tr( " ms" ) );
         processTimeoutSpin_->setSpecialValueText( tr( "No limit" ) );
         processTimeoutSpin_->setToolTip(
@@ -1385,9 +1390,11 @@ void ResponseEditDialog::confirmProcesses()
     auto& manager = ActionsManager::instance();
     const auto programs = responseProcessPrograms( response_ );
     if ( !programs.isEmpty() && !manager.processesApproved( response_ ) ) {
+        // Each full command: program, arguments and working directory (independent review of
+        // #259b).
         QStringList listed;
-        for ( const auto& program : programs ) {
-            listed.append( program.toHtmlEscaped() );
+        for ( const auto& command : responseProcessCommands( response_ ) ) {
+            listed.append( command.toHtmlEscaped() );
         }
         QMessageBox question( QMessageBox::Warning, tr( "Edit Response" ),
                               tr( "This response starts programs:<br><br>%1<br><br>They run on this "

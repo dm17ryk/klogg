@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <limits>
 
 #include "actionexpression.h"
 #include "actionsconfig.h"
@@ -856,6 +857,118 @@ TEST_CASE( "Process steps are validated and the parser warns about bad fields (#
     CHECK( parse( R"({"kind":"process","program":"t","arguments":["a b","c"]})" ).warnings.isEmpty() );
 }
 
+TEST_CASE( "A process step's program and working directory take no placeholder, nor a batch "
+           "file's arguments (#259b review)",
+           "[actionsconfig][responses][process]" )
+{
+    // Independent review of #259b: the approval covers the step as written, so the log may not
+    // choose the program or its folder; a batch file runs through cmd.exe, which QProcess does
+    // not quote for, so its arguments may not come from the log either.
+    auto response = processResponse();
+    QString error;
+    REQUIRE( validateResponseDefinition( response, &error ) );
+    auto& process = response.response.steps[ 1 ].process;
+    const auto original = process;
+
+    process.program = QStringLiteral( "${1}" );
+    CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    CHECK( error.contains( "program" ) );
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+    process.program = QStringLiteral( "C:/tools/${name}.exe" );
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+
+    process = original;
+    process.workingDirectory = QStringLiteral( "C:/logs/${port}" );
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+    CHECK( error.contains( "working directory" ) );
+
+    // A batch file, in any case and with spaces around it, with a placeholder argument.
+    for ( const auto* batch : { "run.bat", "RUN.CMD", "  C:/x/Run.Bat  ", "a.cmd " } ) {
+        CAPTURE( batch );
+        process = original;
+        process.program = QString::fromLatin1( batch );
+        process.arguments = { QStringLiteral( "--line" ), QStringLiteral( "got ${line}" ) };
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "batch" ) );
+        CHECK( responseProcessProgramIsBatch( process.program ) );
+        // Without a placeholder it is allowed.
+        process.arguments = { QStringLiteral( "--fixed" ), QStringLiteral( "two words" ) };
+        CHECK( validateResponseProcessStep( process, &error ) );
+    }
+    // Not a batch file: placeholders stay allowed in its arguments.
+    for ( const auto* other : { "tool.exe", "notify", "batch.bat.exe", "cmd" } ) {
+        CAPTURE( other );
+        process = original;
+        process.program = QString::fromLatin1( other );
+        process.arguments = { QStringLiteral( "${line}" ) };
+        CHECK_FALSE( responseProcessProgramIsBatch( process.program ) );
+        CHECK( validateResponseProcessStep( process, &error ) );
+    }
+    CHECK( responseProcessStepRefusal( original ).isEmpty() );
+
+    // The parser leaves each such step out with a warning, as one without a program.
+    const auto parse = []( const char* step ) {
+        return ActionsConfigParser().parseJson(
+            QByteArray( R"({"version":5,"actions":[],"responses":[{"id":1,"name":"r",)"
+                        R"("match":{"type":"string","value":"X"},"response":{"steps":[)" )
+            + step + R"(],"comment":"kept"}}]})" );
+    };
+    for ( const auto* refused :
+          { R"({"kind":"process","program":"${1}"})",
+            R"({"kind":"process","program":"t","working_directory":"${tab}"})",
+            R"({"kind":"process","program":"x.CMD","arguments":["${line}"]})",
+            R"({"kind":"process","program":"x.bat","arguments":["a"],"filter":"bad"})" } ) {
+        CAPTURE( refused );
+        const auto parsed = parse( refused );
+        CHECK_FALSE( parsed.warnings.isEmpty() );
+        REQUIRE( parsed.responses.size() == 1 );
+        const auto& steps = parsed.responses.front().response.steps;
+        const bool batchWithoutPlaceholder
+            = QByteArray( refused ).contains( R"("arguments":["a"])" );
+        // A batch file without placeholders is kept (the warning is its filter's).
+        CHECK( steps.size() == ( batchWithoutPlaceholder ? 1 : 0 ) );
+    }
+    const auto plainBatch = parse( R"({"kind":"process","program":"x.bat","arguments":["a"]})" );
+    CHECK( plainBatch.warnings.isEmpty() );
+    REQUIRE( plainBatch.responses.size() == 1 );
+    CHECK( plainBatch.responses.front().response.steps.size() == 1 );
+}
+
+TEST_CASE( "A process step's filter group must fit an int, as the pack check takes it",
+           "[actionsconfig][responses][process]" )
+{
+    const auto parse = []( const char* group ) {
+        return ActionsConfigParser().parseJson(
+            QByteArray( R"({"version":5,"actions":[],"responses":[{"id":1,"name":"r",)"
+                        R"("match":{"type":"string","value":"X"},"response":{"steps":[)"
+                        R"x({"kind":"process","program":"t","filter":{"pattern":"(a)","group":)x" )
+            + group + "}}]}}]}" );
+    };
+    const auto largest = parse( "2147483647" );
+    CHECK( largest.warnings.isEmpty() );
+    REQUIRE( largest.responses.size() == 1 );
+    CHECK( largest.responses.front().response.steps.front().process.filter.group
+           == QStringLiteral( "2147483647" ) );
+    // One past it is refused with a warning, not read as 0.
+    for ( const auto* tooLarge : { "2147483648", "1e12" } ) {
+        CAPTURE( tooLarge );
+        const auto parsed = parse( tooLarge );
+        CHECK_FALSE( parsed.warnings.isEmpty() );
+        REQUIRE( parsed.responses.size() == 1 );
+        CHECK( parsed.responses.front().response.steps.front().process.filter.group.isEmpty() );
+    }
+}
+
+TEST_CASE( "The approval questions show each process step's full command (#259b review)",
+           "[actionsconfig][responses][process]" )
+{
+    const auto commands = responseProcessCommands( processResponse() );
+    REQUIRE( commands.size() == 1 );
+    CHECK( commands.front().startsWith( QStringLiteral( "tool.exe" ) ) );
+    CHECK( commands.front().contains( QStringLiteral( "\"${port}\" \"two words\"" ) ) );
+    CHECK( commands.front().contains( QStringLiteral( "C:/work" ) ) );
+}
+
 TEST_CASE( "A process step's filter keeps lines plainly, inverted, case-insensitively or by group",
            "[actionsconfig][responses]" )
 {
@@ -881,6 +994,12 @@ TEST_CASE( "A process step's filter keeps lines plainly, inverted, case-insensit
     filter.group = QStringLiteral( "code" );
     CHECK( responseProcessFilterKeeps( filter, QStringLiteral( "a code=E7 b" ), &kept ) );
     CHECK( kept == QStringLiteral( "E7" ) );
+    // Compiled once (as the runtime does for every line of a program), the same.
+    const auto compiled = responseProcessFilterRegex( filter );
+    CHECK( compiled.isValid() );
+    CHECK( responseProcessFilterKeeps( filter, compiled, QStringLiteral( "x CODE=Z9" ), &kept ) );
+    CHECK( kept == QStringLiteral( "Z9" ) );
+    CHECK_FALSE( responseProcessFilterKeeps( filter, compiled, QStringLiteral( "none" ), &kept ) );
 
     // Inverted: the lines it does not match, whole (a group means nothing there).
     filter.invert = true;
@@ -952,6 +1071,65 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
     }
     CHECK( properties.value( "timeout_ms" ).toObject().value( "default" ).toInt() == 30000 );
     CHECK( step.value( "oneOf" ).toArray().size() == 3 );
+
+    // #259b review: the schema refuses what CILogg refuses. A blank program, a placeholder in
+    // the program or the working directory.
+    const auto program = properties.value( "program" ).toObject();
+    const QRegularExpression nonBlank( program.value( "pattern" ).toString() );
+    REQUIRE( nonBlank.isValid() );
+    CHECK( nonBlank.match( "tool.exe" ).hasMatch() );
+    CHECK_FALSE( nonBlank.match( "   " ).hasMatch() );
+    for ( const auto* key : { "program", "working_directory" } ) {
+        CAPTURE( key );
+        const QRegularExpression forbidden( properties.value( QLatin1String( key ) )
+                                                .toObject()
+                                                .value( "not" )
+                                                .toObject()
+                                                .value( "pattern" )
+                                                .toString() );
+        REQUIRE( forbidden.isValid() );
+        CHECK( forbidden.match( "C:/x/${1}" ).hasMatch() );
+        CHECK_FALSE( forbidden.match( "C:/x/{name}/$1" ).hasMatch() );
+    }
+    // A filter group number from 0 that fits an int.
+    const auto group = properties.value( "filter" )
+                           .toObject()
+                           .value( "properties" )
+                           .toObject()
+                           .value( "group" )
+                           .toObject();
+    CHECK( group.value( "minimum" ).toInt( -1 ) == 0 );
+    CHECK( group.value( "maximum" ).toDouble() == std::numeric_limits<int>::max() );
+    // A batch file's arguments may hold no placeholder: the process branch refers to the rule.
+    const auto batch = defs.value( "processStepWithoutBatchPlaceholders" ).toObject().value( "not" ).toObject();
+    const QRegularExpression batchProgram( batch.value( "properties" )
+                                               .toObject()
+                                               .value( "program" )
+                                               .toObject()
+                                               .value( "pattern" )
+                                               .toString() );
+    REQUIRE( batchProgram.isValid() );
+    for ( const auto* name : { "run.bat", "RUN.CMD", "C:/x/a.Bat  " } ) {
+        CAPTURE( name );
+        CHECK( batchProgram.match( QString::fromLatin1( name ) ).hasMatch() );
+    }
+    for ( const auto* name : { "run.exe", "batch.bat.exe", "cmd" } ) {
+        CAPTURE( name );
+        CHECK_FALSE( batchProgram.match( QString::fromLatin1( name ) ).hasMatch() );
+    }
+    CHECK( batch.value( "properties" )
+               .toObject()
+               .value( "arguments" )
+               .toObject()
+               .value( "contains" )
+               .toObject()
+               .value( "pattern" )
+               .toString()
+           == QStringLiteral( "\\$\\{" ) );
+    CHECK( batch.value( "required" ).toArray() == QJsonArray{ "program", "arguments" } );
+    const auto processBranch = step.value( "oneOf" ).toArray().at( 2 ).toObject();
+    CHECK( processBranch.value( "allOf" ).toArray().contains(
+        QJsonObject{ { "$ref", "#/$defs/processStepWithoutBatchPlaceholders" } } ) );
     CHECK( defs.value( "responseInstruction" )
                .toObject()
                .value( "properties" )

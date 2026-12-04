@@ -1223,6 +1223,10 @@ bool validateResponseProcessStep( const ResponseProcessStep& process, QString* e
                   QStringLiteral( "Response process step timeout must be non-negative." ) );
         return false;
     }
+    if ( const auto refusal = responseProcessStepRefusal( process ); !refusal.isEmpty() ) {
+        setError( errorMessage, refusal );
+        return false;
+    }
     if ( !process.filter.pattern.isEmpty() ) {
         const QRegularExpression regex( process.filter.pattern );
         if ( !regex.isValid() ) {
@@ -1236,7 +1240,55 @@ bool validateResponseProcessStep( const ResponseProcessStep& process, QString* e
     return true;
 }
 
+bool responseProcessTextHasPlaceholder( const QString& text )
+{
+    return text.contains( QLatin1String( "${" ) );
+}
+
+bool responseProcessProgramIsBatch( const QString& program )
+{
+    const auto name = program.trimmed();
+    return name.endsWith( QLatin1String( ".bat" ), Qt::CaseInsensitive )
+           || name.endsWith( QLatin1String( ".cmd" ), Qt::CaseInsensitive );
+}
+
+QString responseProcessStepRefusal( const ResponseProcessStep& process )
+{
+    // Independent review of #259b: the approval covers the step as written, so what runs must not
+    // come from the log. The program and the working directory take no placeholder at all.
+    if ( responseProcessTextHasPlaceholder( process.program ) ) {
+        return QStringLiteral( "Response process step program may not hold a placeholder (${...})." );
+    }
+    if ( responseProcessTextHasPlaceholder( process.workingDirectory ) ) {
+        return QStringLiteral(
+            "Response process step working directory may not hold a placeholder (${...})." );
+    }
+    // A batch file runs through cmd.exe, which QProcess does not quote for: a placeholder's text
+    // (" & calc & ", %VAR%) could run other commands.
+    if ( responseProcessProgramIsBatch( process.program )
+         && std::any_of( process.arguments.cbegin(), process.arguments.cend(),
+                         responseProcessTextHasPlaceholder ) ) {
+        return QStringLiteral( "Response process step runs a batch file (.bat or .cmd), whose "
+                               "arguments may not hold a placeholder (${...})." );
+    }
+    return {};
+}
+
+QRegularExpression responseProcessFilterRegex( const ResponseProcessFilter& filter )
+{
+    return QRegularExpression( filter.pattern, filter.caseInsensitive
+                                                   ? QRegularExpression::CaseInsensitiveOption
+                                                   : QRegularExpression::NoPatternOption );
+}
+
 bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QString& line,
+                                 QString* kept )
+{
+    return responseProcessFilterKeeps( filter, responseProcessFilterRegex( filter ), line, kept );
+}
+
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
+                                 const QRegularExpression& regex, const QString& line,
                                  QString* kept )
 {
     if ( filter.pattern.isEmpty() ) {
@@ -1245,10 +1297,6 @@ bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QStr
         }
         return true;
     }
-    const QRegularExpression regex( filter.pattern,
-                                    filter.caseInsensitive
-                                        ? QRegularExpression::CaseInsensitiveOption
-                                        : QRegularExpression::NoPatternOption );
     const auto match = regex.match( line );
     // An inverted filter keeps the lines it does not match, so there is no group to take.
     if ( filter.invert ) {
@@ -1457,6 +1505,26 @@ QStringList responseProcessPrograms( const ResponseDefinition& response )
         }
     }
     return programs;
+}
+
+QStringList responseProcessCommands( const ResponseDefinition& response )
+{
+    QStringList commands;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        // Each argument quoted, so the user sees where one ends and the next starts.
+        auto command = step.process.program;
+        for ( const auto& argument : step.process.arguments ) {
+            command += QStringLiteral( " \"%1\"" ).arg( argument );
+        }
+        if ( !step.process.workingDirectory.isEmpty() ) {
+            command += QStringLiteral( " (in %1)" ).arg( step.process.workingDirectory );
+        }
+        commands.append( command );
+    }
+    return commands;
 }
 
 QString responseProcessFingerprint( const ResponseDefinition& response )

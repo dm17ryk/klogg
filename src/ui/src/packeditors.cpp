@@ -332,16 +332,23 @@ void runWithMerge( QWidget* parent, QPointer<cilogg::plugins::PluginManager> man
 
 void runPackAwareInstall( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
                           Executor executor, const CommanderRequest& request, const QString& name,
-                          const std::function<void( const QVariantMap& )>& done )
+                          const std::function<void( const QVariantMap& )>& done,
+                          const QVector<ResponseDefinition>& trusted )
 {
     // #259b: an install or update of an enabled pack may bring responses that start programs;
-    // the package is only known once installed, so they are asked about then.
+    // what is installed (merged with the user's edits) is only known then, so they are asked
+    // about then. The pack is the one the job installed: an install from a folder or a ZIP names
+    // none in its request (independent review of #259b).
     const QPointer<QWidget> owner( parent );
-    const auto packId = request.pluginId;
     runWithMerge( parent, manager, executor, request, name,
-                  [ owner, manager, packId, name, done ]( const QVariantMap& job ) {
+                  [ owner, manager, requested = request.pluginId, name, done,
+                    trusted ]( const QVariantMap& job ) {
                       if ( job.value( "state" ) == "completed" && manager ) {
-                          confirmInstalledPackPrograms( owner, manager, packId, name );
+                          const auto installed
+                              = job.value( "result" ).toMap().value( "pluginId" ).toString();
+                          confirmInstalledPackPrograms( owner, manager,
+                                                        installed.isEmpty() ? requested : installed,
+                                                        name, trusted );
                       }
                       if ( done ) {
                           done( job );
@@ -470,6 +477,28 @@ std::optional<QString> runMergeTool( QWidget* parent, const QString& base, const
     return text;
 }
 
+QJsonObject storedPackItem( const Executor& executor, const QString& packId, const QString& path )
+{
+    if ( !path.startsWith( QLatin1String( "responses/" ) ) ) {
+        return {}; // only responses start programs
+    }
+    const auto read = executor( packRequest( "pack_read", packId, { { "path", path } } ) );
+    return read.ok()
+               ? QJsonDocument::fromJson( read.payload.value( "content" ).toString().toUtf8() ).object()
+               : QJsonObject{};
+}
+
+QJsonObject confirmStoredPackItemPrograms( QWidget* parent, const Executor& executor,
+                                           const QString& packId, const QString& packName,
+                                           const QString& path, const QJsonObject& before )
+{
+    const auto after = storedPackItem( executor, packId, path );
+    if ( !after.isEmpty() ) { // a deleted item starts nothing
+        confirmEditedPackResponsePrograms( parent, packId, packName, path, before, after );
+    }
+    return after;
+}
+
 void openPackItemEditor( QWidget* parent, Executor executor, const QString& packId,
                          const QString& packName, const QString& path )
 {
@@ -508,11 +537,16 @@ void openPackItemEditor( QWidget* parent, Executor executor, const QString& pack
     save->setDefault( true );
     auto folder = std::make_shared<QTemporaryDir>();
     const auto externalFile = folder->filePath( QStringLiteral( "item" ) + suffixOf( path ) );
+    // The response as stored before each change, so a change of its programs is asked about.
+    auto storedItem = storedPackItem( executor, packId, path );
+    // After History or Reset changed the item: shown again, and its programs asked about (#259b).
     const auto reloadFromStore = [ & ] {
         const auto again = executor( packRequest( "pack_read", packId, { { "path", path } } ) );
         if ( again.ok() ) {
             text->setPlainText( again.payload.value( "content" ).toString() );
         }
+        storedItem
+            = confirmStoredPackItemPrograms( &dialog, executor, packId, packName, path, storedItem );
     };
     QObject::connect( external, &QPushButton::clicked, &dialog, [ & ] {
         if ( !folder->isValid() || !writeEditedTextFile( externalFile, text->toPlainText() ) ) {
@@ -549,6 +583,9 @@ void openPackItemEditor( QWidget* parent, Executor executor, const QString& pack
             QMessageBox::warning( &dialog, title, result.message );
             return;
         }
+        // An edited response that starts other programs asks to allow them (#259b).
+        storedItem
+            = confirmStoredPackItemPrograms( &dialog, executor, packId, packName, path, storedItem );
         dialog.accept();
     } );
     QObject::connect( close, &QPushButton::clicked, &dialog, &QDialog::reject );
@@ -651,8 +688,13 @@ void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
     QObject::connect( history, &QPushButton::clicked, &dialog, [ & ] {
         const auto path = selected( Qt::UserRole );
         if ( !path.isEmpty() ) {
+            auto before = storedPackItem( executor, packId, path );
             showPackItemHistory( &dialog, executor, packId, path, tr( "History of %1" ).arg( path ),
-                                 refresh );
+                                 [ & ] {
+                                     refresh();
+                                     before = confirmStoredPackItemPrograms(
+                                         &dialog, executor, packId, packName, path, before );
+                                 } );
         }
     } );
     const auto resetPath = [ & ]( const QString& path ) {
@@ -665,6 +707,25 @@ void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
              != QMessageBox::Yes ) {
             return;
         }
+        // The responses as they were, so that one whose programs the reset changed is asked
+        // about (#259b).
+        QStringList responses;
+        if ( path.isEmpty() ) {
+            const auto files = executor( packRequest( "pack_files", packId ) );
+            for ( const auto& value : files.payload.value( "files" ).toList() ) {
+                const auto file = value.toMap();
+                if ( file.value( "kind" ).toString() == QLatin1String( "response" ) ) {
+                    responses.append( file.value( "path" ).toString() );
+                }
+            }
+        }
+        else {
+            responses.append( path );
+        }
+        QMap<QString, QJsonObject> before;
+        for ( const auto& response : responses ) {
+            before.insert( response, storedPackItem( executor, packId, response ) );
+        }
         const auto result = executor(
             packRequest( "pack_reset", packId,
                          path.isEmpty() ? QVariantMap{} : QVariantMap{ { "path", path } } ) );
@@ -672,6 +733,13 @@ void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
             QMessageBox::warning( &dialog, dialog.windowTitle(), result.message );
         }
         refresh();
+        if ( !result.ok() ) {
+            return;
+        }
+        for ( auto item = before.cbegin(); item != before.cend(); ++item ) {
+            confirmStoredPackItemPrograms( &dialog, executor, packId, packName, item.key(),
+                                           item.value() );
+        }
     };
     QObject::connect( reset, &QPushButton::clicked, &dialog, [ & ] {
         const auto path = selected( Qt::UserRole );

@@ -130,8 +130,10 @@ struct ResponseProcessFilter {
     QString group;
 };
 
-// A step that starts a program (#259b). The program, each argument and the working directory may
-// use the match placeholders; the arguments go to the program as a list, never through a shell.
+// A step that starts a program (#259b). Each argument may use the match placeholders; the
+// arguments go to the program as a list, never through a shell. The program and the working
+// directory are taken as written: a placeholder there would let the log choose what runs, so they
+// may hold none (independent review of #259b).
 struct ResponseProcessStep {
     static constexpr int DefaultTimeoutMs = 30000;
 
@@ -152,6 +154,22 @@ struct ResponseProcessStep {
 // The output line a filter keeps, in `kept` (the whole line, or its group's text), or false.
 bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QString& line,
                                  QString* kept );
+// The same with the filter's expression compiled once (responseProcessFilterRegex), for a
+// program's every output line.
+QRegularExpression responseProcessFilterRegex( const ResponseProcessFilter& filter );
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
+                                 const QRegularExpression& regex, const QString& line,
+                                 QString* kept );
+// Whether `text` holds a placeholder (anything from "${").
+bool responseProcessTextHasPlaceholder( const QString& text );
+// Whether `program` is a batch file (.bat or .cmd, any case, spaces around it ignored): Windows
+// runs it through cmd.exe, which reads its arguments by rules of its own that QProcess does not
+// quote for, so text from the log could add commands there.
+bool responseProcessProgramIsBatch( const QString& program );
+// Why a process step may not run as written (a placeholder in its program or working directory,
+// or a batch file with a placeholder in its arguments), or an empty string. The validation, the
+// actions file parser and the runtime all refuse such a step.
+QString responseProcessStepRefusal( const ResponseProcessStep& process );
 // `text` with each ${name} replaced by its value; a name without one is added to `missing` and
 // left as it is. Only the ${name} form: an argument may hold braces of its own.
 QString resolveResponseProcessText( const QString& text, const QMap<QString, QString>& values,
@@ -273,6 +291,9 @@ void syncResponseActionId( ResponseActionDefinition* response );
 bool responseNeedsStepKinds( const ResponseDefinition& response );
 // The programs a response's process steps start, in step order (#259b); empty when it has none.
 QStringList responseProcessPrograms( const ResponseDefinition& response );
+// One line per process step: its program, its arguments (each quoted) and its working directory,
+// as the approval questions show them (independent review of #259b).
+QStringList responseProcessCommands( const ResponseDefinition& response );
 // A hash of what the response's process steps start (program, arguments, working directory), or
 // an empty string when it has none: an approval to run them holds while it is the same (#259b).
 QString responseProcessFingerprint( const ResponseDefinition& response );

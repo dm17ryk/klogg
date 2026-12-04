@@ -417,6 +417,17 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
         }
     };
     text( "working_directory", &out->workingDirectory );
+    // A step that may not run as written (a placeholder in its program or working directory, or a
+    // batch file with one in its arguments) is left out with a warning, as one without a program
+    // is (independent review of #259b).
+    const auto refusesToRun = [ & ] {
+        const auto refusal = responseProcessStepRefusal( *out );
+        if ( refusal.isEmpty() ) {
+            return true;
+        }
+        warn( refusal.chopped( 1 ) ); // without its full stop: the warning adds its own
+        return false;
+    };
     flag( object, "wait", &out->wait );
     flag( object, "capture", &out->capture );
     flag( object, "capture_stderr", &out->captureStderr );
@@ -435,7 +446,7 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
     if ( object.contains( "filter" ) ) {
         if ( !object.value( "filter" ).isObject() ) {
             warn( QStringLiteral( "Invalid process step filter" ) );
-            return true;
+            return refusesToRun();
         }
         const auto filter = object.value( "filter" ).toObject();
         const QSet<QString> filterKeys = { "pattern", "invert", "case_insensitive", "group" };
@@ -458,7 +469,9 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
             if ( group.isString() ) {
                 out->filter.group = group.toString();
             }
+            // A whole number from 0 that fits an int, as the pack check takes it.
             else if ( group.isDouble() && group.toDouble() >= 0
+                      && group.toDouble() <= std::numeric_limits<int>::max()
                       && group.toDouble() == std::floor( group.toDouble() ) ) {
                 out->filter.group = QString::number( group.toInt() );
             }
@@ -467,7 +480,7 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
             }
         }
     }
-    return true;
+    return refusesToRun();
 }
 
 bool parseResponse( const QJsonObject& object,

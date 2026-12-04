@@ -3,6 +3,7 @@
 #include "actionsconfig.h"
 #include "commander.h"
 #include "pluginmanager.h"
+#include <QJsonObject>
 #include <QPointer>
 #include <QWidget>
 #include <functional>
@@ -42,13 +43,36 @@ bool packNeedsTrust( const QStringList& contents, const QStringList& programs );
 // approved (#259b): a trusted pack's programs count as approved, as long as they stay the same.
 QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManager* manager,
                                                     const QString& id );
-// "<response name>: <program>, <program>" for each response.
+// "<response name>: <command>; <command>" for each response, each command its program, arguments
+// and working directory (responseProcessCommands).
 QStringList packProgramLines( const QVector<ResponseDefinition>& responses );
 // After an install or update of the enabled pack `id`: asks about the programs its responses start
-// that are not approved yet (an install cannot tell before it has the package). Yes approves them;
-// No leaves those responses unable to run until the pack is trusted again (disable and enable).
+// that are not approved yet. Yes approves them; No leaves those responses unable to run until the
+// pack is trusted again (disable and enable). A response in `trusted` (the user approved exactly
+// those programs in the question before the install, confirmLocalPackInstall) is approved without
+// asking again.
 void confirmInstalledPackPrograms( QWidget* parent, cilogg::plugins::PluginManager* manager,
-                                   const QString& id, const QString& name );
+                                   const QString& id, const QString& name,
+                                   const QVector<ResponseDefinition>& trusted = {} );
+// The responses (pack-local ids) of the local package `path` (a folder or a ZIP, its manifest
+// `manifest`) that start programs, read from the package before it is installed. Never trusted:
+// only for the question.
+QVector<ResponseDefinition> packagePackPrograms( const QString& path, const QJsonObject& manifest );
+// Before a local package (Install Folder / Install ZIP / Reinstall from a path) replaces an enabled
+// pack: asks as confirmPackLua does, naming the programs of its responses that are not approved
+// yet. False when the user refuses. When the question was asked and named programs, `trusted`
+// gets those responses, for confirmInstalledPackPrograms after the install (independent review
+// of #259b).
+bool confirmLocalPackInstall( QWidget* parent, cilogg::plugins::PluginManager* manager,
+                              const QString& path, QVector<ResponseDefinition>* trusted );
+// After the user changed the pack item `path` of pack `packId` (a form, the text editor, History or
+// Reset) from `before` to `after` (the item as stored; `before` empty when unknown): when it is a
+// response whose edit changed the programs it starts (program, arguments, working directory) and
+// they are not approved as they now stand, asks to allow them, as for a trusted pack; Yes approves
+// them (independent review of #259b). An edit of anything else asks nothing.
+void confirmEditedPackResponsePrograms( QWidget* parent, const QString& packId,
+                                        const QString& packName, const QString& path,
+                                        const QJsonObject& before, const QJsonObject& after );
 // The Installed tab's text for a pack's Python decoders (get_plugins `pythonDecoders` and
 // `pythonDecodersActive`), following the host's `python_decoders` feature in `hostFeatures`
 // (MD03b): "requires a newer CILogg" without it, the decoders' IDs from the manifest's

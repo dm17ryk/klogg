@@ -354,6 +354,25 @@ QString processStepError( const QJsonObject& step )
     if ( step.contains( "working_directory" ) && !step.value( "working_directory" ).isString() ) {
         return QStringLiteral( "whose working_directory is not text" );
     }
+    // As responseProcessStepRefusal: the log may not choose what runs (a placeholder in the
+    // program or the working directory), nor reach cmd.exe through a batch file's arguments
+    // (independent review of #259b). CILogg leaves such a step out with a warning.
+    const auto placeholder = []( const QString& text ) { return text.contains( QLatin1String( "${" ) ); };
+    if ( placeholder( program.toString() ) ) {
+        return QStringLiteral( "whose program holds a placeholder" );
+    }
+    if ( placeholder( step.value( "working_directory" ).toString() ) ) {
+        return QStringLiteral( "whose working_directory holds a placeholder" );
+    }
+    const auto name = program.toString().trimmed();
+    const auto arguments = step.value( "arguments" ).toArray();
+    if ( ( name.endsWith( QLatin1String( ".bat" ), Qt::CaseInsensitive )
+           || name.endsWith( QLatin1String( ".cmd" ), Qt::CaseInsensitive ) )
+         && std::any_of( arguments.begin(), arguments.end(), [ &placeholder ]( const QJsonValue& value ) {
+                return placeholder( value.toString() );
+            } ) ) {
+        return QStringLiteral( "that runs a batch file with a placeholder in its arguments" );
+    }
     const auto wholeFromZero = []( const QJsonValue& value ) {
         return value.isDouble() && value.toDouble() >= 0
                && value.toDouble() <= std::numeric_limits<int>::max()

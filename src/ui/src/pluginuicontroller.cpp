@@ -442,14 +442,11 @@ void PluginUiController::reinstallFrom( QWidget* parent, QLabel* status, const Q
             }
         }
     }
-    if ( !package.isEmpty() ) {
-        const auto manifest = cilogg::plugins::PluginRepository::packageManifest( package );
-        if ( cilogg::plugins::isConfigPack( manifest )
-             && !pluginsui::confirmPackLua( parent, manager_, pluginId, name,
-                                            cilogg::plugins::packContents( manifest ), false ) ) {
-            status->setText( tr( "%1 was not reinstalled." ).arg( name ) );
-            return;
-        }
+    // #259b: and the programs its responses start, named.
+    QVector<ResponseDefinition> trusted;
+    if ( !package.isEmpty() && !pluginsui::confirmLocalPackInstall( parent, manager_, package, &trusted ) ) {
+        status->setText( tr( "%1 was not reinstalled." ).arg( name ) );
+        return;
     }
     CommanderRequest request;
     request.action = CommanderAction::PluginManage;
@@ -465,7 +462,8 @@ void PluginUiController::reinstallFrom( QWidget* parent, QLabel* status, const Q
     LOG_INFO << "Plugin reinstall requested id=" << pluginId.toStdString();
     const QPointer<QLabel> label( status );
     pluginsui::runPackAwareInstall(
-        parent, manager_, executor_, request, name, [ label, name ]( const QVariantMap& job ) {
+        parent, manager_, executor_, request, name,
+        [ label, name ]( const QVariantMap& job ) {
             if ( !label ) {
                 return;
             }
@@ -474,7 +472,8 @@ void PluginUiController::reinstallFrom( QWidget* parent, QLabel* status, const Q
                                       + pluginsui::jobWarningSuffix( job )
                                 : tr( "Could not reinstall %1: %2" )
                                       .arg( name, job.value( "error" ).toString() ) );
-        } );
+        },
+        trusted );
 }
 
 bool PluginUiController::confirmPackLua( QWidget* parent, const QString& id ) const
@@ -1397,14 +1396,12 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
                                   : QFileDialog::getOpenFileName( tab, tr( "Plugin package" ), {},
                                                                   "ZIP (*.zip)" );
             if ( !path.isEmpty() ) {
-                // A local package that replaces an enabled pack with Lua: asked first (design
-                // 4.3). The manifest is only read for the question; the install checks it.
+                // A local package that replaces an enabled pack with Lua, or with responses that
+                // start programs: asked first (design 4.3, #259b). The manifest is only read for
+                // the question; the install checks it.
                 const auto manifest = cilogg::plugins::PluginRepository::packageManifest( path );
-                if ( cilogg::plugins::isConfigPack( manifest )
-                     && !pluginsui::confirmPackLua(
-                         tab, manager_, manifest.value( "id" ).toString(),
-                         manifest.value( "name" ).toString(),
-                         cilogg::plugins::packContents( manifest ), false ) ) {
+                QVector<ResponseDefinition> trusted;
+                if ( !pluginsui::confirmLocalPackInstall( tab, manager_, path, &trusted ) ) {
                     return;
                 }
                 CommanderRequest r;
@@ -1415,13 +1412,15 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
                 // Installing over an edited pack may need the merge window (design 4.6).
                 const auto name = manifest.value( "name" ).toString( QFileInfo( path ).fileName() );
                 pluginsui::runPackAwareInstall(
-                    tab, manager_, executor_, r, name, [ status, name ]( const QVariantMap& job ) {
+                    tab, manager_, executor_, r, name,
+                    [ status, name ]( const QVariantMap& job ) {
                         status->setText( job.value( "state" ) == "completed"
                                              ? tr( "Installed %1." ).arg( name )
                                                    + pluginsui::jobWarningSuffix( job )
                                              : tr( "Could not install %1: %2" )
                                                    .arg( name, job.value( "error" ).toString() ) );
-                    } );
+                    },
+                    trusted );
             }
         } );
     }

@@ -1495,7 +1495,9 @@ TEST_CASE( "A process step that waits holds the next step until its program exit
         CHECK( responseEntries( QStringLiteral( "process_exited" ) ).size() == 1 );
     }
     else {
-        // At once, while the program still runs.
+        // As soon as the program started (the start does not block, so on some platforms that
+        // comes from the event loop), while it still runs.
+        REQUIRE( QTest::qWaitFor( [] { return !journaledSends().isEmpty(); }, 15000 ) );
         CHECK( journaledSends().size() == 1 );
         CHECK( responseEntries( QStringLiteral( "process_exited" ) ).isEmpty() );
     }
@@ -1769,6 +1771,218 @@ TEST_CASE( "A waiting process step chains into a timed saved action and a delaye
     // inline step's 60 from the action's actual send.
     CHECK( exited.front().time.msecsTo( sends.at( 0 ).time ) >= 89 );
     CHECK( sends.at( 0 ).time.msecsTo( sends.at( 1 ).time ) >= 59 );
+}
+
+TEST_CASE( "A program that fails to start fails its step without blocking, and stops the run "
+           "only when asked (#259b review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // The start is asynchronous: a missing program is the errorOccurred( FailedToStart ) path,
+    // waiting or not, and the run goes on (or stops) once.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const bool waits = GENERATE( true, false );
+    const bool stop = GENERATE( true, false );
+    CAPTURE( waits, stop );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    auto step = fixtureStep( { "--print", "never" }, waits );
+    step.process.program = folder.filePath( QStringLiteral( "missing-program-259b.exe" ) );
+    step.process.stopOnFailure = stop;
+    auto response = testResponse( 7521 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_MISSING" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_failed" ) ).isEmpty(); }, 15000 ) );
+    REQUIRE( waitForActionTimers() );
+    const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( failed.size() == 1 );
+    CHECK( failed.front().text.contains( "failed to start" ) );
+    CHECK( failed.front().data.value( "exitCode" ).toInt() == -1 );
+    CHECK( responseEntries( QStringLiteral( "process_exited" ) ).isEmpty() );
+    // The step after it runs exactly once, or never with stop on failure.
+    CHECK( journaledSends().size() == ( stop ? 0 : 1 ) );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+}
+
+TEST_CASE( "Destroying the session while a waiting program runs neither crashes nor goes on",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    auto step = fixtureStep( { "--print", "EARLY", "--sleep", "5000", "--print", "LATE" } );
+    step.process.capture = true;
+    step.process.timeoutMs = 0;
+    auto response = testResponse( 7522 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    auto session
+        = std::make_unique<StreamSession>( settingsFor( QStringLiteral( "TEST_PROCESS_DESTROY" ) ) );
+    StreamSessionTestAccess::openConnection( *session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( session.get(), response, {}, &error ) );
+    // Running, and its first line read.
+    REQUIRE( QTest::qWaitFor( [] { return keptOutput().contains( QStringLiteral( "EARLY" ) ); },
+                              15000 ) );
+    QPointer<QProcess> program = session->findChildren<QProcess*>().value( 0 );
+    REQUIRE( program );
+    CHECK( program->state() != QProcess::NotRunning );
+    // The session goes, and its program with it; nothing more happens for the run.
+    session.reset();
+    CHECK( program.isNull() );
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().isEmpty() );
+    CHECK( responseEntries( QStringLiteral( "process_exited" ) ).isEmpty() );
+    CHECK( responseEntries( QStringLiteral( "process_failed" ) ).isEmpty() );
+    CHECK_FALSE( keptOutput().contains( QStringLiteral( "LATE" ) ) );
+}
+
+TEST_CASE( "A process step that may not run as written fails without starting (#259b review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // The validation refuses these; a step that still reaches the runtime (an older file, a pack
+    // read another way) fails at once, and its program and working directory are never resolved.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const auto kind = GENERATE( 0, 1, 2 );
+    const bool stop = GENERATE( true, false );
+    CAPTURE( kind, stop );
+    auto step = fixtureStep( { "--print", "x" } );
+    switch ( kind ) {
+    case 0: // a batch file whose argument comes from the log
+        step.process.program = QStringLiteral( "C:/tools/Run.CMD " );
+        step.process.arguments = { QStringLiteral( "${line}" ) };
+        break;
+    case 1: // a program chosen by the log
+        step.process.program = QStringLiteral( "${1}" );
+        break;
+    default: // a working directory chosen by the log
+        step.process.workingDirectory = QStringLiteral( "${1}" );
+        break;
+    }
+    step.process.stopOnFailure = stop;
+    auto response = testResponse( 7523 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_REFUSED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    // The match offers the fixture itself as ${1}: it is still not run.
+    const QMap<QString, QString> captures{ { QStringLiteral( "1" ),
+                                             QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) } };
+    QString error;
+    CHECK( executeResponseDefinition( &session, response, captures, &error,
+                                      QStringLiteral( "\" & calc & \"" ) )
+           == !stop );
+    if ( stop ) {
+        CHECK( error.contains( "refused" ) );
+    }
+    REQUIRE( waitForActionTimers() );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( failed.size() == 1 );
+    CHECK( failed.front().data.value( "refused" ).toBool() );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+    CHECK( journaledSends().size() == ( stop ? 0 : 1 ) );
+}
+
+TEST_CASE( "A process step keeps its last kept lines and counts the dropped ones (#259b review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QStringList arguments;
+    constexpr int Lines = 1005;
+    for ( int line = 0; line < Lines; ++line ) {
+        arguments << QStringLiteral( "--print" ) << QStringLiteral( "L%1" ).arg( line );
+    }
+    auto step = fixtureStep( arguments );
+    step.process.capture = true;
+    auto response = testResponse( 7524 );
+    response.response.steps = { step };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_MANY" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    const auto exited = responseEntries( QStringLiteral( "process_exited" ) ).front();
+    CHECK( exited.data.value( "keptLines" ).toInt() == 1000 );
+    CHECK( exited.data.value( "droppedLines" ).toLongLong() == Lines - 1000 );
+}
+
+TEST_CASE( "A pack's response runs its programs only once its pack is trusted with them",
+           "[serial][session][actions][actionruntime][responses][process][E16]" )
+{
+    // The pack branch of processesApproved (#259b review): the approval is the pack's, by its
+    // pack-local id, given when the user trusts the pack.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    const auto approvals = QStringLiteral( "Actions/processApprovals/pack/process.pack" );
+    settings.remove( approvals );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto local = testResponse( 4 );
+    local.name = QStringLiteral( "Pack program" );
+    local.response.steps = { fixtureStep( { "--print", "x" } ),
+                             inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    manager.setPackItems( { { "process.pack", "Process pack", {}, { local } } } );
+    REQUIRE( manager.packResponses().size() == 1 );
+    const auto packResponse = manager.packResponses().first().response;
+    REQUIRE( packResponse.id >= PackItemIdBase );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_PACK" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    // Not trusted: nothing runs, and it is logged once, not on every match.
+    CHECK_FALSE( manager.processesApproved( packResponse ) );
+    CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    CHECK( error.contains( "not approved" ) );
+    CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).size() == 1 );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    CHECK( journaledSends().isEmpty() );
+    // A user's approval of the same id does not count for the pack's response.
+    ActionsManager::instance().approveProcesses( local );
+    CHECK_FALSE( manager.processesApproved( packResponse ) );
+    // Approval changed: refused again, it is logged again (once).
+    CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).size() == 2 );
+    auto none = local;
+    none.response.steps.clear();
+    ActionsManager::instance().approveProcesses( none );
+
+    // Trusted with these programs: it runs.
+    manager.approvePackProcesses( QStringLiteral( "process.pack" ), { local } );
+    CHECK( manager.processesApproved( packResponse ) );
+    REQUIRE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    REQUIRE( QTest::qWaitFor( [] { return !journaledSends().isEmpty(); }, 15000 ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    REQUIRE( waitForPrograms( session ) );
+    // Its programs changed (an update or an edit): not approved any more.
+    auto changed = local;
+    changed.response.steps[ 0 ].process.arguments = { QStringLiteral( "--print" ),
+                                                      QStringLiteral( "y" ) };
+    manager.setPackItems( { { "process.pack", "Process pack", {}, { changed } } } );
+    REQUIRE( manager.packResponses().size() == 1 );
+    CHECK_FALSE( manager.processesApproved( manager.packResponses().first().response ) );
+    manager.setPackItems( {} );
+    settings.remove( "PackActions" );
+    settings.remove( approvals );
 }
 
 TEST_CASE( "A pack change while a waiting program runs stops the rest of the run, not the program",

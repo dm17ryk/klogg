@@ -5,6 +5,7 @@
 #include "configpack.h"
 #include "log.h"
 #include "packeditors.h"
+#include "pluginrepository.h"
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -21,6 +22,7 @@
 #include <QMap>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTimer>
@@ -776,21 +778,143 @@ QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManag
 
 QStringList packProgramLines( const QVector<ResponseDefinition>& responses )
 {
+    // Each full command (program, arguments, working directory), not only the program: what runs
+    // is what the user approves (independent review of #259b).
     QStringList lines;
     for ( const auto& response : responses ) {
         lines.append( QStringLiteral( "%1: %2" ).arg(
-            response.name, responseProcessPrograms( response ).join( QStringLiteral( ", " ) ) ) );
+            response.name, responseProcessCommands( response ).join( QStringLiteral( "; " ) ) ) );
     }
     return lines;
 }
 
+namespace {
+// Whether `response` (pack-local id) is one of `trusted` exactly as it starts its programs.
+bool trustedAsIs( const ResponseDefinition& response, const QVector<ResponseDefinition>& trusted )
+{
+    const auto fingerprint = responseProcessFingerprint( response );
+    return std::any_of( trusted.cbegin(), trusted.cend(),
+                        [ &response, &fingerprint ]( const ResponseDefinition& candidate ) {
+                            return candidate.id == response.id
+                                   && responseProcessFingerprint( candidate ) == fingerprint;
+                        } );
+}
+
+// The responses of an actions file that start programs.
+QVector<ResponseDefinition> startingResponses( const QByteArray& actionsFile )
+{
+    QVector<ResponseDefinition> starting;
+    for ( const auto& response : ActionsConfigParser().parseJson( actionsFile ).responses ) {
+        if ( !responseProcessPrograms( response ).isEmpty() ) {
+            starting.append( response );
+        }
+    }
+    return starting;
+}
+} // namespace
+
+QVector<ResponseDefinition> packagePackPrograms( const QString& path, const QJsonObject& manifest )
+{
+    cilogg::plugins::PackContent content;
+    if ( !cilogg::plugins::validatePackManifest( manifest, &content ).isEmpty()
+         || content.actions.isEmpty() ) {
+        return {};
+    }
+    return startingResponses( cilogg::plugins::PluginRepository::packageFile(
+        path, content.actions, cilogg::plugins::MaxPackFileBytes ) );
+}
+
+bool confirmLocalPackInstall( QWidget* parent, cilogg::plugins::PluginManager* manager,
+                              const QString& path, QVector<ResponseDefinition>* trusted )
+{
+    const auto manifest = cilogg::plugins::PluginRepository::packageManifest( path );
+    if ( !cilogg::plugins::isConfigPack( manifest ) ) {
+        return true;
+    }
+    const auto id = manifest.value( "id" ).toString();
+    const auto contents = cilogg::plugins::packContents( manifest );
+    // Its programs that are not approved as they are: those an install would ask about.
+    const auto programs = ActionsManager::instance().unapprovedPackProcesses(
+        id, packagePackPrograms( path, manifest ) );
+    const auto lines = packProgramLines( programs );
+    if ( !confirmPackLua( parent, manager, id, manifest.value( "name" ).toString(), contents, false,
+                          lines ) ) {
+        return false;
+    }
+    // confirmPackLua asks only about an enabled pack; the user saw these programs only then.
+    if ( trusted != nullptr && manager && !lines.isEmpty()
+         && manager->enabledPacks().contains( id ) ) {
+        *trusted = programs;
+    }
+    return true;
+}
+
+void confirmEditedPackResponsePrograms( QWidget* parent, const QString& packId,
+                                        const QString& packName, const QString& path,
+                                        const QJsonObject& before, const QJsonObject& after )
+{
+    // Only a response item ("responses/<local id>.json").
+    static const QRegularExpression responsePath( QStringLiteral( R"(^responses/(\d+)\.json$)" ) );
+    const auto match = responsePath.match( path );
+    if ( !match.hasMatch() ) {
+        return;
+    }
+    QString error;
+    auto definition = responseDefinitionFromVariantMap( after.toVariantMap(), &error );
+    if ( !error.isEmpty() ) {
+        return; // a pack response CILogg cannot read starts nothing
+    }
+    bool numbered = false;
+    definition.id = match.captured( 1 ).toInt( &numbered );
+    if ( !numbered || responseProcessPrograms( definition ).isEmpty() ) {
+        return;
+    }
+    // An edit that leaves what it starts as it was asks nothing: the pack's trust (or its
+    // absence) still covers it.
+    QString beforeError;
+    const auto previous = before.isEmpty()
+                              ? ResponseDefinition{}
+                              : responseDefinitionFromVariantMap( before.toVariantMap(), &beforeError );
+    if ( !before.isEmpty() && beforeError.isEmpty()
+         && responseProcessFingerprint( previous ) == responseProcessFingerprint( definition ) ) {
+        return;
+    }
+    auto& actions = ActionsManager::instance();
+    const auto unapproved = actions.unapprovedPackProcesses( packId, { definition } );
+    if ( unapproved.isEmpty() ) {
+        return;
+    }
+    const auto label = packName.isEmpty() ? packId : packName;
+    if ( confirm( parent, tr( "Configuration Pack Programs" ),
+                  tr( "The edited response of \"%1\" starts programs on this computer, with your "
+                      "permissions, whenever it matches:\n\n%2\n\nAllow them? If you do not, the "
+                      "response runs nothing until you allow them (edit it again, or disable and "
+                      "enable the pack)." )
+                      .arg( label, packProgramLines( unapproved ).join( QLatin1Char( '\n' ) ) ) ) ) {
+        actions.approvePackProcesses( packId, unapproved );
+    }
+    else {
+        LOG_INFO << "Edited pack response programs not approved pack=" << packId.toStdString()
+                 << " local=" << definition.id;
+    }
+}
+
 void confirmInstalledPackPrograms( QWidget* parent, cilogg::plugins::PluginManager* manager,
-                                   const QString& id, const QString& name )
+                                   const QString& id, const QString& name,
+                                   const QVector<ResponseDefinition>& trusted )
 {
     if ( !manager || id.isEmpty() || !manager->enabledPacks().contains( id ) ) {
         return;
     }
-    const auto unapproved = unapprovedPackPrograms( manager, id );
+    QVector<ResponseDefinition> unapproved;
+    QVector<ResponseDefinition> alreadyTrusted;
+    for ( const auto& response : unapprovedPackPrograms( manager, id ) ) {
+        ( trustedAsIs( response, trusted ) ? alreadyTrusted : unapproved ).append( response );
+    }
+    // Asked before the install, and installed as asked (no merge changed them).
+    if ( !alreadyTrusted.isEmpty() ) {
+        ActionsManager::instance().approvePackProcesses( id, alreadyTrusted );
+    }
     if ( unapproved.isEmpty() ) {
         return;
     }

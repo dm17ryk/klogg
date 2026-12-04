@@ -94,6 +94,10 @@ void editInForm( QWidget* parent, const Executor& executor, const QString& packI
             QMessageBox::warning( &dialog, kind.title, again );
             return;
         }
+        // History or Reset changed it: a response whose programs changed asks (#259b review).
+        if ( stored && fresh ) {
+            confirmEditedPackResponsePrograms( &dialog, packId, packName, path, *stored, *fresh );
+        }
         stored = fresh;
         definition = freshDefinition;
         kind.load( dialog, *definition );
@@ -123,6 +127,9 @@ void editInForm( QWidget* parent, const Executor& executor, const QString& packI
             { { "path", path },
               { "content", QString::fromUtf8( QJsonDocument( edited ).toJson() ) } } ) );
         if ( result.ok() ) {
+            // An edited response's changed programs are asked about, as for a trusted pack:
+            // otherwise it would silently stop running (independent review of #259b).
+            confirmEditedPackResponsePrograms( parent, packId, packName, path, *stored, edited );
             return;
         }
         QMessageBox::warning( &dialog, kind.title, result.message );

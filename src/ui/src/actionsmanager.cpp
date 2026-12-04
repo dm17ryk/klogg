@@ -304,6 +304,7 @@ ActionsImportResult ActionsManager::importFromDefinitions(
 
     actions_ = std::move( actions );
     responses_ = std::move( responses );
+    reportedUnapproved_.clear();
     result.ok = true;
     Q_EMIT actionsChanged();
     Q_EMIT responsesChanged();
@@ -744,6 +745,8 @@ void ActionsManager::setPackItems( const QVector<PackActionItems>& packs )
 
 void ActionsManager::applyPackItems()
 {
+    // The configuration is loaded again: an unapproved response is reported again once.
+    reportedUnapproved_.clear();
     auto& settings = PersistentInfo::getSettings( app_settings{} );
     QVector<ListedAction> actions;
     QVector<ListedResponse> responses;
@@ -1021,6 +1024,7 @@ void ActionsManager::approveProcesses( const ResponseDefinition& response )
         return;
     }
     settings.setValue( processApprovalKey( response.id ), fingerprint );
+    reportedUnapproved_.clear();
     LOG_INFO << "Response processes approved id=" << response.id
              << " programs=" << responseProcessPrograms( response ).join( ", " ).toStdString();
 }
@@ -1029,6 +1033,7 @@ void ActionsManager::approvePackProcesses( const QString& packId,
                                            const QVector<ResponseDefinition>& responses )
 {
     auto& settings = PersistentInfo::getSettings( app_settings{} );
+    reportedUnapproved_.clear();
     for ( const auto& response : responses ) {
         const auto fingerprint = responseProcessFingerprint( response );
         if ( !fingerprint.isEmpty() ) {
@@ -1050,4 +1055,15 @@ ActionsManager::unapprovedPackProcesses( const QString& packId,
         }
     }
     return unapproved;
+}
+
+bool ActionsManager::takeUnapprovedReport( const ResponseDefinition& response )
+{
+    const auto key = QStringLiteral( "%1:%2" ).arg( QString::number( response.id ),
+                                                    responseProcessFingerprint( response ) );
+    if ( reportedUnapproved_.contains( key ) ) {
+        return false;
+    }
+    reportedUnapproved_.insert( key );
+    return true;
 }

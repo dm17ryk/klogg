@@ -549,6 +549,26 @@
                 ]
             }
         },
+        "processStepWithoutBatchPlaceholders": {
+            "description": "A step of kind \"process\" whose program is a batch file (.bat or .cmd, any case) holds no placeholder in its arguments: cmd.exe reads them by its own rules, so text from the log could run other commands.",
+            "not": {
+                "required": [
+                    "program",
+                    "arguments"
+                ],
+                "properties": {
+                    "program": {
+                        "pattern": "\\.([bB][aA][tT]|[cC][mM][dD])\\s*$"
+                    },
+                    "arguments": {
+                        "contains": {
+                            "type": "string",
+                            "pattern": "\\$\\{"
+                        }
+                    }
+                }
+            }
+        },
         "responseStep": {
             "type": "object",
             "additionalProperties": false,
@@ -651,6 +671,9 @@
                                     "action"
                                 ]
                             }
+                        },
+                        {
+                            "$ref": "#/$defs/processStepWithoutBatchPlaceholders"
                         }
                     ]
                 }
@@ -668,7 +691,11 @@
                 "program": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one). Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}."
+                    "pattern": "\\S",
+                    "not": {
+                        "pattern": "\\$\\{"
+                    },
+                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs. A batch file (.bat or .cmd) runs through cmd.exe, which does not read quoted arguments safely, so its arguments may hold no placeholder."
                 },
                 "arguments": {
                     "type": "array",
@@ -676,12 +703,15 @@
                         "type": "string"
                     },
                     "default": [],
-                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced."
+                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced. Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}. Not allowed when the program is a batch file (.bat or .cmd)."
                 },
                 "working_directory": {
                     "type": "string",
                     "default": "",
-                    "description": "The program's working directory (placeholders allowed); empty for CILogg's own."
+                    "not": {
+                        "pattern": "\\$\\{"
+                    },
+                    "description": "The program's working directory, as written (no placeholder); empty for CILogg's own."
                 },
                 "wait": {
                     "type": "boolean",
@@ -726,6 +756,8 @@
                                 "string",
                                 "integer"
                             ],
+                            "minimum": 0,
+                            "maximum": 2147483647,
                             "default": "",
                             "description": "The capture group to keep, by number or name; empty keeps the whole line."
                         }

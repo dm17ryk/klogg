@@ -16,6 +16,7 @@
 #include <QTableWidget>
 #include <QTimer>
 #include <functional>
+#include <limits>
 
 #include "actionsmanager.h"
 #include "responseeditdialog.h"
@@ -232,7 +233,12 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
         childOf<QLineEdit>( stepDialog, "responseStepProcessWorkingDirectory" )
             ->setText( QStringLiteral( "C:/work" ) );
         childOf<QCheckBox>( stepDialog, "responseStepProcessWait" )->setChecked( true );
-        childOf<QSpinBox>( stepDialog, "responseStepProcessTimeout" )->setValue( 5000 );
+        // Any timeout the validation takes is kept, beyond a day too (independent review of
+        // #259b: the box once clipped at 86,400,000).
+        auto* timeout = childOf<QSpinBox>( stepDialog, "responseStepProcessTimeout" );
+        CHECK( timeout->maximum() == std::numeric_limits<int>::max() );
+        timeout->setValue( 100000000 );
+        CHECK( timeout->value() == 100000000 );
         // The filter applies only to captured output.
         auto* pattern = childOf<QLineEdit>( stepDialog, "responseStepProcessFilterPattern" );
         CHECK_FALSE( pattern->isEnabled() );
@@ -264,6 +270,10 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
         auto* message = qobject_cast<QMessageBox*>( box );
         REQUIRE( message );
         CHECK( message->text().contains( QStringLiteral( "tool.exe" ) ) );
+        // The full command: its arguments and its working directory too.
+        CHECK( message->text().contains( QStringLiteral( "${port}" ) ) );
+        CHECK( message->text().contains( QStringLiteral( "two words" ) ) );
+        CHECK( message->text().contains( QStringLiteral( "C:/work" ) ) );
         message->button( allow ? QMessageBox::Yes : QMessageBox::No )->click();
     } );
     static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
@@ -282,7 +292,7 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
                            QStringLiteral( "two words" ) } );
     CHECK( step.process.workingDirectory == QStringLiteral( "C:/work" ) );
     CHECK( step.process.wait );
-    CHECK( step.process.timeoutMs == 5000 );
+    CHECK( step.process.timeoutMs == 100000000 );
     CHECK( step.process.capture );
     CHECK( step.process.captureStderr );
     CHECK( step.process.filter.pattern == QStringLiteral( "^OK (\\d+)" ) );

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QSet>
 #include <optional>
 
 #include "actionsconfig.h"
@@ -122,6 +123,10 @@ class ActionsManager : public QObject {
     QVector<ResponseDefinition>
     unapprovedPackProcesses( const QString& packId,
                              const QVector<ResponseDefinition>& responses ) const;
+    // True the first time an unapproved response (its id and what it starts) is reported, false
+    // after, until an approval is given or the configuration (the user's or the packs') is loaded
+    // again: the runtime logs a response it refuses once, not on every line it matches.
+    bool takeUnapprovedReport( const ResponseDefinition& response );
 
   Q_SIGNALS:
     void actionsChanged();
@@ -152,4 +157,6 @@ class ActionsManager : public QObject {
     QVector<ListedResponse> packResponses_;
     quint64 packGeneration_ = 0;
     bool autoResponsesEnabled_ = true;
+    // The unapproved responses already reported ("<id>:<fingerprint>").
+    QSet<QString> reportedUnapproved_;
 };

@@ -1165,6 +1165,14 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
           process( { { "filter", QJsonObject{ { "invert", 1 } } } } ) },
         { "a process step with a negative filter group",
           process( { { "filter", QJsonObject{ { "group", -1 } } } } ) },
+        { "a process step whose filter group does not fit an int",
+          process( { { "filter", QJsonObject{ { "group", 2147483648.0 } } } } ) },
+        // #259b review: the log may not choose what runs, nor reach cmd.exe.
+        { "a process step with a placeholder in its program", process( { { "program", "${1}" } } ) },
+        { "a process step with a placeholder in its working directory",
+          process( { { "working_directory", "C:/logs/${port}" } } ) },
+        { "a batch file with a placeholder argument",
+          process( { { "program", "C:/x/Run.CMD " }, { "arguments", QJsonArray{ "a", "${line}" } } } ) },
         { "an action step with a process field",
           { QJsonObject{ { "action_id", 3 }, { "program", "p" } } } },
         { "an inline step with a process field",
@@ -1177,6 +1185,20 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         QString refused;
         CHECK( packcanonical::fromActions( withSteps( badSteps, false ), &refused ).isEmpty() );
         CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
+    }
+    // A batch file without placeholders, and an exe with one in its arguments, are taken, and
+    // load as CILogg reads them.
+    for ( const auto& extra :
+          { QJsonObject{ { "program", "run.bat" }, { "arguments", QJsonArray{ "fixed" } } },
+            QJsonObject{ { "program", "tool.exe" }, { "arguments", QJsonArray{ "${line}" } } } } ) {
+        const auto file = withSteps( process( extra ), false );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions( file, &why ).isEmpty() );
+        INFO( why.toStdString() );
+        const auto loaded = ActionsConfigParser().parseJson( file );
+        CHECK( loaded.warnings.isEmpty() );
+        REQUIRE( loaded.responses.size() == 1 );
+        CHECK( loaded.responses.first().response.steps.size() == 1 );
     }
     {
         QString refused;
@@ -1225,8 +1247,13 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
     step.kind = ResponseStepKind::Process;
     step.process.program = QStringLiteral( "notify" );
     starting.response.steps = { step, step };
+    starting.response.steps[ 1 ].process.arguments = { QStringLiteral( "${port}" ),
+                                                        QStringLiteral( "two words" ) };
+    starting.response.steps[ 1 ].process.workingDirectory = QStringLiteral( "C:/work" );
+    // Each full command: program, arguments and working directory (#259b review).
     CHECK( pluginsui::packProgramLines( { starting } )
-           == QStringList{ QStringLiteral( "Notify: notify, notify" ) } );
+           == QStringList{ QStringLiteral(
+               "Notify: notify; notify \"${port}\" \"two words\" (in C:/work)" ) } );
     // A trusted pack's programs count as approved while they stay the same.
     auto& manager = ActionsManager::instance();
     const auto packId = QStringLiteral( "test.process-trust" );
