@@ -300,7 +300,16 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
     CHECK( step.process.filter.caseInsensitive );
     CHECK( step.process.filter.group == QStringLiteral( "1" ) );
     CHECK( step.process.stopOnFailure );
-    CHECK( ActionsManager::instance().processesApproved( edited ) == allow );
+    // Review round 2: the dialog only reports the answer; nothing is stored before the save.
+    CHECK( dialog.processesAllowed() == allow );
+    CHECK_FALSE( ActionsManager::instance().processesApproved( edited ) );
+    // The caller's save stores it, as the Responses window does.
+    auto& manager = ActionsManager::instance();
+    const auto ownResponses = manager.responses();
+    const auto ownActions = manager.actions();
+    QString error;
+    REQUIRE( manager.createResponse( edited, &error, dialog.processesAllowed() ) );
+    CHECK( manager.processesApproved( edited ) == allow );
 
     // Saved again unchanged once allowed: no question.
     if ( allow ) {
@@ -323,6 +332,8 @@ TEST_CASE( "The response editor adds a process step and asks to allow its progra
         CHECK( again.result() == QDialog::Accepted );
         QTest::qWait( 100 );
         CHECK_FALSE( askedAgain );
+        CHECK_FALSE( again.processesAllowed() );
     }
+    REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
     forget();
 }

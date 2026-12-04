@@ -613,8 +613,8 @@ protected:
         processProgramEdit_ = new QLineEdit( processPanel_ );
         named( processProgramEdit_, "responseStepProcessProgram" );
         processProgramEdit_->setToolTip(
-            tr( "The program to start, as written (no ${...} placeholder). It is started "
-                "directly, not through a shell." ) );
+            tr( "The program to start, as written (no ${...} placeholder, no quotes: CILogg "
+                "quotes the path itself). It is started directly, not through a shell." ) );
         auto* browse = new QPushButton( tr( "Browse..." ), processPanel_ );
         named( browse, "responseStepProcessBrowse" );
         connect( browse, &QPushButton::clicked, this, [ this ]() {
@@ -635,7 +635,7 @@ protected:
         processArgumentsEdit_->setToolTip(
             tr( "One argument per line; each stays one argument, spaces included. ${line}, "
                 "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced; not for "
-                "a batch file (.bat or .cmd), which runs through cmd.exe." ) );
+                "cmd.exe or a batch file (.bat or .cmd), which parse their own command line." ) );
         processArgumentsEdit_->setTabChangesFocus( true );
         processArgumentsEdit_->setMinimumHeight( 70 );
 
@@ -1323,11 +1323,16 @@ bool ResponseEditDialog::eventFilter( QObject* watched, QEvent* event )
 void ResponseEditDialog::accept()
 {
     if ( collect() ) {
-        if ( !packResponse_ ) {
-            confirmProcesses();
-        }
+        // Asked here, stored by the caller once the response is saved (#259b review round 2).
+        processesAllowed_
+            = !packResponse_ && askResponseProcessApproval( this, response_, tr( "Edit Response" ) );
         QDialog::accept();
     }
+}
+
+bool ResponseEditDialog::processesAllowed() const
+{
+    return processesAllowed_;
 }
 
 bool ResponseEditDialog::collect()
@@ -1382,33 +1387,32 @@ bool ResponseEditDialog::collect()
     return true;
 }
 
-void ResponseEditDialog::confirmProcesses()
+bool askResponseProcessApproval( QWidget* parent, const ResponseDefinition& response,
+                                 const QString& title )
 {
     // A response that starts programs runs them only once the user allowed exactly these (#259b):
-    // asked here when they are new or changed. No saves it all the same; it runs none of its steps
+    // asked when they are new or changed. No saves it all the same; it runs none of its steps
     // until they are allowed.
-    auto& manager = ActionsManager::instance();
-    const auto programs = responseProcessPrograms( response_ );
-    if ( !programs.isEmpty() && !manager.processesApproved( response_ ) ) {
-        // Each full command: program, arguments and working directory (independent review of
-        // #259b).
-        QStringList listed;
-        for ( const auto& command : responseProcessCommands( response_ ) ) {
-            listed.append( command.toHtmlEscaped() );
-        }
-        QMessageBox question( QMessageBox::Warning, tr( "Edit Response" ),
-                              tr( "This response starts programs:<br><br>%1<br><br>They run on this "
-                                  "computer, with your permissions, whenever the response "
-                                  "matches. Allow?" )
-                                  .arg( listed.join( QStringLiteral( "<br>" ) ) ),
-                              QMessageBox::Yes | QMessageBox::No, this );
-        question.setObjectName( QStringLiteral( "responseProcessApprovalBox" ) );
-        question.setTextFormat( Qt::RichText );
-        question.setDefaultButton( QMessageBox::No );
-        if ( question.exec() == QMessageBox::Yes ) {
-            manager.approveProcesses( response_ );
-        }
+    if ( responseProcessPrograms( response ).isEmpty()
+         || ActionsManager::instance().processesApproved( response ) ) {
+        return false;
     }
+    // Each full command: program, arguments and working directory (independent review of #259b).
+    QStringList listed;
+    for ( const auto& command : responseProcessCommands( response ) ) {
+        listed.append( command.toHtmlEscaped() );
+    }
+    QMessageBox question( QMessageBox::Warning, title,
+                          ResponseEditDialog::tr( "This response starts programs:<br><br>%1<br><br>"
+                                                  "They run on this computer, with your "
+                                                  "permissions, whenever the response matches. "
+                                                  "Allow?" )
+                              .arg( listed.join( QStringLiteral( "<br>" ) ) ),
+                          QMessageBox::Yes | QMessageBox::No, parent );
+    question.setObjectName( QStringLiteral( "responseProcessApprovalBox" ) );
+    question.setTextFormat( Qt::RichText );
+    question.setDefaultButton( QMessageBox::No );
+    return question.exec() == QMessageBox::Yes;
 }
 
 void ResponseEditDialog::populateFromResponse( const ResponseDefinition& response )

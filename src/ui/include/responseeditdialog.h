@@ -14,6 +14,13 @@ class QPushButton;
 class QStackedWidget;
 class QTableWidget;
 
+// Asks whether the programs `response` starts may run (#259b), each full command shown, when it
+// starts any that are not approved yet. True only when the user allowed them; the caller stores
+// the approval (ActionsManager::approveProcesses, or a save with approveStartedPrograms) once the
+// response is saved. False when there was nothing to ask.
+bool askResponseProcessApproval( QWidget* parent, const ResponseDefinition& response,
+                                 const QString& title );
+
 class ResponseEditDialog : public QDialog {
     Q_OBJECT
   public:
@@ -22,6 +29,10 @@ class ResponseEditDialog : public QDialog {
     void setResponse( const ResponseDefinition& response,
                       const QVector<ActionDefinition>& actions );
     ResponseDefinition response() const;
+    // Whether the user allowed the response's new or changed programs on OK (#259b). The dialog
+    // stores nothing (review round 2): the caller saves the response, and approves its programs
+    // only once that save succeeded.
+    bool processesAllowed() const;
 
     // A pack's response (#257): a note over the form, and buttons of the caller's (History,
     // Reset to Pack Version) beside OK and Cancel. A pack's response does not ask to approve its
@@ -37,8 +48,6 @@ class ResponseEditDialog : public QDialog {
   private:
     // Reads the form into response_; false (after saying why) when it is not a valid response.
     bool collect();
-    // Asks to allow the collected response's programs when they are new or changed (#259b).
-    void confirmProcesses();
     // Edit as JSON: the form's response as JSON text; Apply loads the edited text into the form.
     void editAsJson();
     void populateFromResponse( const ResponseDefinition& response );
@@ -80,4 +89,5 @@ class ResponseEditDialog : public QDialog {
     QVector<ResponseActionStep> steps_;
     bool syncingLiteralEditors_ = false;
     bool packResponse_ = false;
+    bool processesAllowed_ = false;
 };

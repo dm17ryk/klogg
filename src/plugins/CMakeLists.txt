@@ -20,6 +20,7 @@ add_library(klogg_plugins STATIC
   src/pluginmanagerproposeflow.cpp
   src/pluginmanagerupdates.cpp
   include/pluginupdatechecker.h src/pluginupdatechecker.cpp
+  include/processstepsafety.h src/processstepsafety.cpp
   include/pythonruntime.h src/pythonruntime.cpp
   include/repositorycredentials.h src/repositorycredentials.cpp
   include/semanticversion.h src/semanticversion.cpp)

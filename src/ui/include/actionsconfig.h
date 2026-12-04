@@ -162,13 +162,15 @@ bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
                                  QString* kept );
 // Whether `text` holds a placeholder (anything from "${").
 bool responseProcessTextHasPlaceholder( const QString& text );
-// Whether `program` is a batch file (.bat or .cmd, any case, spaces around it ignored): Windows
-// runs it through cmd.exe, which reads its arguments by rules of its own that QProcess does not
-// quote for, so text from the log could add commands there.
-bool responseProcessProgramIsBatch( const QString& program );
+// Whether `program` parses its own arguments as a command line (processstep::parsesOwnArguments):
+// cmd / cmd.exe, or a batch file (.bat or .cmd, which Windows runs through cmd.exe), any case,
+// after trailing dots and spaces and an NTFS stream suffix are stripped. QProcess does not quote
+// for cmd.exe's rules, so text from the log could add commands there.
+bool responseProcessProgramParsesOwnArguments( const QString& program );
 // Why a process step may not run as written (a placeholder in its program or working directory,
-// or a batch file with a placeholder in its arguments), or an empty string. The validation, the
-// actions file parser and the runtime all refuse such a step.
+// a quote in its program, or a command interpreter with a placeholder in its arguments), or an
+// empty string. The validation, the actions file parser and the runtime all refuse such a step;
+// the pack check uses the same rule (processstepsafety.h).
 QString responseProcessStepRefusal( const ResponseProcessStep& process );
 // `text` with each ${name} replaced by its value; a name without one is added to `missing` and
 // left as it is. Only the ${name} form: an argument may hold braces of its own.

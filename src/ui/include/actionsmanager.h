@@ -72,8 +72,17 @@ class ActionsManager : public QObject {
     bool updateAction( int id, ActionDefinition action, QString* errorMessage = nullptr );
     bool deleteAction( int id, QString* errorMessage = nullptr );
     bool moveAction( int id, int offset, QString* errorMessage = nullptr );
-    bool createResponse( ResponseDefinition response, QString* errorMessage = nullptr );
-    bool updateResponse( int id, ResponseDefinition response, QString* errorMessage = nullptr );
+    // With `approveStartedPrograms`, the programs the saved response starts are approved
+    // (approveProcesses) once it is saved, and only then: a save that fails stores no approval.
+    bool createResponse( ResponseDefinition response, QString* errorMessage = nullptr,
+                         bool approveStartedPrograms = false );
+    bool updateResponse( int id, ResponseDefinition response, QString* errorMessage = nullptr,
+                         bool approveStartedPrograms = false );
+    // Duplicate: the user's response `id` again, with a new id and "<name> Copy" (#259b review
+    // round 2). The copy's programs are approved when the source's are (the same commands, so the
+    // same fingerprint); otherwise it runs none of its steps until they are allowed. The copy's
+    // id, or nothing with `errorMessage`.
+    std::optional<int> duplicateResponse( int id, QString* errorMessage = nullptr );
     bool deleteResponse( int id, QString* errorMessage = nullptr );
     bool moveResponse( int id, int offset, QString* errorMessage = nullptr );
     bool setResponseEnabled( int id, bool enabled );
@@ -104,8 +113,9 @@ class ActionsManager : public QObject {
     // them off (its run-time ids stay). Disabling or updating a pack keeps that state.
     void forgetPack( const QString& packId );
     // Copy to My Actions / My Responses: the user's own copy with a new id. A response's linked
-    // pack actions are copied with it and its links name the copies. The copy's id, or nothing
-    // with `errorMessage`.
+    // pack actions are copied with it and its links name the copies. A copied response's programs
+    // are approved when the pack is trusted with those exact commands; otherwise the copy runs
+    // none of its steps until they are allowed. The copy's id, or nothing with `errorMessage`.
     std::optional<int> copyPackAction( int id, QString* errorMessage = nullptr );
     std::optional<int> copyPackResponse( int id, QString* errorMessage = nullptr );
 
@@ -148,6 +158,10 @@ class ActionsManager : public QObject {
     void applyPackItems();
     // The packs' responses run their own pack's actions: while those give way, so do they.
     bool packActionsGiveWay() const;
+    // Whether a copy of `source` keeps its approval: the source starts programs, they are
+    // approved, and the copy starts exactly the same ones.
+    bool processApprovalCarries( const ResponseDefinition& source,
+                                 const ResponseDefinition& copy ) const;
 
     ActionsRepository repository_;
     QVector<ActionDefinition> actions_;

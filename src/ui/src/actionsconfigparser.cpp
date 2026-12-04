@@ -417,9 +417,9 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
         }
     };
     text( "working_directory", &out->workingDirectory );
-    // A step that may not run as written (a placeholder in its program or working directory, or a
-    // batch file with one in its arguments) is left out with a warning, as one without a program
-    // is (independent review of #259b).
+    // A step that may not run as written (a placeholder in its program or working directory, a
+    // quoted program, or cmd.exe / a batch file with a placeholder in its arguments) is left out
+    // with a warning, as one without a program is (independent review of #259b).
     const auto refusesToRun = [ & ] {
         const auto refusal = responseProcessStepRefusal( *out );
         if ( refusal.isEmpty() ) {

@@ -15,6 +15,7 @@
 #include "actionexpression.h"
 #include "log.h"
 #include "previewdecodeutils.h"
+#include "processstepsafety.h"
 
 namespace {
 ActionSequenceType parseSequenceType( const QString& text, bool* ok )
@@ -1242,34 +1243,36 @@ bool validateResponseProcessStep( const ResponseProcessStep& process, QString* e
 
 bool responseProcessTextHasPlaceholder( const QString& text )
 {
-    return text.contains( QLatin1String( "${" ) );
+    return cilogg::plugins::processstep::hasPlaceholder( text );
 }
 
-bool responseProcessProgramIsBatch( const QString& program )
+bool responseProcessProgramParsesOwnArguments( const QString& program )
 {
-    const auto name = program.trimmed();
-    return name.endsWith( QLatin1String( ".bat" ), Qt::CaseInsensitive )
-           || name.endsWith( QLatin1String( ".cmd" ), Qt::CaseInsensitive );
+    return cilogg::plugins::processstep::parsesOwnArguments( program );
 }
 
 QString responseProcessStepRefusal( const ResponseProcessStep& process )
 {
-    // Independent review of #259b: the approval covers the step as written, so what runs must not
-    // come from the log. The program and the working directory take no placeholder at all.
-    if ( responseProcessTextHasPlaceholder( process.program ) ) {
+    // Independent review of #259b (rounds 1 and 2): the approval covers the step as written, so
+    // what runs must not come from the log. One rule, shared with the pack check.
+    using cilogg::plugins::processstep::Refusal;
+    switch ( cilogg::plugins::processstep::refusal( process.program, process.workingDirectory,
+                                                    process.arguments ) ) {
+    case Refusal::None:
+        return {};
+    case Refusal::ProgramPlaceholder:
         return QStringLiteral( "Response process step program may not hold a placeholder (${...})." );
-    }
-    if ( responseProcessTextHasPlaceholder( process.workingDirectory ) ) {
+    case Refusal::ProgramQuoted:
+        return QStringLiteral( "Response process step program may not hold quotes: remove the "
+                               "quotes around the program path (CILogg quotes it itself)." );
+    case Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral(
             "Response process step working directory may not hold a placeholder (${...})." );
-    }
-    // A batch file runs through cmd.exe, which QProcess does not quote for: a placeholder's text
-    // (" & calc & ", %VAR%) could run other commands.
-    if ( responseProcessProgramIsBatch( process.program )
-         && std::any_of( process.arguments.cbegin(), process.arguments.cend(),
-                         responseProcessTextHasPlaceholder ) ) {
-        return QStringLiteral( "Response process step runs a batch file (.bat or .cmd), whose "
-                               "arguments may not hold a placeholder (${...})." );
+    case Refusal::InterpreterArgumentPlaceholder:
+        // cmd.exe reads its command line by rules of its own that QProcess does not quote for: a
+        // placeholder's text (" & calc & ", %VAR%) could run other commands.
+        return QStringLiteral( "Response process step runs cmd.exe or a batch file (.bat or .cmd), "
+                               "whose arguments may not hold a placeholder (${...})." );
     }
     return {};
 }

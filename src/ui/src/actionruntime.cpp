@@ -607,6 +607,35 @@ constexpr char ResponseIdProperty[] = "ciloggResponseId";
 constexpr qsizetype MaxKeptProcessLines = 1000;
 // An output "line" longer than this without a line break is taken as one line as it is.
 constexpr qsizetype MaxProcessLineBytes = 1024 * 1024;
+// How many kept lines a process step's program has had so far, on its QProcess (the kept lines
+// themselves stay in the run's results, for 259c).
+constexpr char ResponseKeptLineCountProperty[] = "ciloggKeptLineCount";
+// #259b review round 2: the activity journal (the crash-diagnostics history) gets one summary
+// entry per process step, not one per output line. It carries the last few kept lines, each cut
+// to a bounded length; the debug log gets every kept line, cut the same way.
+constexpr qsizetype MaxJournaledProcessLines = 5;
+constexpr qsizetype MaxJournaledProcessLineChars = 200;
+constexpr qsizetype MaxLoggedProcessLineChars = 200;
+
+// `line` cut to `limit` characters, marked when it was cut.
+QString truncatedProcessLine( const QString& line, qsizetype limit )
+{
+    if ( line.size() <= limit ) {
+        return line;
+    }
+    return line.left( limit ) + QStringLiteral( "... (%1 characters)" ).arg( line.size() );
+}
+
+// The last kept lines a step's summary entry carries, each cut.
+QStringList journaledProcessLines( const QStringList& keptLines )
+{
+    QStringList lines;
+    const auto first = std::max<qsizetype>( 0, keptLines.size() - MaxJournaledProcessLines );
+    for ( auto line = first; line < keptLines.size(); ++line ) {
+        lines.append( truncatedProcessLine( keptLines.at( line ), MaxJournaledProcessLineChars ) );
+    }
+    return lines;
+}
 
 void journalProcess( const ResponseRun& run, const QString& outcome, const QString& text,
                      QVariantMap data )
@@ -740,8 +769,9 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
         continueResponseSteps( run, next );
     };
 
-    // One line of output: kept (logged now, and in the run's results) when the filter keeps it.
-    const auto keepLine = [ run, resultIndex, index, filter = spec.filter,
+    // One line of output: kept in the run's results (and logged at debug level, cut) when the
+    // filter keeps it. The journal gets the step's summary when it ends, not each line.
+    const auto keepLine = [ run, process, resultIndex, index, filter = spec.filter,
                             regex = responseProcessFilterRegex( spec.filter ) ]( QByteArray raw ) {
         if ( run->session.isNull() || run->stale() ) {
             return;
@@ -759,12 +789,10 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
             ++result.droppedLines;
         }
         result.keptLines.append( kept );
-        LOG_INFO << "Response id=" << run->responseId << " step index=" << index
-                 << " output: " << kept.toStdString();
-        journalProcess( *run, QStringLiteral( "process_output" ),
-                        QStringLiteral( "step %1 output: %2" ).arg( index ).arg( kept ),
-                        { { QStringLiteral( "step" ), index },
-                          { QStringLiteral( "line" ), kept } } );
+        process->setProperty( ResponseKeptLineCountProperty,
+                              static_cast<qint64>( result.keptLines.size() ) + result.droppedLines );
+        LOG_DEBUG << "Response id=" << run->responseId << " step index=" << index << " output: "
+                  << truncatedProcessLine( kept, MaxLoggedProcessLineChars ).toStdString();
     };
     const auto drain = [ process, state, keepLine ]( bool all ) {
         state->pending += process->readAllStandardOutput();
@@ -793,27 +821,34 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
         result.finished = true;
         result.failed = failed;
         result.exitCode = exitCode;
+        // The step's one journal entry: its line counts, its exit code and its last kept lines.
         const QVariantMap data{ { QStringLiteral( "step" ), index },
                                 { QStringLiteral( "program" ), result.program },
                                 { QStringLiteral( "exitCode" ), exitCode },
                                 { QStringLiteral( "keptLines" ),
                                   static_cast<int>( result.keptLines.size() ) },
-                                { QStringLiteral( "droppedLines" ), result.droppedLines } };
+                                { QStringLiteral( "droppedLines" ), result.droppedLines },
+                                { QStringLiteral( "lastLines" ),
+                                  journaledProcessLines( result.keptLines ) } };
+        const auto lines = QStringLiteral( "%1 line(s) kept, %2 dropped" )
+                               .arg( QString::number( result.keptLines.size() ),
+                                     QString::number( result.droppedLines ) );
         if ( failed ) {
             LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
                         << " program " << result.program.toStdString() << " failed: "
-                        << reason.toStdString();
+                        << reason.toStdString() << "; " << lines.toStdString();
             journalProcess( *run, QStringLiteral( "process_failed" ),
-                            QStringLiteral( "step %1 program %2 failed: %3" )
-                                .arg( QString::number( index ), result.program, reason ),
+                            QStringLiteral( "step %1 program %2 failed: %3; %4" )
+                                .arg( QString::number( index ), result.program, reason, lines ),
                             data );
         }
         else {
             LOG_INFO << "Response id=" << run->responseId << " step index=" << index
-                     << " program " << result.program.toStdString() << " exited";
+                     << " program " << result.program.toStdString() << " exited; "
+                     << lines.toStdString();
             journalProcess( *run, QStringLiteral( "process_exited" ),
-                            QStringLiteral( "step %1 program %2 exited with 0" )
-                                .arg( QString::number( index ), result.program ),
+                            QStringLiteral( "step %1 program %2 exited with 0; %3" )
+                                .arg( QString::number( index ), result.program, lines ),
                             data );
         }
         // A step that does not wait went on when its program started (or failed to start, which
@@ -1061,8 +1096,8 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             // Each argument stays one argument, whatever its placeholders hold. The program and
             // the working directory are taken as written, never resolved: the log may not choose
             // what runs (independent review of #259b). A step that may not run as written (it
-            // was not validated, or is a batch file with placeholder arguments) fails when it is
-            // reached, starting nothing.
+            // was not validated, or is cmd.exe / a batch file with placeholder arguments) fails
+            // when it is reached, starting nothing.
             QStringList missing;
             runStep.process = true;
             runStep.spec = step.process;

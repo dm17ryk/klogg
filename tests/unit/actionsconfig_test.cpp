@@ -11,6 +11,7 @@
 #include "actionsconfig.h"
 #include "actionsconfigparser.h"
 #include "actionsrepository.h"
+#include "processstepcases.h"
 
 namespace {
 ResponseActionStep inlineStep( const QString& value, int delayMs,
@@ -882,27 +883,38 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK_FALSE( validateResponseProcessStep( process, &error ) );
     CHECK( error.contains( "working directory" ) );
 
-    // A batch file, in any case and with spaces around it, with a placeholder argument.
-    for ( const auto* batch : { "run.bat", "RUN.CMD", "  C:/x/Run.Bat  ", "a.cmd " } ) {
-        CAPTURE( batch );
+    // A command interpreter (a batch file in any case, with spaces, trailing dots or an NTFS
+    // stream suffix, or cmd.exe itself, review round 2) with a placeholder argument.
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
         process = original;
-        process.program = QString::fromLatin1( batch );
-        process.arguments = { QStringLiteral( "--line" ), QStringLiteral( "got ${line}" ) };
+        process.program = QString::fromLatin1( interpreter );
+        process.arguments = { QStringLiteral( "/c" ), QStringLiteral( "got ${line}" ) };
         CHECK_FALSE( validateResponseProcessStep( process, &error ) );
-        CHECK( error.contains( "batch" ) );
-        CHECK( responseProcessProgramIsBatch( process.program ) );
-        // Without a placeholder it is allowed.
+        CHECK( error.contains( "batch file" ) );
+        CHECK( error.contains( "cmd.exe" ) );
+        CHECK( responseProcessProgramParsesOwnArguments( process.program ) );
+        // Without a placeholder it is allowed (cmd.exe with fixed arguments included).
         process.arguments = { QStringLiteral( "--fixed" ), QStringLiteral( "two words" ) };
         CHECK( validateResponseProcessStep( process, &error ) );
     }
-    // Not a batch file: placeholders stay allowed in its arguments.
-    for ( const auto* other : { "tool.exe", "notify", "batch.bat.exe", "cmd" } ) {
+    // Not an interpreter: placeholders stay allowed in its arguments (python.exe ${line}).
+    for ( const auto* other : processstepcases::Plain ) {
         CAPTURE( other );
         process = original;
         process.program = QString::fromLatin1( other );
         process.arguments = { QStringLiteral( "${line}" ) };
-        CHECK_FALSE( responseProcessProgramIsBatch( process.program ) );
+        CHECK_FALSE( responseProcessProgramParsesOwnArguments( process.program ) );
         CHECK( validateResponseProcessStep( process, &error ) );
+    }
+    // A quoted program is refused whatever its arguments, with a message that says what to do.
+    for ( const auto* quoted : processstepcases::Quoted ) {
+        CAPTURE( quoted );
+        process = original;
+        process.program = QString::fromLatin1( quoted );
+        process.arguments = { QStringLiteral( "--fixed" ) };
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "remove the quotes" ) );
     }
     CHECK( responseProcessStepRefusal( original ).isEmpty() );
 
@@ -932,6 +944,39 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK( plainBatch.warnings.isEmpty() );
     REQUIRE( plainBatch.responses.size() == 1 );
     CHECK( plainBatch.responses.front().response.steps.size() == 1 );
+
+    // Review round 2, the same table through the parser: an interpreter with a placeholder
+    // argument and a quoted program are left out with a warning; the others are kept.
+    const auto parseProgram = [ &parse ]( const char* program, const QString& argument ) {
+        const QJsonObject step{ { "kind", "process" },
+                                { "program", QString::fromLatin1( program ) },
+                                { "arguments", QJsonArray{ argument } } };
+        return parse( QJsonDocument( step ).toJson( QJsonDocument::Compact ).constData() );
+    };
+    const auto keptSteps = []( const ActionsParseResult& parsed ) -> qsizetype {
+        return parsed.responses.size() == 1 ? parsed.responses.front().response.steps.size() : -1;
+    };
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
+        const auto refused = parseProgram( interpreter, QStringLiteral( "${line}" ) );
+        CHECK_FALSE( refused.warnings.isEmpty() );
+        CHECK( keptSteps( refused ) == 0 );
+        const auto fixed = parseProgram( interpreter, QStringLiteral( "/c" ) );
+        CHECK( fixed.warnings.isEmpty() );
+        CHECK( keptSteps( fixed ) == 1 );
+    }
+    for ( const auto* other : processstepcases::Plain ) {
+        CAPTURE( other );
+        const auto parsed = parseProgram( other, QStringLiteral( "${line}" ) );
+        CHECK( parsed.warnings.isEmpty() );
+        CHECK( keptSteps( parsed ) == 1 );
+    }
+    for ( const auto* quoted : processstepcases::Quoted ) {
+        CAPTURE( quoted );
+        const auto parsed = parseProgram( quoted, QStringLiteral( "--fixed" ) );
+        CHECK_FALSE( parsed.warnings.isEmpty() );
+        CHECK( keptSteps( parsed ) == 0 );
+    }
 }
 
 TEST_CASE( "A process step's filter group must fit an int, as the pack check takes it",
@@ -1109,13 +1154,25 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
                                                .value( "pattern" )
                                                .toString() );
     REQUIRE( batchProgram.isValid() );
-    for ( const auto* name : { "run.bat", "RUN.CMD", "C:/x/a.Bat  " } ) {
+    // Review round 2: the same programs as the validation and the pack check (processstepcases.h).
+    for ( const auto* name : processstepcases::Interpreters ) {
         CAPTURE( name );
         CHECK( batchProgram.match( QString::fromLatin1( name ) ).hasMatch() );
     }
-    for ( const auto* name : { "run.exe", "batch.bat.exe", "cmd" } ) {
+    for ( const auto* name : processstepcases::Plain ) {
         CAPTURE( name );
         CHECK_FALSE( batchProgram.match( QString::fromLatin1( name ) ).hasMatch() );
+    }
+    // A quoted program is refused by the program's own rule.
+    const QRegularExpression programForbidden(
+        program.value( "not" ).toObject().value( "pattern" ).toString() );
+    for ( const auto* quoted : processstepcases::Quoted ) {
+        CAPTURE( quoted );
+        CHECK( programForbidden.match( QString::fromLatin1( quoted ) ).hasMatch() );
+    }
+    for ( const auto* name : processstepcases::Plain ) {
+        CAPTURE( name );
+        CHECK_FALSE( programForbidden.match( QString::fromLatin1( name ) ).hasMatch() );
     }
     CHECK( batch.value( "properties" )
                .toObject()

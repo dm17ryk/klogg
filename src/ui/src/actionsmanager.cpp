@@ -548,7 +548,8 @@ bool ActionsManager::moveAction( int id, int offset, QString* errorMessage )
     return true;
 }
 
-bool ActionsManager::createResponse( ResponseDefinition response, QString* errorMessage )
+bool ActionsManager::createResponse( ResponseDefinition response, QString* errorMessage,
+                                     bool approveStartedPrograms )
 {
     if ( response.id <= 0 ) {
         response.id = nextResponseId();
@@ -580,11 +581,18 @@ bool ActionsManager::createResponse( ResponseDefinition response, QString* error
     }
 
     responses_ = std::move( updatedResponses );
+    // Approved only now that it is saved (#259b review round 2), as it was saved.
+    if ( approveStartedPrograms ) {
+        if ( const auto* saved = findResponseById( response.id ) ) {
+            approveProcesses( *saved );
+        }
+    }
     Q_EMIT responsesChanged();
     return true;
 }
 
-bool ActionsManager::updateResponse( int id, ResponseDefinition response, QString* errorMessage )
+bool ActionsManager::updateResponse( int id, ResponseDefinition response, QString* errorMessage,
+                                     bool approveStartedPrograms )
 {
     if ( const auto refusal = packItemRefusal( id, true ); !refusal.isEmpty() ) {
         setError( errorMessage, refusal );
@@ -617,8 +625,44 @@ bool ActionsManager::updateResponse( int id, ResponseDefinition response, QStrin
     }
 
     responses_ = std::move( updatedResponses );
+    // Approved only now that it is saved (#259b review round 2), as it was saved.
+    if ( approveStartedPrograms ) {
+        if ( const auto* saved = findResponseById( id ) ) {
+            approveProcesses( *saved );
+        }
+    }
     Q_EMIT responsesChanged();
     return true;
+}
+
+std::optional<int> ActionsManager::duplicateResponse( int id, QString* errorMessage )
+{
+    const auto* source = findResponseById( id );
+    if ( source == nullptr ) {
+        setError( errorMessage, tr( "Response id %1 was not found." ).arg( id ) );
+        return std::nullopt;
+    }
+    auto duplicate = *source;
+    duplicate.id = nextResponseId();
+    duplicate.name = duplicate.name.isEmpty() ? tr( "Response %1" ).arg( duplicate.id )
+                                              : tr( "%1 Copy" ).arg( duplicate.name );
+    // The approval goes with the copy only for the same commands the user allowed.
+    const bool carries = processApprovalCarries( *source, duplicate );
+    const auto copyId = duplicate.id;
+    if ( !createResponse( std::move( duplicate ), errorMessage, carries ) ) {
+        return std::nullopt;
+    }
+    LOG_INFO << "Response duplicated id=" << id << " copy=" << copyId
+             << " approvalCarried=" << carries;
+    return copyId;
+}
+
+bool ActionsManager::processApprovalCarries( const ResponseDefinition& source,
+                                             const ResponseDefinition& copy ) const
+{
+    const auto fingerprint = responseProcessFingerprint( source );
+    return !fingerprint.isEmpty() && processesApproved( source )
+           && responseProcessFingerprint( copy ) == fingerprint;
 }
 
 bool ActionsManager::deleteResponse( int id, QString* errorMessage )
@@ -980,6 +1024,9 @@ std::optional<int> ActionsManager::copyPackResponse( int id, QString* errorMessa
         setError( errorMessage, tr( "There is no free id below %1." ).arg( PackItemIdBase ) );
         return std::nullopt;
     }
+    // The pack's trust approval of these exact commands goes with the copy (#259b review round
+    // 2); otherwise the copy runs none of its steps until they are allowed.
+    const bool carries = processApprovalCarries( listed->response, response );
     auto updatedResponses = responses_;
     updatedResponses.push_back( response );
     normalizeActionDefinitions( &updatedActions );
@@ -990,9 +1037,14 @@ std::optional<int> ActionsManager::copyPackResponse( int id, QString* errorMessa
     }
     LOG_INFO << "Pack response copied pack=" << listed->packId.toStdString()
              << " local=" << listed->localId << " id=" << response.id
-             << " actions=" << copies.size();
+             << " actions=" << copies.size() << " approvalCarried=" << carries;
     actions_ = std::move( updatedActions );
     responses_ = std::move( updatedResponses );
+    if ( carries ) {
+        if ( const auto* saved = findResponseById( response.id ) ) {
+            approveProcesses( *saved );
+        }
+    }
     if ( !copies.isEmpty() ) {
         Q_EMIT actionsChanged();
     }

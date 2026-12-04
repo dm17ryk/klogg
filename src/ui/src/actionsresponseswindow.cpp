@@ -1053,8 +1053,22 @@ void ActionsResponsesWindow::copySelectedResponse()
         return;
     }
     QString errorMessage;
-    if ( !ActionsManager::instance().copyPackResponse( response->id, &errorMessage ) ) {
+    const auto copy = ActionsManager::instance().copyPackResponse( response->id, &errorMessage );
+    if ( !copy ) {
         QMessageBox::warning( this, tr( "Copy to My Responses" ), errorMessage );
+        return;
+    }
+    askToAllowCopiedPrograms( *copy, tr( "Copy to My Responses" ) );
+}
+
+void ActionsResponsesWindow::askToAllowCopiedPrograms( int copyId, const QString& title )
+{
+    // A copy whose programs the approval did not carry to (#259b review round 2) asks, as saving
+    // in Edit Response does; the copy is saved already, so a Yes is stored at once.
+    auto& manager = ActionsManager::instance();
+    const auto* copy = manager.findResponseById( copyId );
+    if ( copy != nullptr && askResponseProcessApproval( this, *copy, title ) ) {
+        manager.approveProcesses( *copy );
     }
 }
 
@@ -1222,8 +1236,10 @@ void ActionsResponsesWindow::addResponse()
         return;
     }
 
+    // The programs the user allowed are approved once the response is saved, not before.
     QString errorMessage;
-    if ( !ActionsManager::instance().createResponse( dialog.response(), &errorMessage ) ) {
+    if ( !ActionsManager::instance().createResponse( dialog.response(), &errorMessage,
+                                                     dialog.processesAllowed() ) ) {
         QMessageBox::warning( this, tr( "Add Response" ), errorMessage );
     }
 }
@@ -1253,8 +1269,8 @@ void ActionsResponsesWindow::editSelectedResponse()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().updateResponse( responseId, dialog.response(),
-                                                     &errorMessage ) ) {
+    if ( !ActionsManager::instance().updateResponse( responseId, dialog.response(), &errorMessage,
+                                                     dialog.processesAllowed() ) ) {
         QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
     }
 }
@@ -1267,14 +1283,13 @@ void ActionsResponsesWindow::duplicateSelectedResponse()
         return;
     }
 
-    auto duplicate = *response;
-    duplicate.id = ActionsManager::instance().nextResponseId();
-    duplicate.name = duplicate.name.isEmpty() ? tr( "Response %1" ).arg( duplicate.id )
-                                              : tr( "%1 Copy" ).arg( duplicate.name );
     QString errorMessage;
-    if ( !ActionsManager::instance().createResponse( duplicate, &errorMessage ) ) {
+    const auto copy = ActionsManager::instance().duplicateResponse( response->id, &errorMessage );
+    if ( !copy ) {
         QMessageBox::warning( this, tr( "Duplicate Response" ), errorMessage );
+        return;
     }
+    askToAllowCopiedPrograms( *copy, tr( "Duplicate Response" ) );
 }
 
 void ActionsResponsesWindow::deleteSelectedResponse()

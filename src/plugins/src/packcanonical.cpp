@@ -1,6 +1,7 @@
 #include "packcanonical.h"
 
 #include "configpack.h"
+#include "processstepsafety.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -354,24 +355,27 @@ QString processStepError( const QJsonObject& step )
     if ( step.contains( "working_directory" ) && !step.value( "working_directory" ).isString() ) {
         return QStringLiteral( "whose working_directory is not text" );
     }
-    // As responseProcessStepRefusal: the log may not choose what runs (a placeholder in the
-    // program or the working directory), nor reach cmd.exe through a batch file's arguments
-    // (independent review of #259b). CILogg leaves such a step out with a warning.
-    const auto placeholder = []( const QString& text ) { return text.contains( QLatin1String( "${" ) ); };
-    if ( placeholder( program.toString() ) ) {
+    // The same rule as responseProcessStepRefusal (processstepsafety.h): the log may not choose
+    // what runs (a placeholder in the program or the working directory, a quoted program), nor
+    // reach cmd.exe's own parsing through the arguments of cmd or a batch file (independent review
+    // of #259b). CILogg leaves such a step out with a warning.
+    QStringList argumentTexts;
+    for ( const auto& argument : step.value( "arguments" ).toArray() ) {
+        argumentTexts.append( argument.toString() );
+    }
+    switch ( processstep::refusal( program.toString(), step.value( "working_directory" ).toString(),
+                                   argumentTexts ) ) {
+    case processstep::Refusal::None:
+        break;
+    case processstep::Refusal::ProgramPlaceholder:
         return QStringLiteral( "whose program holds a placeholder" );
-    }
-    if ( placeholder( step.value( "working_directory" ).toString() ) ) {
+    case processstep::Refusal::ProgramQuoted:
+        return QStringLiteral( "whose program holds quotes (remove the quotes around the program path)" );
+    case processstep::Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral( "whose working_directory holds a placeholder" );
-    }
-    const auto name = program.toString().trimmed();
-    const auto arguments = step.value( "arguments" ).toArray();
-    if ( ( name.endsWith( QLatin1String( ".bat" ), Qt::CaseInsensitive )
-           || name.endsWith( QLatin1String( ".cmd" ), Qt::CaseInsensitive ) )
-         && std::any_of( arguments.begin(), arguments.end(), [ &placeholder ]( const QJsonValue& value ) {
-                return placeholder( value.toString() );
-            } ) ) {
-        return QStringLiteral( "that runs a batch file with a placeholder in its arguments" );
+    case processstep::Refusal::InterpreterArgumentPlaceholder:
+        return QStringLiteral(
+            "that runs cmd.exe or a batch file with a placeholder in its arguments" );
     }
     const auto wholeFromZero = []( const QJsonValue& value ) {
         return value.isDouble() && value.toDouble() >= 0

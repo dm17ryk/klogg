@@ -28,6 +28,8 @@
 #include "pluginsandpacks.h"
 #include "packstore.h"
 #include "pluginmanager.h"
+#include "processstepcases.h"
+#include "processstepsafety.h"
 
 using namespace cilogg::plugins;
 
@@ -1186,6 +1188,55 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         CHECK( packcanonical::fromActions( withSteps( badSteps, false ), &refused ).isEmpty() );
         CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
     }
+    // Review round 2: the pack check uses the validation's rule (processstepsafety.h), so the
+    // same table refuses and takes the same programs, with the message the pack check gives.
+    const auto programStep = []( const char* program, const QString& argument ) {
+        return QJsonArray{ QJsonObject{ { "kind", "process" },
+                                        { "program", QString::fromLatin1( program ) },
+                                        { "arguments", QJsonArray{ argument } } } };
+    };
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( interpreter, QStringLiteral( "${line}" ) ), false ),
+                   &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "cmd.exe or a batch file" ) );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions(
+                         withSteps( programStep( interpreter, QStringLiteral( "/c" ) ), false ), &why )
+                         .isEmpty() );
+    }
+    for ( const auto* other : processstepcases::Plain ) {
+        CAPTURE( other );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions(
+                         withSteps( programStep( other, QStringLiteral( "${line}" ) ), false ), &why )
+                         .isEmpty() );
+    }
+    for ( const auto* quoted : processstepcases::Quoted ) {
+        CAPTURE( quoted );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( quoted, QStringLiteral( "--fixed" ) ), false ), &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "remove the quotes" ) );
+    }
+    // The helper itself, as both layers call it.
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
+        CHECK( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( interpreter ) ) );
+    }
+    for ( const auto* other : processstepcases::Plain ) {
+        CAPTURE( other );
+        CHECK_FALSE( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( other ) ) );
+    }
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( " C:\\t\\x.bat. ::$DATA " ) )
+           == QStringLiteral( "C:\\t\\x.bat" ) );
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:cmd.exe:s" ) )
+           == QStringLiteral( "C:cmd.exe" ) );
+
     // A batch file without placeholders, and an exe with one in its arguments, are taken, and
     // load as CILogg reads them.
     for ( const auto& extra :

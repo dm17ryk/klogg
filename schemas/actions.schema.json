@@ -550,7 +550,7 @@
             }
         },
         "processStepWithoutBatchPlaceholders": {
-            "description": "A step of kind \"process\" whose program is a batch file (.bat or .cmd, any case) holds no placeholder in its arguments: cmd.exe reads them by its own rules, so text from the log could run other commands.",
+            "description": "A step of kind \"process\" whose program parses its own arguments as a command line holds no placeholder in its arguments: cmd.exe reads them by its own rules, so text from the log could run other commands. Such a program is cmd or cmd.exe, or a batch file (.bat or .cmd), any case, after trailing dots and spaces and an NTFS stream suffix (:stream, ::$DATA) are stripped, as Windows strips them (processstepsafety.h).",
             "not": {
                 "required": [
                     "program",
@@ -558,7 +558,7 @@
                 ],
                 "properties": {
                     "program": {
-                        "pattern": "\\.([bB][aA][tT]|[cC][mM][dD])\\s*$"
+                        "pattern": "^\\s*(?:[A-Za-z]:)?(?:[^\\\\/]*[\\\\/])*(?:[^\\\\/:]*\\.(?:[bB][aA][tT]|[cC][mM][dD])|[cC][mM][dD](?:\\.[eE][xX][eE])?)[.\\s]*(?::[^\\\\/]*)?$"
                     },
                     "arguments": {
                         "contains": {
@@ -693,9 +693,9 @@
                     "minLength": 1,
                     "pattern": "\\S",
                     "not": {
-                        "pattern": "\\$\\{"
+                        "pattern": "\\$\\{|\""
                     },
-                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs. A batch file (.bat or .cmd) runs through cmd.exe, which does not read quoted arguments safely, so its arguments may hold no placeholder."
+                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs, and no quote (CILogg quotes the path itself: remove the quotes around a copied path). cmd.exe, and a batch file (.bat or .cmd), which runs through cmd.exe, read their own command line by rules QProcess does not quote for, so their arguments may hold no placeholder. A program that treats an argument as code (powershell -Command ${line}, python -c ${line}) runs the log text as code by design."
                 },
                 "arguments": {
                     "type": "array",
@@ -703,7 +703,7 @@
                         "type": "string"
                     },
                     "default": [],
-                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced. Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}. Not allowed when the program is a batch file (.bat or .cmd)."
+                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced. Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}. Not allowed when the program is cmd.exe or a batch file (.bat or .cmd)."
                 },
                 "working_directory": {
                     "type": "string",

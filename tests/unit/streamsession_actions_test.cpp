@@ -1424,13 +1424,23 @@ QVector<cilogg::diagnostics::JournalEntry> responseEntries( const QString& outco
     return found;
 }
 
+// The kept output lines the steps' summary entries carry (#259b review round 2: one journal entry
+// per step when it ends, with its last kept lines, never one per line).
 QStringList keptOutput()
 {
     QStringList lines;
-    for ( const auto& entry : responseEntries( QStringLiteral( "process_output" ) ) ) {
-        lines.push_back( entry.data.value( "line" ).toString() );
+    for ( const auto* outcome : { "process_exited", "process_failed" } ) {
+        for ( const auto& entry : responseEntries( QLatin1String( outcome ) ) ) {
+            lines.append( entry.data.value( "lastLines" ).toStringList() );
+        }
     }
     return lines;
+}
+
+// How many lines the program's step has kept so far (the run's buffer, as its QProcess reports it).
+qint64 keptLineCount( const QProcess* program )
+{
+    return program->property( "ciloggKeptLineCount" ).toLongLong();
 }
 
 // Approves the response's programs for the test, and forgets the approval after it.
@@ -1829,12 +1839,14 @@ TEST_CASE( "Destroying the session while a waiting program runs neither crashes 
     ActivityJournal::clear();
     QString error;
     REQUIRE( executeResponseDefinition( session.get(), response, {}, &error ) );
-    // Running, and its first line read.
-    REQUIRE( QTest::qWaitFor( [] { return keptOutput().contains( QStringLiteral( "EARLY" ) ); },
-                              15000 ) );
+    // Running, and its first line read (kept in the run's buffer; the journal gets the step's
+    // summary only when it ends).
     QPointer<QProcess> program = session->findChildren<QProcess*>().value( 0 );
     REQUIRE( program );
+    REQUIRE( QTest::qWaitFor( [ &program ] { return program && keptLineCount( program ) == 1; },
+                              15000 ) );
     CHECK( program->state() != QProcess::NotRunning );
+    CHECK( responseEntries( QStringLiteral( "process_output" ) ).isEmpty() );
     // The session goes, and its program with it; nothing more happens for the run.
     session.reset();
     CHECK( program.isNull() );
@@ -1853,7 +1865,7 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
     using cilogg::diagnostics::ActivityJournal;
     ScopedActionsState restore;
     ActionsManager::instance().setAutoResponsesEnabled( true );
-    const auto kind = GENERATE( 0, 1, 2 );
+    const auto kind = GENERATE( 0, 1, 2, 3, 4, 5, 6 );
     const bool stop = GENERATE( true, false );
     CAPTURE( kind, stop );
     auto step = fixtureStep( { "--print", "x" } );
@@ -1864,6 +1876,22 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
         break;
     case 1: // a program chosen by the log
         step.process.program = QStringLiteral( "${1}" );
+        break;
+    case 3: // review round 2: a quoted program ("Copy as path"), passed on as it is
+        step.process.program = QStringLiteral( "\"" RESPONSE_PROCESS_FIXTURE_PATH "\"" );
+        break;
+    case 4: // cmd.exe itself, reading the log's text as commands
+        step.process.program = QStringLiteral( "C:\\Windows\\System32\\CMD.EXE" );
+        step.process.arguments = { QStringLiteral( "/c" ), QStringLiteral( "echo" ),
+                                   QStringLiteral( "${line}" ) };
+        break;
+    case 5: // a batch file behind an NTFS stream suffix
+        step.process.program = QStringLiteral( "C:/tools/run.bat::$DATA" );
+        step.process.arguments = { QStringLiteral( "${line}" ) };
+        break;
+    case 6: // a batch file behind a trailing dot, which Windows strips
+        step.process.program = QStringLiteral( "C:/tools/run.bat." );
+        step.process.arguments = { QStringLiteral( "${line}" ) };
         break;
     default: // a working directory chosen by the log
         step.process.workingDirectory = QStringLiteral( "${1}" );
@@ -1921,6 +1949,40 @@ TEST_CASE( "A process step keeps its last kept lines and counts the dropped ones
     const auto exited = responseEntries( QStringLiteral( "process_exited" ) ).front();
     CHECK( exited.data.value( "keptLines" ).toInt() == 1000 );
     CHECK( exited.data.value( "droppedLines" ).toLongLong() == Lines - 1000 );
+    // #259b review round 2: one summary entry for the step, with its last few kept lines; no
+    // journal entry per line, so a chatty program does not push out the diagnostics history.
+    CHECK( exited.data.value( "lastLines" ).toStringList()
+           == QStringList{ "L1000", "L1001", "L1002", "L1003", "L1004" } );
+    CHECK( exited.text.contains( QStringLiteral( "1000 line(s) kept, 5 dropped" ) ) );
+    CHECK( responseEntries( QStringLiteral( "process_output" ) ).isEmpty() );
+}
+
+TEST_CASE( "A process step's summary cuts its long kept lines (#259b review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const QString longLine( 5000, QLatin1Char( 'x' ) );
+    auto step = fixtureStep( { "--print", longLine, "--print", "short" } );
+    step.process.capture = true;
+    auto response = testResponse( 7525 );
+    response.response.steps = { step };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_LONG" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    const auto lines = keptOutput();
+    REQUIRE( lines.size() == 2 );
+    // Cut, and marked with its full length; the short one as it is.
+    CHECK( lines.front().size() < 300 );
+    CHECK( lines.front().startsWith( QString( 200, QLatin1Char( 'x' ) ) ) );
+    CHECK( lines.front().contains( QStringLiteral( "5000 characters" ) ) );
+    CHECK( lines.back() == QStringLiteral( "short" ) );
 }
 
 TEST_CASE( "A pack's response runs its programs only once its pack is trusted with them",
@@ -1983,6 +2045,130 @@ TEST_CASE( "A pack's response runs its programs only once its pack is trusted wi
     manager.setPackItems( {} );
     settings.remove( "PackActions" );
     settings.remove( approvals );
+}
+
+TEST_CASE( "A duplicate or a copy keeps the approval of the same programs, and only then",
+           "[actions][responses][process][E16]" )
+{
+    // #259b review round 2: Duplicate and Copy to My Responses give the copy a new id; the
+    // approval goes with it when the source's programs were approved and the copy starts the very
+    // same ones, else the copy runs nothing until it is allowed (the window then asks).
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    const auto approvals = QStringLiteral( "Actions/processApprovals/pack/copy.pack" );
+    settings.remove( approvals );
+    auto& manager = ActionsManager::instance();
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    auto source = testResponse( 7531 );
+    source.response.steps = { fixtureStep( { "--print", "x" } ) };
+    const auto forget = [ &manager ]( ResponseDefinition response ) {
+        response.response.steps.clear();
+        manager.approveProcesses( response );
+    };
+    // No approval left by an earlier run under the id the next copy gets.
+    const auto forgetNextId = [ &manager, &forget, &source ] {
+        auto next = source;
+        next.id = manager.nextResponseId();
+        forget( next );
+    };
+    const bool approved = GENERATE( true, false );
+    CAPTURE( approved );
+    QString error;
+
+    // A user's response.
+    forget( source );
+    REQUIRE( manager.createResponse( source, &error, approved ) );
+    CHECK( manager.processesApproved( source ) == approved );
+    forgetNextId();
+    const auto duplicate = manager.duplicateResponse( source.id, &error );
+    REQUIRE( duplicate );
+    CHECK( *duplicate != source.id );
+    const auto* copy = manager.findResponseById( *duplicate );
+    REQUIRE( copy != nullptr );
+    CHECK( copy->name == QStringLiteral( "Logical response 7531 Copy" ) );
+    CHECK( copy->response.steps.size() == 1 );
+    CHECK( manager.processesApproved( *copy ) == approved );
+    forget( *copy );
+    forget( source );
+
+    // A pack's response: carried by the pack's trust approval of these exact commands.
+    auto local = testResponse( 5 );
+    local.response.steps = { fixtureStep( { "--print", "pack" } ) };
+    manager.setPackItems( { { "copy.pack", "Copy pack", {}, { local } } } );
+    REQUIRE( manager.packResponses().size() == 1 );
+    if ( approved ) {
+        manager.approvePackProcesses( QStringLiteral( "copy.pack" ), { local } );
+    }
+    const auto packResponse = manager.packResponses().first().response;
+    CHECK( manager.processesApproved( packResponse ) == approved );
+    forgetNextId();
+    const auto copied = manager.copyPackResponse( packResponse.id, &error );
+    REQUIRE( copied );
+    const auto* ownCopy = manager.findResponseById( *copied );
+    REQUIRE( ownCopy != nullptr );
+    CHECK( ownCopy->id < PackItemIdBase );
+    CHECK( manager.processesApproved( *ownCopy ) == approved );
+    forget( *ownCopy );
+
+    // Trusted with other commands than the pack now has: not carried.
+    if ( approved ) {
+        auto changed = local;
+        changed.response.steps[ 0 ].process.arguments = { QStringLiteral( "--print" ),
+                                                          QStringLiteral( "other" ) };
+        manager.setPackItems( { { "copy.pack", "Copy pack", {}, { changed } } } );
+        REQUIRE( manager.packResponses().size() == 1 );
+        forgetNextId();
+        const auto again
+            = manager.copyPackResponse( manager.packResponses().first().response.id, &error );
+        REQUIRE( again );
+        const auto* otherCopy = manager.findResponseById( *again );
+        REQUIRE( otherCopy != nullptr );
+        CHECK_FALSE( manager.processesApproved( *otherCopy ) );
+    }
+    manager.setPackItems( {} );
+    settings.remove( "PackActions" );
+    settings.remove( approvals );
+}
+
+TEST_CASE( "A response's programs are approved only once it is saved",
+           "[actions][responses][process]" )
+{
+    // #259b review round 2: Edit Response asks, the save stores the approval, and only when the
+    // save succeeded.
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    auto response = testResponse( 7541 );
+    response.response.steps = { fixtureStep( { "--print", "x" } ) };
+    const auto forget = [ &manager ]( ResponseDefinition definition ) {
+        definition.response.steps.clear();
+        manager.approveProcesses( definition );
+    };
+    forget( response );
+    QString error;
+    // An update of a response that does not exist fails: nothing is approved.
+    CHECK_FALSE( manager.updateResponse( response.id, response, &error, true ) );
+    CHECK_FALSE( manager.processesApproved( response ) );
+    // Saved without the approval: not approved.
+    REQUIRE( manager.createResponse( response, &error, false ) );
+    CHECK_FALSE( manager.processesApproved( response ) );
+    // A create that fails (the id is taken) stores nothing either.
+    CHECK_FALSE( manager.createResponse( response, &error, true ) );
+    CHECK( error.contains( "already exists" ) );
+    CHECK_FALSE( manager.processesApproved( response ) );
+    // An update that fails validation stores nothing.
+    auto invalid = response;
+    invalid.response.steps[ 0 ].process.program = QStringLiteral( "\"quoted.exe\"" );
+    CHECK_FALSE( manager.updateResponse( response.id, invalid, &error, true ) );
+    CHECK_FALSE( manager.processesApproved( invalid ) );
+    // Saved with it: approved.
+    auto edited = response;
+    edited.response.steps[ 0 ].process.arguments = { QStringLiteral( "--print" ),
+                                                      QStringLiteral( "y" ) };
+    REQUIRE( manager.updateResponse( response.id, edited, &error, true ) );
+    CHECK( manager.processesApproved( edited ) );
+    forget( response );
 }
 
 TEST_CASE( "A pack change while a waiting program runs stops the rest of the run, not the program",

@@ -140,12 +140,20 @@ never through a shell (unless the program is one), with its arguments as a list:
   `${timestamp}` (local time, ISO 8601) are replaced. Each argument stays one argument, spaces
   included. A placeholder with no value runs nothing.
 - The **program** and the **working directory** are used as written and may hold no placeholder
-  (`${...}`): the log never chooses what runs. A **batch file** (`.bat` or `.cmd`) runs through
-  cmd.exe, which reads its arguments by its own rules (QProcess does not quote for it), so its
-  arguments may hold no placeholder either: text from the log such as `" & calc & "` or `%VAR%`
-  could run other commands. Edit Response, the actions file (the step is left out with a warning),
-  the pack checks and the schema refuse such a step, and a step that still reaches the runtime fails
-  without starting anything (`process_failed`, `refused`).
+  (`${...}`): the log never chooses what runs. The program may hold no quote (`"`) either: CILogg
+  quotes the path itself, so remove the quotes around a path copied with "Copy as path".
+- **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
+  runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
+  arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
+  other commands. The program is checked as Windows resolves it: trailing dots and spaces and an
+  NTFS stream suffix (`x.bat.`, `x.bat::$DATA`) do not hide a batch file. Edit Response, the
+  actions file (the step is left out with a warning), the pack checks and the schema refuse such a
+  step, by one rule, and a step that still reaches the runtime fails without starting anything
+  (`process_failed`, `refused`). `cmd.exe` with fixed arguments is allowed.
+- A program that treats an argument as code, such as `powershell -Command ${line}` or
+  `python -c ${line}`, runs the log's text as code: that is what such a template does, by design,
+  and approving the response approves it. Pass the text as data instead (for example a script file
+  that reads it as an argument: `python notify.py ${line}`).
 - **Wait for exit** (`wait`, default on): the next step starts after the program exits; after
   `timeout_ms` (default 30000, 0 for no limit, counted from the start) it is killed and the step
   fails. Off: the run goes on as soon as the program started. Starting never blocks CILogg: the run
@@ -154,11 +162,14 @@ never through a shell (unless the program is one), with its arguments as a list:
   timeout is a failure: it is logged (debug log and the diagnostic activity journal,
   `process_failed`) and ends the run only with **Stop on failure** (`stop_on_failure`).
 - **Capture output** (`capture`, stdout; `capture_stderr` adds stderr): the lines the **Filter**
-  keeps go to the debug log and the activity journal (`process_output`), as they come. An empty
+  keeps go to the debug log at DEBUG level, each cut to 200 characters, as they come. An empty
   pattern keeps every line; `invert` keeps the lines it does not match; `group` (a number from 0
   or a name) keeps only that capture group's text. Without capture the output is discarded. A run
-  holds the last 1000 kept lines of each step; the earlier ones are counted (`droppedLines` in the
-  journal's `process_exited` / `process_failed` entry).
+  holds the last 1000 kept lines of each step; the earlier ones are counted. The diagnostic
+  activity journal gets one entry per step when it ends (`process_exited` / `process_failed`):
+  the kept and dropped line counts (`keptLines`, `droppedLines`), the exit code and the last 5
+  kept lines, each cut to 200 characters (`lastLines`), so a chatty program does not push the
+  crash-diagnostics history out of the journal.
 - The program belongs to the tab: a new match never kills it, and turning automatic responses off
   (or a new connection, or a pack change) stops only the run's further steps, not the program.
   Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match
@@ -166,7 +177,10 @@ never through a shell (unless the program is one), with its arguments as a list:
 - **Approval.** A response runs its programs only after you allowed exactly those programs,
   arguments and working directories: **Edit Response** asks when you save a response whose
   programs are new or changed, showing each full command (program, arguments, working directory);
-  No saves it, but it runs none of its steps until you allow them. A response that is not allowed
+  No saves it, but it runs none of its steps until you allow them. The approval is stored only once
+  the response is saved; a save that fails stores none. **Duplicate** and **Copy to My Responses**
+  keep the approval when the source's programs were allowed (for a pack's response: the pack was
+  trusted with those exact commands); otherwise they ask the same question. A response that is not allowed
   is logged once (debug log and `process_not_approved` in the journal), not on every line it
   matches, until an approval is given or the configuration is loaded again.
   Commander `create_response` / `update_response` take `"approve_processes": true` in the payload
