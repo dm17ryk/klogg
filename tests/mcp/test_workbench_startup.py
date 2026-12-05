@@ -3,8 +3,6 @@
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -12,7 +10,7 @@ from unittest.mock import Mock, patch
 import analysis_parity
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from fake_time import fake_time  # noqa: E402
+from fake_time import SleepingThread, fake_time  # noqa: E402
 
 
 class StartupTests(unittest.TestCase):
@@ -71,26 +69,9 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(elapsed, 10)
 
     def test_other_threads_sleeping_do_not_advance_the_fake_clock(self):
-        # #312: a thread polling with time.sleep while the clock is patched must not move it.
-        stop = threading.Event()
-        slept = threading.Event()
-
-        def poll():
-            while not stop.is_set():
-                time.sleep(0.05)
-                slept.set()
-
-        poller = threading.Thread(target=poll, daemon=True)
-
-        def during():
-            poller.start()
-            self.assertTrue(slept.wait(5), "the polling thread never slept")
-
-        try:
-            budgets, elapsed = self.check(["timeout", 0], during=during)
-        finally:
-            stop.set()
-            poller.join(5)
+        # #312: a thread sleeping while the clock is patched must not move it.
+        with SleepingThread() as other:
+            budgets, elapsed = self.check(["timeout", 0], during=other.sleep_twice)
         self.assertEqual(budgets, [10, 10])
         self.assertEqual(elapsed, 10)
 
