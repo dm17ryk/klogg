@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -596,6 +597,47 @@ QVector<Warning> check( const QVariantMap& configuration, const Choices& choices
     LOG_DEBUG << "Preview route check warnings=" << warnings.size()
               << " tshark_loaded=" << choices.tsharkLoaded;
     return warnings;
+}
+
+QMap<QString, QStringList> luaFailures( const QString& diagnostics, const QStringList& userLua,
+                                        const QVector<LuaFile>& lua )
+{
+    // `...\preview-<id>\selected-0.lua:3: message` (the user's files run from the session folder).
+    static const QRegularExpression selected(
+        QStringLiteral( R"(selected-(\d+)\.lua:(\d+):\s*(.*)$)" ) );
+    // `org.example.pack/content.lua:2: message`, possibly shortened to `...ample.pack/...`.
+    static const QRegularExpression packFile(
+        QStringLiteral( R"((\.\.\.)?([^\s/\\]*)/([^\s/\\:]+\.lua):(\d+):\s*(.*)$)" ) );
+    QMap<QString, QStringList> found;
+    const auto add = [ &found ]( const QString& path, const QString& line, const QString& text ) {
+        const auto entry = tr( "line %1: %2" ).arg( line, text.trimmed() );
+        if ( !found[ path ].contains( entry ) )
+            found[ path ].append( entry );
+    };
+    for ( const auto& raw : diagnostics.split( QLatin1Char( '\n' ) ) ) {
+        const auto line = raw.trimmed();
+        const auto user = selected.match( line );
+        if ( user.hasMatch() ) {
+            bool ok = false;
+            const auto index = user.captured( 1 ).toInt( &ok );
+            if ( ok && index >= 0 && index < userLua.size() )
+                add( userLua.at( index ), user.captured( 2 ), user.captured( 3 ) );
+            continue;
+        }
+        const auto pack = packFile.match( line );
+        if ( !pack.hasMatch() )
+            continue;
+        const bool shortened = !pack.captured( 1 ).isEmpty();
+        const auto id = pack.captured( 2 );
+        const auto name = pack.captured( 3 );
+        for ( const auto& file : lua ) {
+            if ( file.pack.isEmpty() || QFileInfo( file.path ).fileName() != name )
+                continue;
+            if ( file.pack == id || ( shortened && file.pack.endsWith( id ) ) )
+                add( file.path, pack.captured( 4 ), pack.captured( 5 ) );
+        }
+    }
+    return found;
 }
 
 } // namespace previewroutes

@@ -660,6 +660,129 @@ TEST_CASE( "The Lua list shows the enabled packs' Lua files read-only", "[previe
     }
 }
 
+TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previewroutes]" )
+{
+    // #290: the worker loads the user's n-th file as selected-<n>.lua and a pack's file as
+    // <pack-id>/<file>; TShark names only the copy.
+    const QStringList userLua{ "C:/lua/first.lua", "C:/lua/second.lua" };
+    const QVector<previewroutes::LuaFile> lua{
+        { "C:/lua/first.lua", {}, {} },
+        { "C:/store/luapack/content.lua", {}, "org.example.luapack" },
+        { "C:/store/luapack/extra.lua", {}, "org.example.luapack" },
+        { "C:/store/other/content.lua", {}, "org.example.other" } };
+    SECTION( "a user file, by its index, from TShark's temporary path" )
+    {
+        const auto found = previewroutes::luaFailures(
+            "Lua: Error during loading:\n"
+            " C:\\Users\\me\\AppData\\Local\\Temp\\preview-1a2b\\selected-1.lua:3: "
+            "unexpected symbol near 'x'",
+            userLua, lua );
+        REQUIRE( found.size() == 1 );
+        CHECK( found.value( "C:/lua/second.lua" )
+               == QStringList{ "line 3: unexpected symbol near 'x'" } );
+    }
+    SECTION( "a pack file, by pack ID and file name" )
+    {
+        const auto found = previewroutes::luaFailures(
+            " org.example.luapack/content.lua:2: Proto_new: there cannot be two protocols with "
+            "the same description",
+            userLua, lua );
+        REQUIRE( found.keys() == QStringList{ "C:/store/luapack/content.lua" } );
+        CHECK( found.first().first().startsWith( "line 2: Proto_new" ) );
+    }
+    SECTION( "a pack file whose name Lua shortened" )
+    {
+        const auto found = previewroutes::luaFailures( "...ample.luapack/extra.lua:7: boom",
+                                                       userLua, lua );
+        CHECK( found.keys() == QStringList{ "C:/store/luapack/extra.lua" } );
+    }
+    SECTION( "nothing known: an index past the list, an unknown pack, no file at all" )
+    {
+        CHECK( previewroutes::luaFailures( "x\\selected-5.lua:1: e\n"
+                                           "org.example.missing/content.lua:1: e\n"
+                                           "Lua Error: private source\n",
+                                           userLua, lua )
+                   .isEmpty() );
+    }
+    SECTION( "the same line twice is listed once; two lines of a file are both listed" )
+    {
+        const auto found = previewroutes::luaFailures(
+            "y\\selected-0.lua:1: a\ny\\selected-0.lua:1: a\ny\\selected-0.lua:9: b", userLua,
+            lua );
+        CHECK( found.value( "C:/lua/first.lua" ) == QStringList{ "line 1: a", "line 9: b" } );
+    }
+}
+
+TEST_CASE( "The Lua list marks the file TShark reported a Lua error for", "[previewroutes]" )
+{
+    // #290: a warning icon and the error on the failing file's row, for the current settings only.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    RestoreState restore;
+    const auto packLua = writeFile( dir, "content.lua", "local a = Proto('pack_one', 'One')\n" );
+    const auto userLua = writeFile( dir, "mine.lua", "local p = Proto('mine', 'Mine')\n" );
+    PreviewManager::instance().setPackPreviews( {} );
+    PreviewDecoderPacks packs;
+    packs.lua = { QVariantMap{ { "id", "org.example.luapack" },
+                               { "files", QStringList{ packLua } } } };
+    packs.luaPacks = { { "org.example.luapack",
+                         QVariantMap{ { "name", "Lua Pack" }, { "version", "1.2.3" } } } };
+    packs.key = "previewroutes-lua-failure-test";
+    auto& settings = PreviewDecoderSettings::instance();
+    settings.setPacks( packs );
+    REQUIRE( settings.setConfiguration( { { "lua", QVariantList{ userLua } } } ) );
+    PreviewDecoderSettingsDialog dialog;
+    auto* scripts = dialog.findChild<QListWidget*>( "decoderLuaScripts" );
+    REQUIRE( scripts );
+    REQUIRE( scripts->count() == 2 );
+    const auto marked = [ & ]( int row ) { return !scripts->item( row )->icon().isNull(); };
+    CHECK_FALSE( marked( 0 ) );
+    CHECK_FALSE( marked( 1 ) );
+
+    SECTION( "a failure of an older revision is ignored" )
+    {
+        settings.noteLuaFailure( "an-older-revision", "t\\selected-0.lua:2: boom" );
+        CHECK( settings.luaFailure().isEmpty() );
+        CHECK_FALSE( marked( 0 ) );
+    }
+    SECTION( "the user's file: icon and error, until the settings change" )
+    {
+        settings.noteLuaFailure( settings.revision(),
+                                 "Lua: Error during loading:\n t\\selected-0.lua:2: '=' expected" );
+        CHECK( marked( 0 ) );
+        CHECK_FALSE( marked( 1 ) );
+        CHECK( scripts->item( 0 )->toolTip().contains( "line 2: '=' expected" ) );
+        // The same settings applied again change nothing: the error still applies.
+        REQUIRE( settings.setConfiguration( { { "lua", QVariantList{ userLua } } } ) );
+        CHECK( marked( 0 ) );
+        // Another Lua file is a new revision: the error belongs to the old one.
+        const auto second = writeFile( dir, "second.lua", "local q = Proto('second', 'Second')\n" );
+        REQUIRE( settings.setConfiguration( { { "lua", QVariantList{ userLua, second } } } ) );
+        CHECK( settings.luaFailure().isEmpty() );
+        CHECK_FALSE( marked( 0 ) );
+        CHECK( scripts->item( 0 )->toolTip().isEmpty() );
+    }
+    SECTION( "the pack's file: icon and error after its description, until the packs change" )
+    {
+        settings.noteLuaFailure( settings.revision(),
+                                 "org.example.luapack/content.lua:4: attempt to call a nil value" );
+        CHECK_FALSE( marked( 0 ) );
+        CHECK( marked( 1 ) );
+        const auto tip = scripts->item( 1 )->toolTip();
+        CHECK( tip.contains( "Lua Pack 1.2.3" ) );
+        CHECK( tip.contains( "line 4: attempt to call a nil value" ) );
+        // The pack's update brings another Lua file: a new revision.
+        const auto extra = writeFile( dir, "extra.lua", "local c = Proto('pack_three', 'Three')\n" );
+        packs.key = "previewroutes-lua-failure-test-2";
+        packs.lua = { QVariantMap{ { "id", "org.example.luapack" },
+                                   { "files", QStringList{ packLua, extra } } } };
+        settings.setPacks( packs );
+        CHECK( settings.luaFailure().isEmpty() );
+        REQUIRE( scripts->count() == 3 );
+        CHECK_FALSE( marked( 1 ) );
+    }
+}
+
 TEST_CASE( "Apply saves, warns and offers the declared name", "[previewroutes]" )
 {
     // The folder outlives the restored settings (see above).
