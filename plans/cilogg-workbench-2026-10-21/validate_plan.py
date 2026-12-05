@@ -1,9 +1,31 @@
-"""Validate the planning package only; does not test the CILogg product."""
-from pathlib import Path
-import collections,json,re,sys
+"""Validate the planning package only; does not test the CILogg product.
 
-root=Path(sys.argv[1] if len(sys.argv)>1 else '.').resolve()
+Usage: python validate_plan.py [package-dir] [--update-hashes]
+--update-hashes rewrites PACKAGE_SHA256.json from the package's current files, then validates."""
+from pathlib import Path
+import collections,hashlib,json,re,sys
+
+args=[a for a in sys.argv[1:] if a!='--update-hashes']
+updateHashes='--update-hashes' in sys.argv[1:]
+root=Path(args[0] if args else '.').resolve()
 issues=[]
+
+# Package hashes: the SHA-256 of every file of the package except PACKAGE_SHA256.json itself.
+# .gitattributes keeps LF line endings on every platform, so these are the exact Git bytes.
+HASHES='PACKAGE_SHA256.json'
+def packageFiles():
+ return sorted(p.relative_to(root).as_posix() for p in root.rglob('*')
+               if p.is_file() and p.name!=HASHES and '__pycache__' not in p.parts)
+def packageHashes():
+ return {name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in packageFiles()}
+if updateHashes:
+ (root/HASHES).write_bytes((json.dumps(packageHashes(),indent=2,sort_keys=True)+'\n').encode('utf-8'))
+recorded=json.loads((root/HASHES).read_text(encoding='utf-8'))
+current=packageHashes()
+for name in sorted(set(recorded)|set(current)):
+ if name not in current:issues.append(f'{HASHES} lists a missing file {name}')
+ elif name not in recorded:issues.append(f'{HASHES} does not list {name}')
+ elif recorded[name]!=current[name]:issues.append(f'Stale hash in {HASHES}: {name} (run validate_plan.py --update-hashes)')
 index=json.loads((root/'TASK_INDEX.json').read_text(encoding='utf-8'))
 tasks=index['tasks']; ids={t['id'] for t in tasks}
 if len(ids)!=len(tasks):issues.append('Duplicate task IDs')
@@ -13,8 +35,10 @@ for t in tasks:
  if t['id'] in t['dependencies']:issues.append('Self dependency '+t['id'])
  for field in ['plan','taskFile']:
   if not (root/t[field]).is_file():issues.append('Missing '+t[field])
+ if not (root/t['taskFile']).is_file():continue
  text=(root/t['taskFile']).read_text(encoding='utf-8')
- if len(re.findall(r'^\s*- \[ \]',text,re.M))<3:issues.append('Too few checkable steps '+t['id'])
+ # Checkable steps, done or not: a task keeps its steps when it ticks them off.
+ if len(re.findall(r'^\s*- \[[ xX]\]',text,re.M))<3:issues.append('Too few checkable steps '+t['id'])
  if 'Integrated hard dependencies' not in text:issues.append('No resolved dependency list '+t['id'])
 done=set(); order=[]
 while len(done)<len(ids):

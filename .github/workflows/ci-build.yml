@@ -68,6 +68,13 @@ jobs:
           bash tests/packaging/linux_command_launcher_test.sh
           bash tests/packaging/legacy_latest_json_test.sh
 
+      # The plan package: task graph, links, and PACKAGE_SHA256.json matching every file (a task
+      # file edited without new hashes fails here; fix with validate_plan.py --update-hashes).
+      - name: Check the plan package
+        run: |
+          python3 plans/cilogg-workbench-2026-10-21/validate_plan.py plans/cilogg-workbench-2026-10-21
+          python3 -m unittest discover -s tests/plan -p 'test_*.py'
+
       - name: Save version
         run: echo $CILOGG_VERSION > cilogg_version.txt
 
