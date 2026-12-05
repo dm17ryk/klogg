@@ -454,7 +454,7 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
 #ifdef KLOGG_SHARED_SERIAL_WRITER
             // Observers hear of the send only once the writer admitted it (UT03a).
             const auto admitted
-                = safeSession->submitActionWrite( encoded.bytes, sensitive, writeStamp );
+                = safeSession->submitActionWrite( encoded.bytes, sensitive, writeStamp, false );
             if ( !admitted.value ) {
                 journalActionSend( sessionName, action.id, action.name, automatic,
                                    encoded.bytes.size(), QStringLiteral( "rejected" ),
@@ -465,12 +465,17 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             }
             safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
             if ( !actionContextIsCurrent( safeSession, generation, automatic ) || runCancelled() ) {
+                // The observer cancelled this send after the writer admitted it: withdraw it
+                // before it is dispatched.
+                if ( safeSession )
+                    safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
                 journalActionSend( sessionName, action.id, action.name, automatic,
                                    encoded.bytes.size(), QStringLiteral( "cancelled" ),
                                    parameterNames );
                 setError( errorMessage, QObject::tr( "Action cancelled by its send observer." ) );
                 return false;
             }
+            safeSession->dispatchActionWrites();
 #else
             safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
             if ( !actionContextIsCurrent( safeSession, generation, automatic ) || runCancelled() ) {
@@ -529,7 +534,8 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                               << "; repeat_index=" << repeatIndex;
 #ifdef KLOGG_SHARED_SERIAL_WRITER
                     // Observers hear of the send only once the writer admitted it (UT03a).
-                    const auto admitted = safeSession->submitActionWrite( bytes, sensitive, writeStamp );
+                    const auto admitted
+                        = safeSession->submitActionWrite( bytes, sensitive, writeStamp, false );
                     if ( !admitted.value ) {
                         LOG_WARNING << "Delayed serial Action rejected reason=" << admitted.error.code;
                         *refused = true;
@@ -537,11 +543,15 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                         return;
                     }
                     safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
-                    // A send observer may change the packs, cancelling the response's run.
+                    // A send observer may change the packs, cancelling the response's run: the
+                    // writer admitted this send already, so it is withdrawn.
                     if ( cancelled() ) {
+                        if ( safeSession )
+                            safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
                         journal( QStringLiteral( "cancelled" ) );
                         return;
                     }
+                    safeSession->dispatchActionWrites();
 #else
                     safeSession->notifyActionSend( actionId, actionName, stepIndex, observableBytes );
                     // A send observer may change the packs, cancelling the response's run.

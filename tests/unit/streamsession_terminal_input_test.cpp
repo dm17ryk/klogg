@@ -8,6 +8,9 @@
 #if defined( KLOGG_SHARED_SERIAL_WRITER ) && defined( KLOGG_ENABLE_TERMINAL )
 #include "../serial_owner_fixture.h"
 #include "actionruntime.h"
+#include "actionsmanager.h"
+#include "persistentinfo.h"
+#include <QScopeGuard>
 using namespace cilogg_test;
 using terminal::Lifecycle;
 using terminal::Status;
@@ -199,6 +202,59 @@ TEST_CASE( "Actions are refused while armed and never reported as sent",
                                    &error ) );
     REQUIRE( QTest::qWaitFor( [ & ] { return f.sent() == "PING"; }, 5000 ) );
     CHECK( sent.size() == 1 );
+    f.session->closeConnection();
+    REQUIRE( f.stopped() );
+}
+
+TEST_CASE( "A send observer that cancels the run withdraws the write it was told about",
+           "[terminal][UT03a][serial][actions]" )
+{
+    // UT03a tells observers of a send only once the writer admitted it; a send observer that
+    // cancels the response's run (here by changing the packs, #277) must then withdraw that write,
+    // so its bytes never reach the device.
+    auto& manager = ActionsManager::instance();
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    const auto savedActions = manager.actions();
+    const auto savedResponses = manager.responses();
+    const bool savedAutomatic = manager.autoResponsesEnabled();
+    const auto restore = qScopeGuard( [ & ] {
+        manager.setPackItems( {} );
+        settings.remove( "PackActions" );
+        manager.importFromDefinitions( savedActions, savedResponses );
+        manager.setAutoResponsesEnabled( savedAutomatic );
+    } );
+    settings.remove( "PackActions" );
+    manager.setAutoResponsesEnabled( true );
+    const int delayMs = GENERATE( 0, 20 );
+    INFO( "step delay " << delayMs );
+    ActionDefinition packed = pingAction();
+    packed.id = 1;
+    packed.sequence.value = QStringLiteral( "PACKED" );
+    manager.setPackItems( { { "a.pack", "Pack A", { packed }, {} } } );
+    REQUIRE( manager.packActions().size() == 1 );
+    const auto packActionId = manager.packActions().first().action.id;
+    ResponseDefinition response;
+    response.id = 7501;
+    response.name = QStringLiteral( "UT03a observer" );
+    response.match.value = QStringLiteral( "READY" );
+    response.response.steps = { { packActionId, delayMs } };
+
+    OwnerFixture f;
+    f.session->start();
+    REQUIRE( f.ready() );
+    int told = 0;
+    QObject::connect( f.session.get(), &StreamSession::actionSent, f.session.get(),
+                      [ & ]( int actionId ) {
+                          if ( actionId == packActionId ) {
+                              ++told;
+                              manager.setPackItems( {} );
+                          }
+                      } );
+    QString error;
+    REQUIRE( executeResponseDefinition( f.session.get(), response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor( [ & ] { return told == 1; }, 5000 ) );
+    QTest::qWait( 200 );
+    CHECK( f.sent().isEmpty() );
     f.session->closeConnection();
     REQUIRE( f.stopped() );
 }

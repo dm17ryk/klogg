@@ -342,7 +342,8 @@ void StreamSession::stopChecked( bool wait )
 }
 DataResult<WriteObservation> StreamSession::submitActionWrite( const QByteArray& bytes,
                                                                bool sensitive,
-                                                               const ActionWriteStamp& stamp )
+                                                               const ActionWriteStamp& stamp,
+                                                               bool dispatch )
 {
     if ( thread() != QThread::currentThread() )
         return { {}, writeError( "wrong_thread" ) };
@@ -391,8 +392,25 @@ DataResult<WriteObservation> StreamSession::submitActionWrite( const QByteArray&
              static_cast<unsigned long long>( writer_->state().residentBytes ) );
     if ( transportSinkForTests_ )
         transportSinkForTests_( bytes, sensitive );
-    driveWrites();
+    if ( dispatch )
+        driveWrites();
     return result;
+}
+void StreamSession::dispatchActionWrites()
+{
+    if ( thread() == QThread::currentThread() )
+        driveWrites();
+}
+void StreamSession::cancelActionWrite( const QString& requestId )
+{
+    if ( !writer_ || destroying_ || !writeMetadata_.contains( requestId )
+         || writeMetadata_.value( requestId ).manual )
+        return;
+    const auto now = writerNow();
+    const auto cancelled = writer_->cancel( writer_->state().epoch, requestId, now );
+    qCDebug( serialSessionLog, "Action write withdrawn after its observers id=%s ok=%d",
+             qPrintable( requestId ), cancelled.ok );
+    driveWrites();
 }
 void StreamSession::finalizeResolvedWrite( const QString& id, const WriteObservation& result )
 {

@@ -57,8 +57,15 @@ public:
     bool startNewCaptureFile( const QString& filePath, QString* errorMessage = nullptr );
     void sendBytes( const QByteArray& data, bool sensitive = false );
 #ifdef KLOGG_SHARED_SERIAL_WRITER
+    // `dispatch` false admits the write but keeps it queued until dispatchActionWrites() or
+    // cancelActionWrite(): an Action tells its observers of a send only once the writer admitted it
+    // (UT03a), and an observer may still cancel that send (#277) before any byte leaves.
     DataResult<cilogg::communication::WriteObservation>
-    submitActionWrite( const QByteArray&, bool, const cilogg::communication::ActionWriteStamp& );
+    submitActionWrite( const QByteArray&, bool, const cilogg::communication::ActionWriteStamp&,
+                       bool dispatch = true );
+    void dispatchActionWrites();
+    // Withdraws an admitted Action write that was not dispatched yet.
+    void cancelActionWrite( const QString& requestId );
 #endif
     void notifyActionSend( int actionId, const QString& actionName, int stepIndex,
                            const QByteArray& data );
