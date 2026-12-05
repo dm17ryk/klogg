@@ -510,3 +510,34 @@ TEST_CASE( "Duplicate approves the command it showed, not one changed while it a
         manager.approveProcesses( none );
     }
 }
+TEST_CASE( "The approval question shows every space of a command (#259b review round 5)",
+           "[actions][ui][responses][process]" )
+{
+    // Rich text folds "a     b" into "a b", so two different arguments could look the same: the
+    // question is plain text, every space kept.
+    ResponseDefinition response;
+    response.id = 987501;
+    response.name = QStringLiteral( "spaces" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.process.program = QStringLiteral( "tool.exe" );
+    step.process.arguments = { QStringLiteral( "a     b" ), QStringLiteral( "<b>x</b>" ) };
+    response.response.steps = { step };
+    REQUIRE_FALSE( ActionsManager::instance().processesApproved( response ) );
+    bool asked = false;
+    whenOpen( QStringLiteral( "responseProcessApprovalBox" ), [ &asked ]( QWidget* box ) {
+        asked = true;
+        auto* message = qobject_cast<QMessageBox*>( box );
+        REQUIRE( message );
+        CHECK( message->textFormat() == Qt::PlainText );
+        CHECK( message->text().contains( QStringLiteral( "tool.exe \"a     b\" \"<b>x</b>\"" ) ) );
+        // What the label shows, as it shows it.
+        auto* label = message->findChild<QLabel*>( QStringLiteral( "qt_msgbox_label" ) );
+        REQUIRE( label );
+        CHECK( label->textFormat() == Qt::PlainText );
+        CHECK( label->text().contains( QStringLiteral( "\"a     b\"" ) ) );
+        message->button( QMessageBox::No )->click();
+    } );
+    CHECK_FALSE( askResponseProcessApproval( nullptr, response, QStringLiteral( "Edit Response" ) ) );
+    CHECK( asked );
+}

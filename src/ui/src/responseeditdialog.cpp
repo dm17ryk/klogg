@@ -1445,19 +1445,18 @@ bool askResponseProcessApproval( QWidget* parent, const ResponseDefinition& resp
         return false;
     }
     // Each full command: program, arguments and working directory (independent review of #259b).
-    QStringList listed;
-    for ( const auto& command : responseProcessCommands( response ) ) {
-        listed.append( command.toHtmlEscaped() );
-    }
+    // Plain text, as the pack questions are (#259b review round 5): rich text would fold "a     b"
+    // into "a b", so two different arguments could look the same; plain text shows every space
+    // and needs no HTML escaping (the commands spell out their line breaks and controls).
     QMessageBox question( QMessageBox::Warning, title,
-                          ResponseEditDialog::tr( "This response starts programs:<br><br>%1<br><br>"
+                          ResponseEditDialog::tr( "This response starts programs:\n\n%1\n\n"
                                                   "They run on this computer, with your "
                                                   "permissions, whenever the response matches. "
                                                   "Allow?" )
-                              .arg( listed.join( QStringLiteral( "<br>" ) ) ),
+                              .arg( responseProcessCommands( response ).join( QLatin1Char( '\n' ) ) ),
                           QMessageBox::Yes | QMessageBox::No, parent );
     question.setObjectName( QStringLiteral( "responseProcessApprovalBox" ) );
-    question.setTextFormat( Qt::RichText );
+    question.setTextFormat( Qt::PlainText );
     question.setDefaultButton( QMessageBox::No );
     return question.exec() == QMessageBox::Yes;
 }

@@ -1234,6 +1234,32 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         CHECK( refused.contains( "colon other than its drive's" ) );
         CHECK( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( stream ) ) );
     }
+    // Review round 5: a shape Windows rewrites ("run.bat\." runs run.bat) is refused, whatever
+    // the arguments.
+    for ( const auto* shape : processstepcases::Shapes ) {
+        CAPTURE( shape );
+        for ( const auto& argument : { QStringLiteral( "--fixed" ), QStringLiteral( "${line}" ) } ) {
+            QString refused;
+            CHECK( packcanonical::fromActions( withSteps( programStep( shape, argument ), false ),
+                                               &refused )
+                       .isEmpty() );
+            CHECK( refused.contains( "whose program is not a plain path" ) );
+        }
+        CHECK( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( shape ) ) );
+    }
+    for ( const auto* name : processstepcases::Interpreters ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( name ) ) );
+    }
+    for ( const auto* name : processstepcases::Plain ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( name ) ) );
+    }
+    // Behind the shape rule, the interpreter test still sees through what Windows drops.
+    for ( const auto* name : processstepcases::ShapedInterpreters ) {
+        CAPTURE( name );
+        CHECK( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( name ) ) );
+    }
     // Review round 4: a control or format character, or whitespace but a plain space (run.bat<TAB>x
     // runs run.bat), in the program or the working directory, whatever the arguments; a NUL too.
     auto controlCharacters = QStringList{ QStringLiteral( "run.bat" ) + QChar( 0 ) + "foo" };
@@ -1282,8 +1308,10 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         CAPTURE( name );
         CHECK_FALSE( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( name ) ) );
     }
-    // Streams are refused, so normalising strips only trailing dots and spaces.
+    // Streams are refused, so normalising strips only trailing dots, spaces and separators.
     CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( " C:\\t\\x.bat. . " ) )
+           == QStringLiteral( "C:\\t\\x.bat" ) );
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:\\t\\x.bat\\.\\." ) )
            == QStringLiteral( "C:\\t\\x.bat" ) );
     CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:cmd.exe:s" ) )
            == QStringLiteral( "C:cmd.exe:s" ) );

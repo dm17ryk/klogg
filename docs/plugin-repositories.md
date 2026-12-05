@@ -984,9 +984,13 @@ these questions are escaped as the commands are (a line break shows as `\n`). A 
 step's program and working directory may hold no placeholder and no control character, invisible
 format character (Unicode Cc, Cf) or whitespace other than a plain space (Windows ends an unquoted
 program at a tab, so `run.bat<TAB>x` would run `run.bat`), its program no quote and no colon
-other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), nor the
-arguments of cmd.exe or a batch file (`.bat`, `.cmd`, also behind trailing dots or spaces, or
-drive-relative as `C:cmd.exe`): the store refuses such a pack, by the same rule as Edit Response. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
+other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), its program
+must be a plain path (no trailing `\` or `/`, no empty, `.` or `..` part, no part ending in a dot
+or a space: Windows would rewrite `run.bat\.` into `run.bat`), nor may the arguments of cmd.exe
+or a batch file (`.bat`, `.cmd`, also drive-relative as `C:cmd.exe`) hold a placeholder: the
+store refuses such a pack, by the same rule as Edit Response. Just before a program starts,
+CILogg resolves it to the file that will run, checks that file (and the file it links to) again,
+and starts it by that absolute path. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
 programs do not run until it is trusted in the GUI. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action

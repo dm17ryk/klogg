@@ -1276,6 +1276,13 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
         return QStringLiteral( "Response process step program may hold a colon only after its "
                                "drive letter (C:\\...): a file stream (file.txt:run.bat) is not a "
                                "program." );
+    case Refusal::ProgramShape:
+        // Review round 5: Windows drops trailing dots and spaces and folds "." and "..", so
+        // "C:\x\run.bat\." would run run.bat while its file name reads as empty.
+        return QStringLiteral( "Response process step program must be a plain path: it may not end "
+                               "in \\ or /, hold an empty, \".\" or \"..\" part, or a part that "
+                               "ends in a dot or a space (Windows changes such a path before it "
+                               "runs it)." );
     case Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral(
             "Response process step working directory may not hold a placeholder (${...})." );
@@ -1527,19 +1534,55 @@ QStringList responseProcessPrograms( const ResponseDefinition& response )
 }
 
 namespace {
-// A character a question shows escaped: a control or formatting character (a line break, a tab,
-// a right-to-left override), or a line or paragraph separator.
-bool shownEscaped( QChar character )
+// A code point a question shows escaped: a control or formatting character (a line break, a tab,
+// a right-to-left override, a tag character such as U+E0041), a line or paragraph separator, or
+// half of a surrogate pair without its other half.
+bool shownEscaped( char32_t codePoint )
 {
-    switch ( character.category() ) {
+    switch ( QChar::category( codePoint ) ) {
     case QChar::Other_Control:
     case QChar::Other_Format:
+    case QChar::Other_Surrogate:
     case QChar::Separator_Line:
     case QChar::Separator_Paragraph:
         return true;
     default:
         return false;
     }
+}
+
+// Calls `visit( codePoint, units )` for each code point of `text`, a surrogate pair decoded into
+// one (#259b review round 5, as processstep::holdsControlCharacter reads it), with the UTF-16
+// units it spans; a lone surrogate is a code point of its own.
+template <typename Visit>
+void forEachCodePoint( const QString& text, Visit&& visit )
+{
+    for ( qsizetype index = 0; index < text.size(); ++index ) {
+        const auto unit = text.at( index );
+        if ( unit.isHighSurrogate() && index + 1 < text.size()
+             && text.at( index + 1 ).isLowSurrogate() ) {
+            visit( QChar::surrogateToUcs4( unit, text.at( index + 1 ) ),
+                   QStringView( text ).mid( index, 2 ) );
+            ++index;
+        }
+        else {
+            visit( static_cast<char32_t>( unit.unicode() ), QStringView( text ).mid( index, 1 ) );
+        }
+    }
+}
+
+// `codePoint` spelled out: \xHH up to U+00FF, \uHHHH in the BMP, \UHHHHHHHH above it.
+QString escapedCodePoint( char32_t codePoint )
+{
+    const auto code = static_cast<uint>( codePoint );
+    const auto digits = QString::number( code, 16 ).toUpper();
+    if ( code <= 0xFFu ) {
+        return QStringLiteral( "\\x" ) + digits.rightJustified( 2, QLatin1Char( '0' ) );
+    }
+    if ( code <= 0xFFFFu ) {
+        return QStringLiteral( "\\u" ) + digits.rightJustified( 4, QLatin1Char( '0' ) );
+    }
+    return QStringLiteral( "\\U" ) + digits.rightJustified( 8, QLatin1Char( '0' ) );
 }
 } // namespace
 
@@ -1548,39 +1591,38 @@ QString responseProcessQuotedText( const QString& text )
     QString shown;
     shown.reserve( text.size() + 2 );
     shown += QLatin1Char( '"' );
-    for ( const auto character : text ) {
-        if ( character == QLatin1Char( '\\' ) || character == QLatin1Char( '"' ) ) {
+    forEachCodePoint( text, [ &shown ]( char32_t codePoint, QStringView units ) {
+        if ( codePoint == U'\\' || codePoint == U'"' ) {
             shown += QLatin1Char( '\\' );
-            shown += character;
+            shown += units;
         }
-        else if ( character == QLatin1Char( '\n' ) ) {
+        else if ( codePoint == U'\n' ) {
             shown += QLatin1String( "\\n" );
         }
-        else if ( character == QLatin1Char( '\r' ) ) {
+        else if ( codePoint == U'\r' ) {
             shown += QLatin1String( "\\r" );
         }
-        else if ( character == QLatin1Char( '\t' ) ) {
+        else if ( codePoint == U'\t' ) {
             shown += QLatin1String( "\\t" );
         }
-        else if ( shownEscaped( character ) ) {
-            const auto code = static_cast<uint>( character.unicode() );
-            const auto digits = QString::number( code, 16 ).toUpper();
-            shown += code <= 0xFFu
-                         ? QStringLiteral( "\\x" ) + digits.rightJustified( 2, QLatin1Char( '0' ) )
-                         : QStringLiteral( "\\u" ) + digits.rightJustified( 4, QLatin1Char( '0' ) );
+        else if ( shownEscaped( codePoint ) ) {
+            shown += escapedCodePoint( codePoint );
         }
         else {
-            shown += character;
+            shown += units;
         }
-    }
+    } );
     shown += QLatin1Char( '"' );
     return shown;
 }
 
 QString responseProcessShownPath( const QString& path )
 {
-    const bool plain = std::none_of( path.cbegin(), path.cend(), []( QChar character ) {
-        return character == QLatin1Char( '"' ) || shownEscaped( character );
+    bool plain = true;
+    forEachCodePoint( path, [ &plain ]( char32_t codePoint, QStringView ) {
+        if ( codePoint == U'"' || shownEscaped( codePoint ) ) {
+            plain = false;
+        }
     } );
     return plain ? path : responseProcessQuotedText( path );
 }

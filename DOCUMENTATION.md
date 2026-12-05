@@ -152,14 +152,34 @@ never through a shell (unless the program is one), with its arguments as a list:
   other than a plain space (a tab, a line break, a non-breaking space, U+2028, ...): CILogg quotes
   a program only when it holds a space, and Windows ends the program at a tab as at a space (and
   the whole command line at a NUL), so `C:\x\run.bat<TAB>x` would run `run.bat`.
+- The program must be a **plain path**: it may not end in `\` or `/`, nor hold an empty part
+  (`C:\x\\run.bat`; the leading `\\` of a network path or of a `\\?\` prefix is not one), a `.` or
+  `..` part, or a part that ends in a dot or a space (`run.bat.`, `C:\a.\tool.exe`,
+  `run.bat .`). Windows changes such a path before it opens the file (it drops the trailing dots
+  and spaces, folds `.` and `..`, merges the separators), so `C:\x\run.bat\.` would run `run.bat`
+  while the name CILogg checks is empty. With these refused, the file name CILogg checks is the one
+  Windows opens. Spaces around the whole program are ignored; spaces inside a path are fine
+  (`C:\Program Files\tool.exe`). The working directory keeps its own, looser rule (no
+  placeholder, no control character): Windows and the other systems only change into it, so its
+  shape decides nothing about which program runs.
 - **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
   runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
   arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
-  other commands. The program is checked as Windows resolves it: trailing dots and spaces
-  (`x.bat.`) do not hide a batch file, and `C:cmd.exe` (drive-relative) is still cmd.exe. Edit Response, the
-  actions file (the step is left out with a warning), the pack checks and the schema refuse such a
-  step, by one rule, and a step that still reaches the runtime fails without starting anything
+  other commands. `C:cmd.exe` (drive-relative) is still cmd.exe. Edit Response, the actions file
+  (the step is left out with a warning), the pack checks and the schema refuse such a step, by one
+  rule, and a step that still reaches the runtime fails without starting anything
   (`process_failed`, `refused`). `cmd.exe` with fixed arguments is allowed.
+- Just before a program starts, CILogg **resolves it to the file that will run** and starts that
+  file by its absolute path, so what was checked is what runs. On Windows it looks for it as
+  Windows does: `.exe` is added to a name without an extension (and nothing else: `notify` is never
+  `notify.bat`), and a relative program is looked for in CILogg's folder, the current folder, the
+  system folders, the Windows folder and then `PATH`; the working directory plays no part. On Linux
+  and macOS a name without `/` is looked up in `PATH`, and a path with `/` is relative to the
+  working directory. The resolved file, and the file it links to, are checked again for cmd.exe or
+  a batch file (a link named `tool.exe` to `cmd.exe` takes no placeholder argument either; this
+  check is Windows only, where batch files run through cmd.exe). A program that is not found fails
+  its step as a failed start (`process_failed`, "failed to start"). The journal's
+  `process_started` entry names the file (`resolvedProgram`).
 - A program that treats an argument as code, such as `powershell -Command ${line}` or
   `python -c ${line}`, runs the log's text as code: that is what such a template does, by design,
   and approving the response approves it. Pass the text as data instead (for example a script file
@@ -188,7 +208,9 @@ never through a shell (unless the program is one), with its arguments as a list:
   arguments and working directories: **Edit Response** asks when you save a response whose
   programs are new or changed, showing each full command (program, arguments, working directory;
   each argument in quotes, with `\` and `"` escaped and a line break, a tab or another control
-  character shown as `\n`, `\t` or `\xNN`, so one argument cannot pass for two or for another line);
+  character shown as `\n`, `\t` or `\xNN`, an invisible format character as `\uNNNN` or, outside
+  the Basic Multilingual Plane, `\UNNNNNNNN` (a tag character U+E0041 is `\U000E0041`), and every
+  space kept as typed, so one argument cannot pass for two or for another line);
   No saves it, but it runs none of its steps until you allow them. The approval is stored only once
   the response is saved; a save that fails stores none. **Duplicate** and **Copy to My Responses**
   keep the approval when the source's programs were allowed (for a pack's response: the pack was

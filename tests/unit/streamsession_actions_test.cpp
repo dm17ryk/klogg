@@ -1,7 +1,9 @@
 #include <catch2/catch.hpp>
 
 #include <algorithm>
+#include <filesystem>
 #include <memory>
+#include <system_error>
 
 #include <QDir>
 #include <QElapsedTimer>
@@ -14,6 +16,7 @@
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -26,6 +29,7 @@
 #include "diagnostics.h"
 #include "persistentinfo.h"
 #include "processstepcases.h"
+#include "processstepsafety.h"
 #include "serialcaptureworker.h"
 
 namespace {
@@ -1869,7 +1873,7 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
     using cilogg::diagnostics::ActivityJournal;
     ScopedActionsState restore;
     ActionsManager::instance().setAutoResponsesEnabled( true );
-    const auto kind = GENERATE( 0, 1, 2, 3, 4, 5, 6, 7 );
+    const auto kind = GENERATE( 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 );
     const bool stop = GENERATE( true, false );
     CAPTURE( kind, stop );
     auto step = fixtureStep( { "--print", "x" } );
@@ -1897,9 +1901,17 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
         step.process.program = QStringLiteral( "C:\\x\\notes.txt:run.bat" );
         step.process.arguments = { QStringLiteral( "--fixed" ) };
         break;
-    case 6: // a batch file behind a trailing dot, which Windows strips
+    case 6: // a batch file behind a trailing dot, which Windows strips (round 5: the shape rule)
         step.process.program = QStringLiteral( "C:/tools/run.bat." );
         step.process.arguments = { QStringLiteral( "${line}" ) };
+        break;
+    case 8: // review round 5: a batch file behind "\.", whose text has an empty file name
+        step.process.program = QStringLiteral( "C:\\tools\\run.bat\\." );
+        step.process.arguments = { QStringLiteral( "${line}" ) };
+        break;
+    case 9: // review round 5: the fixture itself behind "/.", even with fixed arguments
+        step.process.program = QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH "/." );
+        step.process.arguments = { QStringLiteral( "--fixed" ) };
         break;
     default: // a working directory chosen by the log
         step.process.workingDirectory = QStringLiteral( "${1}" );
@@ -2350,6 +2362,249 @@ TEST_CASE( "A batch file followed by a tab in the program is refused before Wind
     run( batch );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
     REQUIRE( QTest::qWaitFor( [ &marker ] { return QFile::exists( marker ); }, 15000 ) );
+}
+#endif
+
+namespace {
+// Puts `folder` first on PATH for the test, and restores PATH after it.
+class ScopedPathFolder {
+public:
+    explicit ScopedPathFolder( const QString& folder )
+        : saved_( qgetenv( "PATH" ) )
+    {
+        qputenv( "PATH", QDir::toNativeSeparators( folder ).toLocal8Bit() + QDir::listSeparator().toLatin1()
+                             + saved_ );
+    }
+    ~ScopedPathFolder()
+    {
+        qputenv( "PATH", saved_ );
+    }
+    ScopedPathFolder( const ScopedPathFolder& ) = delete;
+    ScopedPathFolder& operator=( const ScopedPathFolder& ) = delete;
+
+private:
+    QByteArray saved_;
+};
+
+bool sameFile( const QString& left, const QString& right )
+{
+    const auto canonical = QFileInfo( left ).canonicalFilePath();
+    return !canonical.isEmpty() && canonical == QFileInfo( right ).canonicalFilePath();
+}
+
+#ifdef Q_OS_WIN
+// Writes a harmless batch file that only leaves a marker next to itself.
+bool writeMarkerBatch( const QString& path )
+{
+    QFile file( path );
+    return file.open( QIODevice::WriteOnly )
+           && file.write( "@echo off\r\necho ran> \"%~dp0marker.txt\"\r\n" ) > 0;
+}
+#endif
+} // namespace
+
+TEST_CASE( "A process step's program resolves to the file the platform would run (#259b review "
+           "round 5)",
+           "[actionruntime][responses][process]" )
+{
+    using cilogg::plugins::processstep::resolvedProgram;
+    const QFileInfo fixture( QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    REQUIRE( fixture.isFile() );
+    // An absolute path is that file, as an absolute path; spaces around it are not part of it.
+    CHECK( sameFile( resolvedProgram( fixture.absoluteFilePath(), {} ), fixture.absoluteFilePath() ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "  " ) + fixture.absoluteFilePath() + "  ", {} ),
+                     fixture.absoluteFilePath() ) );
+    CHECK( QFileInfo( resolvedProgram( fixture.absoluteFilePath(), {} ) ).isAbsolute() );
+    // A bare name is found on PATH.
+    {
+        ScopedPathFolder path( fixture.absolutePath() );
+        CHECK( sameFile( resolvedProgram( fixture.fileName(), {} ), fixture.absoluteFilePath() ) );
+#ifdef Q_OS_WIN
+        // Windows appends ".exe" to a name without an extension.
+        CHECK( sameFile( resolvedProgram( fixture.completeBaseName(), {} ),
+                         fixture.absoluteFilePath() ) );
+#endif
+    }
+    // A program that is not there, or a folder, resolves to nothing.
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    CHECK( resolvedProgram( folder.filePath( QStringLiteral( "missing-259b.exe" ) ), {} ).isEmpty() );
+    CHECK( resolvedProgram( QStringLiteral( "missing-program-259b-round5" ), {} ).isEmpty() );
+    CHECK( resolvedProgram( folder.path(), {} ).isEmpty() );
+    CHECK( resolvedProgram( QString{}, {} ).isEmpty() );
+#ifdef Q_OS_WIN
+    // Windows appends ".exe" and nothing else: "notify259b" is not notify259b.bat, which
+    // QStandardPaths::findExecutable (every PATHEXT extension) would have found.
+    REQUIRE( writeMarkerBatch( folder.filePath( QStringLiteral( "notify259b.bat" ) ) ) );
+    {
+        ScopedPathFolder path( folder.path() );
+        CHECK( resolvedProgram( QStringLiteral( "notify259b" ), {} ).isEmpty() );
+        CHECK_FALSE( QStandardPaths::findExecutable( QStringLiteral( "notify259b" ) ).isEmpty() );
+        const auto batch = resolvedProgram( QStringLiteral( "notify259b.bat" ), {} );
+        CHECK( sameFile( batch, folder.filePath( QStringLiteral( "notify259b.bat" ) ) ) );
+        CHECK( cilogg::plugins::processstep::resolvedParsesOwnArguments( batch ) );
+    }
+    // The working directory plays no part on Windows.
+    CHECK( resolvedProgram( QStringLiteral( "notify259b.bat" ), folder.path() ).isEmpty() );
+    CHECK( cilogg::plugins::processstep::resolvedParsesOwnArguments(
+        resolvedProgram( QStringLiteral( "cmd" ), {} ) ) );
+    CHECK_FALSE( cilogg::plugins::processstep::resolvedParsesOwnArguments( fixture.absoluteFilePath() ) );
+#else
+    // A path with '/' is relative to the working directory, as execve sees it after the chdir.
+    REQUIRE( QFile::copy( fixture.absoluteFilePath(), folder.filePath( QStringLiteral( "tool" ) ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "./tool" ), folder.path() ),
+                     folder.filePath( QStringLiteral( "tool" ) ) ) );
+    // Only Windows runs a batch file through cmd.exe.
+    CHECK_FALSE( cilogg::plugins::processstep::resolvedParsesOwnArguments(
+        folder.filePath( QStringLiteral( "tool" ) ) ) );
+#endif
+}
+
+TEST_CASE( "A bare-name program runs from PATH, started by the absolute path it resolves to "
+           "(#259b review round 5)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const QFileInfo fixture( QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto record = folder.filePath( QStringLiteral( "bare.json" ) );
+    ScopedPathFolder path( fixture.absolutePath() );
+    const auto program = GENERATE_COPY( fixture.fileName(), fixture.absoluteFilePath() );
+    CAPTURE( program );
+    auto step = fixtureStep( { QStringLiteral( "--record" ), record, QStringLiteral( "${line}" ) } );
+    step.process.program = program;
+    auto response = testResponse( 7563 );
+    response.response.steps = { step };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_BARE" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QFile::remove( record );
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error,
+                                        QStringLiteral( "a line" ) ) );
+    REQUIRE( waitForPrograms( session ) );
+    const auto started = responseEntries( QStringLiteral( "process_started" ) );
+    REQUIRE( started.size() == 1 );
+    CHECK( started.front().data.value( "program" ).toString() == program );
+    const auto resolved = started.front().data.value( "resolvedProgram" ).toString();
+    CHECK( QFileInfo( resolved ).isAbsolute() );
+    CHECK( sameFile( resolved, fixture.absoluteFilePath() ) );
+    REQUIRE( QTest::qWaitFor( [ &record ] { return QFile::exists( record ); }, 15000 ) );
+    CHECK( responseEntries( QStringLiteral( "process_exited" ) ).size() == 1 );
+}
+
+TEST_CASE( "A program that resolves to no file fails as a failed start, and stops the run only "
+           "when asked (#259b review round 5)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const bool stop = GENERATE( true, false );
+    CAPTURE( stop );
+    auto step = fixtureStep( { QStringLiteral( "--print" ), QStringLiteral( "never" ) } );
+    step.process.program = QStringLiteral( "missing-program-259b-round5" );
+    step.process.stopOnFailure = stop;
+    auto response = testResponse( 7564 );
+    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_UNRESOLVED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( waitForActionTimers() );
+    const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( failed.size() == 1 );
+    CHECK( failed.front().text.contains( "failed to start" ) );
+    CHECK( failed.front().data.value( "exitCode" ).toInt() == -1 );
+    CHECK_FALSE( failed.front().data.value( "refused" ).toBool() );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+    CHECK( journaledSends().size() == ( stop ? 0 : 1 ) );
+}
+
+#ifdef Q_OS_WIN
+TEST_CASE( "A step whose program resolves to a batch file or cmd.exe through a link is refused "
+           "before it starts (#259b review round 5)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // The static rule reads the name as written ("tool.exe"); the runtime checks the file it
+    // resolves to, and the file that one links to, so a link named tool.exe to a batch file or to
+    // cmd.exe may not take a placeholder argument either. Harmless: the batch file only writes a
+    // marker, and cmd.exe is never started with the log's text.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto batch = folder.filePath( QStringLiteral( "run.bat" ) );
+    REQUIRE( writeMarkerBatch( batch ) );
+    const auto marker = folder.filePath( QStringLiteral( "marker.txt" ) );
+    const auto system = QStandardPaths::findExecutable( QStringLiteral( "cmd.exe" ) );
+    REQUIRE_FALSE( system.isEmpty() );
+    const auto batchLink = folder.filePath( QStringLiteral( "tool.exe" ) );
+    const auto shellLink = folder.filePath( QStringLiteral( "shell.exe" ) );
+    std::error_code failure;
+    std::filesystem::create_symlink( batch.toStdWString(), batchLink.toStdWString(), failure );
+    if ( failure ) {
+        WARN( "symbolic links cannot be created here (no Developer Mode or privilege), test "
+              "skipped: "
+              << failure.message() );
+        return;
+    }
+    std::filesystem::create_symlink( system.toStdWString(), shellLink.toStdWString(), failure );
+    REQUIRE_FALSE( failure );
+    // The static rule takes both names, and the runtime check sees what they link to.
+    for ( const auto& link : { batchLink, shellLink } ) {
+        CAPTURE( link );
+        CHECK_FALSE( cilogg::plugins::processstep::parsesOwnArguments( link ) );
+        CHECK( cilogg::plugins::processstep::refusal( link, {}, { QStringLiteral( "${line}" ) } )
+               == cilogg::plugins::processstep::Refusal::None );
+        CHECK( cilogg::plugins::processstep::resolvedParsesOwnArguments(
+            cilogg::plugins::processstep::resolvedProgram( link, {} ) ) );
+    }
+
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_LINK" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    const auto run = [ &session ]( const QString& program, const QStringList& arguments ) {
+        ResponseActionStep step;
+        step.kind = ResponseStepKind::Process;
+        step.process.program = program;
+        step.process.arguments = arguments;
+        step.process.wait = true;
+        auto response = testResponse( 7565 );
+        response.response.steps = { step };
+        ScopedProcessApproval approval( response );
+        ActivityJournal::clear();
+        QString error;
+        CHECK( executeResponseDefinition( &session, response, {}, &error,
+                                          QStringLiteral( "\" & echo pwned & \"" ) ) );
+        REQUIRE( waitForPrograms( session ) );
+        REQUIRE( waitForActionTimers() );
+    };
+    for ( const auto& link : { batchLink, shellLink } ) {
+        CAPTURE( link );
+        run( link, { QStringLiteral( "/c" ), QStringLiteral( "${line}" ) } );
+        CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+        const auto refused = responseEntries( QStringLiteral( "process_failed" ) );
+        REQUIRE( refused.size() == 1 );
+        CHECK( refused.front().data.value( "refused" ).toBool() );
+        CHECK( refused.front().text.contains( "cmd.exe or a batch file" ) );
+        CHECK( session.findChildren<QProcess*>().isEmpty() );
+        CHECK_FALSE( QFile::exists( marker ) );
+    }
+    // Without a placeholder the cmd.exe link starts, by its resolved absolute path.
+    run( shellLink, { QStringLiteral( "/c" ), QStringLiteral( "exit" ), QStringLiteral( "0" ) } );
+    const auto started = responseEntries( QStringLiteral( "process_started" ) );
+    REQUIRE( started.size() == 1 );
+    // The link's own path (not its target): what was checked is what CreateProcess is given.
+    CHECK( QFileInfo( started.front().data.value( "resolvedProgram" ).toString() ).absoluteFilePath()
+           == QFileInfo( shellLink ).absoluteFilePath() );
 }
 #endif
 

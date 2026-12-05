@@ -884,8 +884,9 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK_FALSE( validateResponseProcessStep( process, &error ) );
     CHECK( error.contains( "working directory" ) );
 
-    // A command interpreter (a batch file in any case, with spaces or trailing dots, or cmd.exe
-    // itself, review round 2) with a placeholder argument.
+    // A command interpreter (a batch file in any case, with spaces around it, or cmd.exe itself,
+    // review round 2) with a placeholder argument. (Trailing dots are refused by the shape rule
+    // now, review round 5: see Shapes below.)
     for ( const auto* interpreter : processstepcases::Interpreters ) {
         CAPTURE( interpreter );
         process = original;
@@ -927,6 +928,22 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         CHECK_FALSE( validateResponseProcessStep( process, &error ) );
         CHECK( error.contains( "colon only after its drive letter" ) );
         CHECK_FALSE( responseProcessStepRefusal( process ).isEmpty() );
+    }
+    // Review round 5: a program whose shape Windows rewrites (a trailing "\.", a "..", an empty
+    // or dotted component) could run another file than the one checked ("run.bat\." runs
+    // run.bat, its text's file name is empty): refused whatever its arguments, with or without a
+    // placeholder among them, with a message of its own.
+    for ( const auto* shape : processstepcases::Shapes ) {
+        CAPTURE( shape );
+        for ( const auto& argument : { QStringLiteral( "--fixed" ), QStringLiteral( "${line}" ) } ) {
+            process = original;
+            process.program = QString::fromLatin1( shape );
+            process.arguments = { argument };
+            CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+            CHECK( error.contains( "must be a plain path" ) );
+            CHECK( cilogg::plugins::processstep::refusal( process.program, {}, process.arguments )
+                   == cilogg::plugins::processstep::Refusal::ProgramShape );
+        }
     }
     // Review round 4: a control or format character, or whitespace other than a plain space, in
     // the program or the working directory (Windows ends the program at a tab: run.bat<TAB>x runs
@@ -1020,6 +1037,12 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         CHECK_FALSE( parsed.warnings.isEmpty() );
         CHECK( keptSteps( parsed ) == 0 );
     }
+    for ( const auto* shape : processstepcases::Shapes ) {
+        CAPTURE( shape );
+        const auto parsed = parseProgram( shape, QStringLiteral( "--fixed" ) );
+        CHECK( parsed.warnings.join( "\n" ).contains( "must be a plain path" ) );
+        CHECK( keptSteps( parsed ) == 0 );
+    }
     // Review round 4: through the parser, from the file's JSON text (a NUL as "\u0000" included),
     // as the program and as the working directory.
     const auto parseText = [ &parse ]( const QString& program, const QString& folder ) {
@@ -1103,6 +1126,26 @@ TEST_CASE( "The approval questions show each argument escaped (#259b review roun
     CHECK( responseProcessShownPath( QStringLiteral( "C:\\Tools\\x.exe" ) )
            == QStringLiteral( "C:\\Tools\\x.exe" ) );
     CHECK( responseProcessQuotedText( QStringLiteral( "plain" ) ) == QStringLiteral( "\"plain\"" ) );
+
+    // Review round 5: by code point, so a format character outside the BMP (a tag character,
+    // U+E0041, a surrogate pair) is spelled out too, as \U000E0041; a letter outside the BMP is
+    // shown as it is, and a lone surrogate is spelled out.
+    const auto tag = QStringLiteral( "run" ) + QString::fromUcs4( U"\U000E0041", 1 )
+                     + QStringLiteral( ".exe" );
+    CHECK( responseProcessQuotedText( tag ) == QStringLiteral( "\"run\\U000E0041.exe\"" ) );
+    CHECK( responseProcessShownPath( tag ) == QStringLiteral( "\"run\\U000E0041.exe\"" ) );
+    const auto musical = QString::fromUcs4( U"a\U0001D173b", 3 ); // U+1D173, Cf
+    CHECK( responseProcessQuotedText( musical ) == QStringLiteral( "\"a\\U0001D173b\"" ) );
+    const auto letter = QString::fromUcs4( U"x\U0001D400y", 3 ); // a mathematical bold A, Lu
+    CHECK( responseProcessShownPath( letter ) == letter );
+    CHECK( responseProcessQuotedText( letter ) == QStringLiteral( "\"" ) + letter + "\"" );
+    const auto lone = QStringLiteral( "a" ) + QChar( 0xD800 ) + QStringLiteral( "b" );
+    CHECK( responseProcessQuotedText( lone ) == QStringLiteral( "\"a\\uD800b\"" ) );
+    // Every argument of a command, too.
+    auto tagged = processResponse();
+    tagged.response.steps[ 1 ].process.arguments = { tag };
+    CHECK( responseProcessCommands( tagged ).front().contains(
+        QStringLiteral( "\"run\\U000E0041.exe\"" ) ) );
 }
 
 TEST_CASE( "A process step's filter keeps lines plainly, inverted, case-insensitively or by group",
@@ -1274,6 +1317,11 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
         CAPTURE( stream );
         CHECK( programForbidden.match( QString::fromLatin1( stream ) ).hasMatch() );
     }
+    // Review round 5: and so is a shape Windows would rewrite, while plain paths stay allowed.
+    for ( const auto* shape : processstepcases::Shapes ) {
+        CAPTURE( shape );
+        CHECK( programForbidden.match( QString::fromLatin1( shape ) ).hasMatch() );
+    }
     // Review round 4: and so is a control or format character, or whitespace but a plain space,
     // in the program or the working directory.
     const QRegularExpression folderForbidden( properties.value( "working_directory" )
@@ -1294,6 +1342,13 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
     CHECK_FALSE( folderForbidden.match( QStringLiteral( "C:/my work" ) ).hasMatch() );
     // Every code point the schema's class refuses is one CILogg refuses, and the other way round
     // (the class is written out by hand, so this keeps it in step with Qt's Unicode tables).
+    // Deliberate drift detection (#259b review round 5): CILogg refuses by Qt's Unicode tables
+    // (QChar::category, QChar::isSpace), the schema by a fixed class. When a Qt upgrade brings a
+    // Unicode version with new Cc or Cf characters (or new spaces), this fails and names them in
+    // `disagreeing` (hex): add them to the class in schemas/actions.schema.json (program and
+    // working_directory, both "not" patterns; a supplementary one as its surrogate pair) and to
+    // the documentation, then re-run the jsonschema check of the shared table. Do not loosen this
+    // check to make it pass.
     QStringList disagreeing;
     for ( char32_t codePoint = 0; codePoint <= 0x10FFFF; ++codePoint ) {
         if ( ( codePoint >= 0xD800 && codePoint <= 0xDFFF ) || codePoint == U'"'

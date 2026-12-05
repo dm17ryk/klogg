@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QPointer>
 #include <QProcess>
@@ -19,6 +20,7 @@
 #include "diagnostics.h"
 #include "log.h"
 #include "previewdecodeutils.h"
+#include "processstepsafety.h"
 #include "streamsession.h"
 
 namespace {
@@ -576,6 +578,9 @@ struct ResponseRunStep {
     // Why the step may not run as written (responseProcessStepRefusal), checked again here
     // before it starts: it then fails without starting anything.
     QString refusal;
+    // Whether an argument, as written, held a placeholder (#259b review round 5): the file the
+    // program resolves to is checked for an interpreter just before it starts.
+    bool placeholderArguments = false;
 };
 
 // One firing of a response whose steps all resolved (#259): its steps, in order.
@@ -755,6 +760,37 @@ StepProgress refuseRevokedProcessStep( const std::shared_ptr<ResponseRun>& run, 
     return StepProgress::Failed;
 }
 
+// A process step whose program resolves to no file (#259b review round 5): it fails as a program
+// that fails to start does, starting nothing, and the run goes on, or stops with "stop on
+// failure" (the response's run still counts as started, as with a start that fails later).
+StepProgress failUnresolvedProcessStep( const std::shared_ptr<ResponseRun>& run, int index )
+{
+    const auto& spec = run->steps.at( index ).spec;
+    ResponseProcessResult result;
+    result.stepIndex = index;
+    result.program = spec.program;
+    result.finished = true;
+    result.failed = true;
+    run->processResults.push_back( result );
+    const auto reason = QStringLiteral( "failed to start: the program was not found" );
+    LOG_WARNING << "Response id=" << run->responseId << " step index=" << index << " program "
+                << spec.program.toStdString() << " " << reason.toStdString();
+    journalProcess( *run, QStringLiteral( "process_failed" ),
+                    QStringLiteral( "step %1 program %2 failed: %3; 0 line(s) kept, 0 dropped" )
+                        .arg( QString::number( index ), spec.program, reason ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "exitCode" ), -1 },
+                      { QStringLiteral( "keptLines" ), 0 },
+                      { QStringLiteral( "droppedLines" ), 0 },
+                      { QStringLiteral( "lastLines" ), QStringList{} } } );
+    if ( spec.stopOnFailure ) {
+        LOG_WARNING << "Response id=" << run->responseId << " stopped at step index=" << index;
+        return StepProgress::Deferred; // nothing continues the run
+    }
+    return StepProgress::Continue;
+}
+
 // Starts the program of process step `index` (#259b). Its QProcess belongs to the tab's session:
 // it is never killed when the response fires again, only when the session goes (or when a waiting
 // step times out). The start does not block: the run goes on from the program's `started` or
@@ -775,6 +811,24 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
     if ( const auto why = revokedProcessApproval( *run ); !why.isEmpty() ) {
         return refuseRevokedProcessStep( run, index, why, errorMessage );
     }
+    // Review round 5: what is checked is what runs. The program is resolved to the file the
+    // operating system would run (processstep::resolvedProgram), that file (and the one it links
+    // to) is checked for cmd.exe or a batch file, and QProcess gets its absolute path, so the
+    // string checked is the very one CreateProcess (or execve) is given.
+    const auto resolved = cilogg::plugins::processstep::resolvedProgram(
+        runStep.spec.program, runStep.spec.workingDirectory );
+    if ( resolved.isEmpty() ) {
+        return failUnresolvedProcessStep( run, index );
+    }
+    if ( runStep.placeholderArguments
+         && cilogg::plugins::processstep::resolvedParsesOwnArguments( resolved ) ) {
+        return refuseProcessStep(
+            run, index,
+            QStringLiteral( "Response process step runs cmd.exe or a batch file (%1), whose "
+                            "arguments may not hold a placeholder (${...})." )
+                .arg( QDir::toNativeSeparators( resolved ) ),
+            errorMessage );
+    }
     const auto spec = runStep.spec;
     const auto resultIndex = run->processResults.size();
     ResponseProcessResult initial;
@@ -784,7 +838,7 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
 
     auto* process = new QProcess( run->session.data() );
     process->setProperty( ResponseIdProperty, run->responseId );
-    process->setProgram( spec.program );
+    process->setProgram( resolved );
     process->setArguments( spec.arguments );
     if ( !spec.workingDirectory.isEmpty() ) {
         process->setWorkingDirectory( spec.workingDirectory );
@@ -964,13 +1018,15 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
                       } );
 
     LOG_INFO << "Response id=" << run->responseId << " step index=" << index
-             << " starting program " << spec.program.toStdString()
-             << " arguments=" << spec.arguments.size() << " wait=" << waits;
+             << " starting program " << spec.program.toStdString() << " as "
+             << resolved.toStdString() << " arguments=" << spec.arguments.size()
+             << " wait=" << waits;
     journalProcess( *run, QStringLiteral( "process_started" ),
                     QStringLiteral( "step %1 starts %2" ).arg( QString::number( index ),
                                                                spec.program ),
                     { { QStringLiteral( "step" ), index },
                       { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "resolvedProgram" ), resolved },
                       { QStringLiteral( "wait" ), waits } } );
     process->start();
     // The program's signals continue the run (or stop it), now or later.
@@ -1161,6 +1217,9 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             runStep.process = true;
             runStep.spec = step.process;
             runStep.refusal = responseProcessStepRefusal( step.process );
+            runStep.placeholderArguments
+                = std::any_of( step.process.arguments.cbegin(), step.process.arguments.cend(),
+                               responseProcessTextHasPlaceholder );
             runStep.spec.arguments.clear();
             for ( const auto& argument : step.process.arguments ) {
                 runStep.spec.arguments.append(

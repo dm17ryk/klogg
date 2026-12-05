@@ -1,26 +1,26 @@
 #pragma once
 
-// #259b review rounds 2 and 3: the programs every layer (validation, parser, runtime, pack check,
-// schema) must agree on. A command interpreter (cmd / cmd.exe, a .bat or .cmd file, after
-// trailing dots and spaces are stripped) may not take a placeholder in its arguments; a quoted
-// program, or one with a colon other than its drive's (an NTFS stream), is refused whatever its
-// arguments.
+// #259b review rounds 2 to 5: the programs every layer (validation, parser, runtime, pack check,
+// schema) must agree on. A command interpreter (cmd / cmd.exe, a .bat or .cmd file) may not take a
+// placeholder in its arguments; a quoted program, one with a colon other than its drive's (an
+// NTFS stream), and one whose shape Windows would rewrite (round 5: a trailing separator, an
+// empty, "." or ".." component, a component ending in a dot or a space) are refused whatever
+// their arguments. A program is trimmed first: leading and trailing spaces of the whole text are
+// not part of it.
 namespace processstepcases {
 
 // Programs that parse their own arguments: refused with a ${...} argument, allowed without one.
+// (Round 5: "x.bat." and "cmd.exe." moved to Shapes, refused whatever their arguments.)
 constexpr const char* Interpreters[] = {
     "run.bat",
     "RUN.CMD",
     "  C:/x/Run.Bat  ",
     "a.cmd ",
-    "x.bat.",
     "x.bat ",
     "x.BAT",
-    "C:\\tools\\notify.bat. . ",
     "cmd",
     "cmd.exe",
     "CMD.EXE",
-    "cmd.exe.",
     "C:\\Windows\\System32\\CMD.EXE",
     // Drive-relative: still cmd.exe and x.bat in the drive's current folder.
     "C:cmd.exe",
@@ -47,6 +47,57 @@ constexpr const char* Plain[] = {
     "cmd.exe.bak",
     "\\\\?\\C:\\tools\\tool.exe",
     "\\\\server\\share\\tool.exe",
+    // Round 5: plain shapes stay allowed: forward slashes, spaces, dots inside a name.
+    "tools/run.exe",
+    "C:\\Program Files\\tool.exe",
+    "C:/a b/c d.exe",
+    "C:\\ lead\\tool.exe",
+    "/usr/bin/python3",
+    ".hidden.exe",
+    "C:\\x\\.tools\\tool.exe",
+    "\\\\?\\UNC\\server\\share\\tool.exe",
+};
+
+// Review round 5: programs whose shape Windows rewrites before it opens the file (it drops a
+// component's trailing dots and spaces, folds "." and "..", merges separators), refused even with
+// fixed arguments: "C:\x\run.bat\." runs run.bat while its text has an empty file name.
+constexpr const char* Shapes[] = {
+    "run.bat\\.",
+    "run.bat/.",
+    "run.bat\\.\\.",
+    "run.bat.\\.",
+    "C:\\Windows\\System32\\cmd.exe\\.",
+    "C:\\x\\..\\cmd.exe",
+    ".\\run.bat",
+    "C:\\x\\\\run.bat",
+    "C:\\x\\run.bat\\",
+    "run.bat .",
+    "C:\\a.\\tool.exe",
+    // Round 2's trailing dots: refused now rather than read as the name without them.
+    "x.bat.",
+    "cmd.exe.",
+    "C:\\tools\\notify.bat. . ",
+    "tool.exe.",
+    // More of the same class.
+    "C:\\a \\tool.exe",
+    "tools//run.exe",
+    "..\\tool.exe",
+    "tools/./run.exe",
+    "C:",
+    "C:\\",
+    "/",
+    "\\\\",
+    "\\\\\\tool.exe",
+    "\\\\?\\",
+    "\\\\.\\C:\\x\\..\\cmd.exe",
+    "\\\\?\\C:\\tools\\run.bat\\.",
+};
+
+// Shapes whose file name, once Windows drops what it ignores, is an interpreter: the helper still
+// says so (defence in depth behind the shape rule).
+constexpr const char* ShapedInterpreters[] = {
+    "run.bat\\.",   "run.bat/.", "run.bat\\.\\.", "run.bat.\\.",
+    "C:\\Windows\\System32\\cmd.exe\\.", "x.bat.", "cmd.exe.", "C:\\tools\\notify.bat. . ",
 };
 
 // Quoted programs: refused even with fixed arguments (QProcess quotes the program itself, and
