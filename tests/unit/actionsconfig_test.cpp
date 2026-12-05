@@ -12,6 +12,7 @@
 #include "actionsconfigparser.h"
 #include "actionsrepository.h"
 #include "processstepcases.h"
+#include "processstepsafety.h"
 
 namespace {
 ResponseActionStep inlineStep( const QString& value, int delayMs,
@@ -927,6 +928,31 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         CHECK( error.contains( "colon only after its drive letter" ) );
         CHECK_FALSE( responseProcessStepRefusal( process ).isEmpty() );
     }
+    // Review round 4: a control or format character, or whitespace other than a plain space, in
+    // the program or the working directory (Windows ends the program at a tab: run.bat<TAB>x runs
+    // run.bat), refused whatever the arguments; a NUL (which ends the command line) too.
+    auto controlCharacters = QStringList{ QStringLiteral( "run.bat" ) + QChar( 0 ) + "foo",
+                                          QStringLiteral( "tool.exe" ) + QChar( 0 ) };
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        controlCharacters.append( QString::fromUtf16( text ) );
+    }
+    for ( const auto& text : controlCharacters ) {
+        CAPTURE( text );
+        process = original;
+        process.program = text;
+        process.arguments = { QStringLiteral( "--fixed" ) };
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "program may not hold a control character" ) );
+        process = original;
+        process.workingDirectory = QStringLiteral( "C:/work/" ) + text;
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "working directory may not hold a control character" ) );
+    }
+    // Plain spaces and other letters stay allowed.
+    process = original;
+    process.program = QStringLiteral( "C:/Program Files/Donn\u00E9es/tool.exe" );
+    process.workingDirectory = QStringLiteral( "C:/my work" );
+    CHECK( validateResponseProcessStep( process, &error ) );
     CHECK( responseProcessStepRefusal( original ).isEmpty() );
 
     // The parser leaves each such step out with a warning, as one without a program.
@@ -994,6 +1020,29 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         CHECK_FALSE( parsed.warnings.isEmpty() );
         CHECK( keptSteps( parsed ) == 0 );
     }
+    // Review round 4: through the parser, from the file's JSON text (a NUL as "\u0000" included),
+    // as the program and as the working directory.
+    const auto parseText = [ &parse ]( const QString& program, const QString& folder ) {
+        const QJsonObject step{ { "kind", "process" },
+                                { "program", program },
+                                { "arguments", QJsonArray{ "--fixed" } },
+                                { "working_directory", folder } };
+        return parse( QJsonDocument( step ).toJson( QJsonDocument::Compact ).constData() );
+    };
+    for ( const auto& text : controlCharacters ) {
+        CAPTURE( text );
+        for ( const bool inFolder : { false, true } ) {
+            CAPTURE( inFolder );
+            const auto parsed = inFolder ? parseText( QStringLiteral( "tool.exe" ), "C:/w" + text )
+                                         : parseText( text, QString{} );
+            CHECK_FALSE( parsed.warnings.isEmpty() );
+            CHECK( parsed.warnings.join( "\n" ).contains( "control character" ) );
+            CHECK( keptSteps( parsed ) == 0 );
+        }
+    }
+    const auto nul = parse( R"({"kind":"process","program":"run.bat\u0000foo"})" );
+    CHECK_FALSE( nul.warnings.isEmpty() );
+    CHECK( keptSteps( nul ) == 0 );
 }
 
 TEST_CASE( "A process step's filter group must fit an int, as the pack check takes it",
@@ -1225,6 +1274,42 @@ TEST_CASE( "The public schema documents process steps (#259b)", "[actionsconfig]
         CAPTURE( stream );
         CHECK( programForbidden.match( QString::fromLatin1( stream ) ).hasMatch() );
     }
+    // Review round 4: and so is a control or format character, or whitespace but a plain space,
+    // in the program or the working directory.
+    const QRegularExpression folderForbidden( properties.value( "working_directory" )
+                                                  .toObject()
+                                                  .value( "not" )
+                                                  .toObject()
+                                                  .value( "pattern" )
+                                                  .toString() );
+    REQUIRE( folderForbidden.isValid() );
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        CAPTURE( QString::fromUtf16( text ) );
+        CHECK( programForbidden.match( QString::fromUtf16( text ) ).hasMatch() );
+        CHECK( folderForbidden.match( QStringLiteral( "C:/w/" ) + QString::fromUtf16( text ) )
+                   .hasMatch() );
+    }
+    CHECK( programForbidden.match( QStringLiteral( "run.bat" ) + QChar( 0 ) ).hasMatch() );
+    CHECK_FALSE( programForbidden.match( QStringLiteral( "C:/Program Files/tool.exe" ) ).hasMatch() );
+    CHECK_FALSE( folderForbidden.match( QStringLiteral( "C:/my work" ) ).hasMatch() );
+    // Every code point the schema's class refuses is one CILogg refuses, and the other way round
+    // (the class is written out by hand, so this keeps it in step with Qt's Unicode tables).
+    QStringList disagreeing;
+    for ( char32_t codePoint = 0; codePoint <= 0x10FFFF; ++codePoint ) {
+        if ( ( codePoint >= 0xD800 && codePoint <= 0xDFFF ) || codePoint == U'"'
+             || codePoint == U':' ) {
+            continue; // lone surrogates; a quote and a colon have rules of their own
+        }
+        const auto candidate = QStringLiteral( "a" ) + QString::fromUcs4( &codePoint, 1 )
+                               + QStringLiteral( ".exe" );
+        const bool refused = cilogg::plugins::processstep::holdsControlCharacter( candidate );
+        if ( programForbidden.match( candidate ).hasMatch() != refused
+             || folderForbidden.match( candidate ).hasMatch() != refused ) {
+            disagreeing.append( QString::number( static_cast<uint>( codePoint ), 16 ) );
+        }
+    }
+    CAPTURE( disagreeing );
+    CHECK( disagreeing.isEmpty() );
     CHECK( batch.value( "properties" )
                .toObject()
                .value( "arguments" )

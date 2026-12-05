@@ -1262,6 +1262,12 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
         return {};
     case Refusal::ProgramPlaceholder:
         return QStringLiteral( "Response process step program may not hold a placeholder (${...})." );
+    case Refusal::ProgramControlCharacter:
+        // Review round 4: Windows ends the program at a tab as at a space (and the command line
+        // at a NUL), so "run.bat<TAB>x" would run run.bat.
+        return QStringLiteral( "Response process step program may not hold a control character, an "
+                               "invisible format character or whitespace other than a plain space "
+                               "(a tab, a line break, a non-breaking space, ...)." );
     case Refusal::ProgramQuoted:
         return QStringLiteral( "Response process step program may not hold quotes: remove the "
                                "quotes around the program path (CILogg quotes it itself)." );
@@ -1273,6 +1279,11 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
     case Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral(
             "Response process step working directory may not hold a placeholder (${...})." );
+    case Refusal::WorkingDirectoryControlCharacter:
+        return QStringLiteral( "Response process step working directory may not hold a control "
+                               "character, an invisible format character or whitespace other "
+                               "than a plain space (a tab, a line break, a non-breaking space, "
+                               "...)." );
     case Refusal::InterpreterArgumentPlaceholder:
         // cmd.exe reads its command line by rules of its own that QProcess does not quote for: a
         // placeholder's text (" & calc & ", %VAR%) could run other commands.

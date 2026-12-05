@@ -776,14 +776,23 @@ QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManag
     return ActionsManager::instance().unapprovedPackProcesses( id, starting );
 }
 
+QString packPromptLabel( const QString& id, const QString& name )
+{
+    return responseProcessShownPath( name.isEmpty() ? id : name );
+}
+
 QStringList packProgramLines( const QVector<ResponseDefinition>& responses )
 {
     // Each full command (program, arguments, working directory), not only the program: what runs
     // is what the user approves (independent review of #259b).
+    // The name escaped as the commands are (#259b review round 4): shown as it is when it is plain
+    // text, else quoted with its line breaks, controls and invisible characters spelled out, so a
+    // name cannot forge lines of the question or push the real commands out of sight.
     QStringList lines;
     for ( const auto& response : responses ) {
         lines.append( QStringLiteral( "%1: %2" ).arg(
-            response.name, responseProcessCommands( response ).join( QStringLiteral( "; " ) ) ) );
+            responseProcessShownPath( response.name ),
+            responseProcessCommands( response ).join( QStringLiteral( "; " ) ) ) );
     }
     return lines;
 }
@@ -884,7 +893,7 @@ void confirmEditedPackResponsePrograms( QWidget* parent, const QString& packId,
     if ( unapproved.isEmpty() ) {
         return;
     }
-    const auto label = packName.isEmpty() ? packId : packName;
+    const auto label = packPromptLabel( packId, packName );
     if ( confirm( parent, tr( "Configuration Pack Programs" ),
                   tr( "The edited response of \"%1\" starts programs on this computer, with your "
                       "permissions, whenever it matches:\n\n%2\n\nAllow them? If you do not, the "
@@ -918,7 +927,7 @@ void confirmInstalledPackPrograms( QWidget* parent, cilogg::plugins::PluginManag
     if ( unapproved.isEmpty() ) {
         return;
     }
-    const auto label = name.isEmpty() ? id : name;
+    const auto label = packPromptLabel( id, name );
     if ( confirm( parent, tr( "Configuration Pack Programs" ),
                   tr( "\"%1\" has responses that start programs on this computer, with your "
                       "permissions, whenever they match (once you turn them on):\n\n%2\n\nAllow "
@@ -947,7 +956,7 @@ bool confirmPackLua( QWidget* parent, cilogg::plugins::PluginManager* manager, c
     if ( !enabling && !manager->enabledPacks().contains( id ) ) {
         return true;
     }
-    const auto label = name.isEmpty() ? id : name;
+    const auto label = packPromptLabel( id, name );
     // #259b: the programs its responses start, named, after what the code question says.
     const auto programsText
         = programs.isEmpty()

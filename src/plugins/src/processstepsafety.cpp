@@ -44,7 +44,38 @@ bool isTrailingDotOrSpace( QChar character )
 {
     return character == QLatin1Char( '.' ) || character.isSpace();
 }
+
+// A code point a program or a working directory may not hold (review round 4).
+bool isControlCharacter( char32_t codePoint )
+{
+    if ( codePoint == U' ' ) {
+        return false;
+    }
+    if ( QChar::isSpace( codePoint ) ) {
+        return true;
+    }
+    const auto category = QChar::category( codePoint );
+    return category == QChar::Other_Control || category == QChar::Other_Format;
+}
 } // namespace
+
+bool holdsControlCharacter( const QString& text )
+{
+    // By code point, so a format character outside the BMP (U+E0001, a surrogate pair) counts.
+    for ( qsizetype index = 0; index < text.size(); ++index ) {
+        const auto unit = text.at( index );
+        char32_t codePoint = unit.unicode();
+        if ( unit.isHighSurrogate() && index + 1 < text.size()
+             && text.at( index + 1 ).isLowSurrogate() ) {
+            codePoint = QChar::surrogateToUcs4( unit, text.at( index + 1 ) );
+            ++index;
+        }
+        if ( isControlCharacter( codePoint ) ) {
+            return true;
+        }
+    }
+    return false;
+}
 
 bool hasPlaceholder( const QString& text )
 {
@@ -89,6 +120,9 @@ Refusal refusal( const QString& program, const QString& workingDirectory,
     if ( hasPlaceholder( program ) ) {
         return Refusal::ProgramPlaceholder;
     }
+    if ( holdsControlCharacter( program ) ) {
+        return Refusal::ProgramControlCharacter;
+    }
     if ( program.contains( QLatin1Char( '"' ) ) ) {
         return Refusal::ProgramQuoted;
     }
@@ -97,6 +131,9 @@ Refusal refusal( const QString& program, const QString& workingDirectory,
     }
     if ( hasPlaceholder( workingDirectory ) ) {
         return Refusal::WorkingDirectoryPlaceholder;
+    }
+    if ( holdsControlCharacter( workingDirectory ) ) {
+        return Refusal::WorkingDirectoryControlCharacter;
     }
     if ( parsesOwnArguments( program )
          && std::any_of( arguments.cbegin(), arguments.cend(), hasPlaceholder ) ) {

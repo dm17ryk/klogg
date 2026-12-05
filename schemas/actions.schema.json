@@ -693,9 +693,9 @@
                     "minLength": 1,
                     "pattern": "\\S",
                     "not": {
-                        "pattern": "\\$\\{|\"|^(?!\\s*(?:[A-Za-z]:|[\\\\/]{2}[?.][\\\\/][A-Za-z]:)?[^:]*$)"
+                        "pattern": "\\$\\{|\"|[\u0000-\u001F\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\uD804\uDCBD\uD804\uDCCD\uD80D\uDC30-\uD80D\uDC3F\uD82F\uDCA0-\uD82F\uDCA3\uD834\uDD73-\uD834\uDD7A\uDB40\uDC01\uDB40\uDC20-\uDB40\uDC7F]|^(?!\\s*(?:[A-Za-z]:|[\\\\/]{2}[?.][\\\\/][A-Za-z]:)?[^:]*$)"
                     },
-                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs, no quote (CILogg quotes the path itself: remove the quotes around a copied path), and no colon but its drive's (C:\\tools\\x.exe, C:x.exe, \\\\?\\C:\\x.exe): file.txt:run.bat names an NTFS stream, which is refused. cmd.exe, and a batch file (.bat or .cmd), which runs through cmd.exe, read their own command line by rules QProcess does not quote for, so their arguments may hold no placeholder. A program that treats an argument as code (powershell -Command ${line}, python -c ${line}) runs the log text as code by design."
+                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs, no quote (CILogg quotes the path itself: remove the quotes around a copied path), no control or invisible format character and no whitespace but a plain space (Windows ends the program at a tab as at a space, so run.bat<TAB>x would run run.bat), and no colon but its drive's (C:\\tools\\x.exe, C:x.exe, \\\\?\\C:\\x.exe): file.txt:run.bat names an NTFS stream, which is refused. cmd.exe, and a batch file (.bat or .cmd), which runs through cmd.exe, read their own command line by rules QProcess does not quote for, so their arguments may hold no placeholder. A program that treats an argument as code (powershell -Command ${line}, python -c ${line}) runs the log text as code by design."
                 },
                 "arguments": {
                     "type": "array",
@@ -709,9 +709,9 @@
                     "type": "string",
                     "default": "",
                     "not": {
-                        "pattern": "\\$\\{"
+                        "pattern": "\\$\\{|[\u0000-\u001F\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\uD804\uDCBD\uD804\uDCCD\uD80D\uDC30-\uD80D\uDC3F\uD82F\uDCA0-\uD82F\uDCA3\uD834\uDD73-\uD834\uDD7A\uDB40\uDC01\uDB40\uDC20-\uDB40\uDC7F]"
                     },
-                    "description": "The program's working directory, as written (no placeholder); empty for CILogg's own."
+                    "description": "The program's working directory, as written (no placeholder, no control or invisible format character, no whitespace but a plain space); empty for CILogg's own."
                 },
                 "wait": {
                     "type": "boolean",

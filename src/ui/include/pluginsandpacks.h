@@ -44,8 +44,12 @@ bool packNeedsTrust( const QStringList& contents, const QStringList& programs );
 QVector<ResponseDefinition> unapprovedPackPrograms( cilogg::plugins::PluginManager* manager,
                                                     const QString& id );
 // "<response name>: <command>; <command>" for each response, each command its program, arguments
-// and working directory (responseProcessCommands).
+// and working directory (responseProcessCommands). The name is escaped as the commands are
+// (responseProcessShownPath, #259b review round 4).
 QStringList packProgramLines( const QVector<ResponseDefinition>& responses );
+// The pack as the trust and program questions name it: its name (its id when it has none),
+// escaped as packProgramLines escapes a response's name.
+QString packPromptLabel( const QString& id, const QString& name );
 // After an install or update of the enabled pack `id`: asks about the programs its responses start
 // that are not approved yet. Yes approves them; No leaves those responses unable to run until the
 // pack is trusted again (disable and enable). A response in `trusted` (the user approved exactly

@@ -1234,6 +1234,37 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
         CHECK( refused.contains( "colon other than its drive's" ) );
         CHECK( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( stream ) ) );
     }
+    // Review round 4: a control or format character, or whitespace but a plain space (run.bat<TAB>x
+    // runs run.bat), in the program or the working directory, whatever the arguments; a NUL too.
+    auto controlCharacters = QStringList{ QStringLiteral( "run.bat" ) + QChar( 0 ) + "foo" };
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        controlCharacters.append( QString::fromUtf16( text ) );
+    }
+    for ( const auto& text : controlCharacters ) {
+        CAPTURE( text );
+        QString refused;
+        const QJsonArray inProgram{ QJsonObject{ { "kind", "process" },
+                                                 { "program", text },
+                                                 { "arguments", QJsonArray{ "--fixed" } } } };
+        CHECK( packcanonical::fromActions( withSteps( inProgram, false ), &refused ).isEmpty() );
+        CHECK( refused.contains( "whose program holds a control character" ) );
+        const QJsonArray inFolder{ QJsonObject{ { "kind", "process" },
+                                                { "program", "tool.exe" },
+                                                { "working_directory", "C:/w" + text } } };
+        CHECK( packcanonical::fromActions( withSteps( inFolder, false ), &refused ).isEmpty() );
+        CHECK( refused.contains( "whose working_directory holds a control character" ) );
+        CHECK( cilogg::plugins::processstep::holdsControlCharacter( text ) );
+        CHECK( cilogg::plugins::processstep::refusal( text, {}, {} )
+               == cilogg::plugins::processstep::Refusal::ProgramControlCharacter );
+        CHECK( cilogg::plugins::processstep::refusal( QStringLiteral( "tool.exe" ), text, {} )
+               == cilogg::plugins::processstep::Refusal::WorkingDirectoryControlCharacter );
+    }
+    for ( const auto* plain : { "tool.exe", "C:\\Program Files\\tool.exe", "C:/a b/c.bat" } ) {
+        CAPTURE( plain );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsControlCharacter( QString::fromLatin1( plain ) ) );
+    }
+    CHECK_FALSE(
+        cilogg::plugins::processstep::holdsControlCharacter( QStringLiteral( "C:/Donn\u00E9es/\u6587.exe" ) ) );
     // The helper itself, as both layers call it.
     for ( const auto* interpreter : processstepcases::Interpreters ) {
         CAPTURE( interpreter );
@@ -1325,6 +1356,21 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
     CHECK( pluginsui::packProgramLines( { starting } )
            == QStringList{ QStringLiteral(
                "Notify: notify; notify \"${port}\" \"two words\" (in C:/work)" ) } );
+    // Review round 4: a name with line breaks or a bidi override is escaped as the commands are,
+    // so it cannot forge a line of the question or push the real commands out of sight.
+    auto forged = starting;
+    forged.name = QStringLiteral( "Notify\nOther: harmless.exe\n\n\n\u202Etxt.exe" );
+    const auto forgedLines = pluginsui::packProgramLines( { forged } );
+    REQUIRE( forgedLines.size() == 1 );
+    CHECK_FALSE( forgedLines.front().contains( QLatin1Char( '\n' ) ) );
+    CHECK_FALSE( forgedLines.front().contains( QChar( 0x202E ) ) );
+    CHECK( forgedLines.front().startsWith(
+        QStringLiteral( "\"Notify\\nOther: harmless.exe\\n\\n\\n\\u202Etxt.exe\": notify; " ) ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QStringLiteral( "Pack\n\u202Ex" ) )
+           == QStringLiteral( "\"Pack\\n\\u202Ex\"" ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QString{} ) == QStringLiteral( "p.id" ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QStringLiteral( "My pack" ) )
+           == QStringLiteral( "My pack" ) );
     // A trusted pack's programs count as approved while they stay the same.
     auto& manager = ActionsManager::instance();
     const auto packId = QStringLiteral( "test.process-trust" );

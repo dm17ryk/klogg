@@ -369,6 +369,9 @@ QString processStepError( const QJsonObject& step )
         break;
     case processstep::Refusal::ProgramPlaceholder:
         return QStringLiteral( "whose program holds a placeholder" );
+    case processstep::Refusal::ProgramControlCharacter:
+        return QStringLiteral( "whose program holds a control character, an invisible format "
+                               "character or whitespace other than a plain space (a tab, ...)" );
     case processstep::Refusal::ProgramQuoted:
         return QStringLiteral( "whose program holds quotes (remove the quotes around the program path)" );
     case processstep::Refusal::ProgramColon:
@@ -376,6 +379,9 @@ QString processStepError( const QJsonObject& step )
                                "such as file.txt:run.bat is not a program)" );
     case processstep::Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral( "whose working_directory holds a placeholder" );
+    case processstep::Refusal::WorkingDirectoryControlCharacter:
+        return QStringLiteral( "whose working_directory holds a control character, an invisible "
+                               "format character or whitespace other than a plain space" );
     case processstep::Refusal::InterpreterArgumentPlaceholder:
         return QStringLiteral(
             "that runs cmd.exe or a batch file with a placeholder in its arguments" );

@@ -147,7 +147,11 @@ never through a shell (unless the program is one), with its arguments as a list:
   quotes the path itself, so remove the quotes around a path copied with "Copy as path". Nor may
   it hold a colon other than its drive's (`C:\Tools\x.exe`, `C:x.exe`, `\\?\C:\Tools\x.exe`):
   `C:\x\notes.txt:run.bat` names an NTFS stream, which Windows runs as a file of its own, so such
-  a program is refused.
+  a program is refused. Nor may the program or the working directory hold a control character,
+  an invisible format character (such as U+202E, which reverses the text shown) or whitespace
+  other than a plain space (a tab, a line break, a non-breaking space, U+2028, ...): CILogg quotes
+  a program only when it holds a space, and Windows ends the program at a tab as at a space (and
+  the whole command line at a NUL), so `C:\x\run.bat<TAB>x` would run `run.bat`.
 - **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
   runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
   arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
@@ -192,7 +196,14 @@ never through a shell (unless the program is one), with its arguments as a list:
   is logged once (debug log and `process_not_approved` in the journal), not on every line it
   matches, until an approval is given or the configuration is loaded again. An approval belongs to
   the response's id: deleting the response, or an import or a reload that no longer has it, removes
-  it, so a later response that gets the same id is asked about again.
+  it, so a later response that gets the same id is asked about again. A reload of an actions file
+  CILogg cannot read removes no approval. The approval is checked when the response fires and
+  again just before each program starts: a run that waits on a step's delay when its response is
+  deleted, its approval removed (or its pack's trust), or its programs changed without a new
+  approval starts nothing and stops there, its later steps included (`process_not_approved`,
+  `reason` `approval_revoked`, in the journal), whatever **Stop on failure** says.
+  Each name a program question shows (a pack's, its responses') is escaped as the commands are, so
+  a name with a line break cannot forge or hide a line of the question.
   Commander `create_response` / `update_response` take `"approve_processes": true` in the payload
   (CLI `--approve-processes`, Python `create_response(definition, approve_processes=True)`, MCP
   through `cilogg_execute`); without it such a response does not run until it is approved. The

@@ -165,7 +165,8 @@ class ActionsManager : public QObject {
                                  const ResponseDefinition& copy ) const;
     // Removes the approvals ("Actions/processApprovals/<id>") of ids no response of the user's
     // has any more, once the set was replaced (an import, a load): a later response that gets such
-    // an id is asked about, whatever it starts (#259b review round 3). A pack's approvals stay.
+    // an id is asked about, whatever it starts (#259b review round 3). A pack's approvals stay, and
+    // a load that reported errors forgets nothing (review round 4).
     void forgetApprovalsOfRemovedResponses();
 
     ActionsRepository repository_;

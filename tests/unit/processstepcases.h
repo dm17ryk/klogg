@@ -75,4 +75,32 @@ constexpr const char* Streams[] = {
     "tool.exe:",
 };
 
+// Review round 4: programs (and working directories) with a control or format character, or with
+// whitespace other than U+0020, refused even with fixed arguments. QProcess quotes a program only
+// when it holds a space, and Windows ends the program at a tab as at a space: "C:\x\run.bat<TAB>foo"
+// runs run.bat through cmd.exe. (A NUL, which ends the whole command line, cannot be in this table:
+// the tests check it on its own.) Adjacent literals keep a hex escape from taking the next letters.
+constexpr const char16_t* ControlCharacters[] = {
+    u"C:\\x\\run.bat\tfoo",
+    u"run.bat\tfoo",
+    u"tool.exe\t--fixed",
+    u"run.bat\t",
+    u"\trun.bat",
+    u"run.bat\vfoo",
+    u"run.bat\ffoo",
+    u"run.bat\rfoo",
+    u"run.bat\nfoo",
+    u"run.bat\u00A0foo",
+    u"run.bat\u2028foo",
+    u"run.bat\u2029foo",
+    u"run.bat\u3000foo",
+    u"C:\\x\\run.bat\u202Etxt.exe",
+    u"run.bat\u200Bfoo",
+    u"run.bat\uFEFFfoo",
+    u"run.bat\001foo",
+    u"run.bat\x85" u"foo",
+    u"run.bat\x7F" u"foo",
+    u"tool\U000E0001.exe",
+};
+
 } // namespace processstepcases

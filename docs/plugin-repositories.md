@@ -977,8 +977,13 @@ those programs, kept as `Actions/processApprovals/pack/<pack-id>/<local-id>` (a 
 programs, arguments and working directories); an edit of a pack's response in the GUI (its form,
 the text editor, History, Reset to Pack Version) that changes them asks again. A response whose
 programs are not approved, or have changed since (an update, or an edit not allowed), runs none of
-its steps until it is allowed or the pack is disabled and enabled and trusted again. A process
-step's program and working directory may hold no placeholder, its program no quote and no colon
+its steps until it is allowed or the pack is disabled and enabled and trusted again; the trust is
+checked again just before each program starts, so a run waiting on a delay when it is removed
+starts nothing (`process_not_approved`, `approval_revoked`). The pack's and the responses' names in
+these questions are escaped as the commands are (a line break shows as `\n`). A process
+step's program and working directory may hold no placeholder and no control character, invisible
+format character (Unicode Cc, Cf) or whitespace other than a plain space (Windows ends an unquoted
+program at a tab, so `run.bat<TAB>x` would run `run.bat`), its program no quote and no colon
 other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), nor the
 arguments of cmd.exe or a batch file (`.bat`, `.cmd`, also behind trailing dots or spaces, or
 drive-relative as `C:cmd.exe`): the store refuses such a pack, by the same rule as Edit Response. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its

@@ -591,6 +591,13 @@ struct ResponseRun {
     QVector<ResponseRunStep> steps;
     QVector<ResponseProcessResult> processResults;
     std::function<void()> finalize;
+    // #259b review round 4: the response as it fired, the fingerprint of the programs its approval
+    // covered then, and whether it was one of the listed responses (the user's or a pack's). Each
+    // process step checks again, just before its program starts, that the approval still holds:
+    // a delete or a revoke during a step's delay starts nothing.
+    ResponseDefinition firedResponse;
+    QString processFingerprint;
+    bool listedResponse = false;
 
     // The tab's context changed (automatic responses off, a new connection) or, for pack work,
     // the packs did: the run starts no further step.
@@ -701,6 +708,53 @@ StepProgress refuseProcessStep( const std::shared_ptr<ResponseRun>& run, int ind
     return StepProgress::Continue;
 }
 
+// Why the approval a run fired with no longer covers its programs (#259b review round 4), or
+// nothing: a listed response must still be listed, start the very programs it fired with, and
+// have them approved (the user's approval, or its pack's trust); a definition run directly (not
+// one of the listed responses) must still have its approval.
+QString revokedProcessApproval( const ResponseRun& run )
+{
+    const auto& manager = ActionsManager::instance();
+    if ( !run.listedResponse ) {
+        return manager.processesApproved( run.firedResponse )
+                   ? QString{}
+                   : QStringLiteral( "its programs are not approved any more" );
+    }
+    const auto* current = manager.findResponseById( run.responseId );
+    if ( current == nullptr ) {
+        return QStringLiteral( "the response was deleted" );
+    }
+    if ( responseProcessFingerprint( *current ) != run.processFingerprint ) {
+        return QStringLiteral( "the response's programs changed" );
+    }
+    if ( !manager.processesApproved( *current ) ) {
+        return QStringLiteral( "its programs are not approved any more" );
+    }
+    return {};
+}
+
+// A process step whose approval went while the run waited (a delete or a revoke during a delay):
+// it starts nothing, and the whole run stops, whatever "stop on failure" says, as a response
+// that is not approved runs none of its steps.
+StepProgress refuseRevokedProcessStep( const std::shared_ptr<ResponseRun>& run, int index,
+                                       const QString& why, QString* errorMessage )
+{
+    const auto& spec = run->steps.at( index ).spec;
+    LOG_WARNING << "Response id=" << run->responseId << " step index=" << index << " program "
+                << spec.program.toStdString() << " not started: " << why.toStdString()
+                << "; the run stops";
+    journalProcess( *run, QStringLiteral( "process_not_approved" ),
+                    QStringLiteral( "step %1 program %2 not started: %3; the run stops" )
+                        .arg( QString::number( index ), spec.program, why ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "reason" ), QStringLiteral( "approval_revoked" ) },
+                      { QStringLiteral( "detail" ), why } } );
+    setError( errorMessage, QObject::tr( "Program %1 of the response was not started: %2." )
+                                .arg( spec.program, why ) );
+    return StepProgress::Failed;
+}
+
 // Starts the program of process step `index` (#259b). Its QProcess belongs to the tab's session:
 // it is never killed when the response fires again, only when the session goes (or when a waiting
 // step times out). The start does not block: the run goes on from the program's `started` or
@@ -715,6 +769,11 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
     const auto& runStep = run->steps.at( index );
     if ( !runStep.refusal.isEmpty() ) {
         return refuseProcessStep( run, index, runStep.refusal, errorMessage );
+    }
+    // The approval was checked when the response fired; a step after a delay (or after another
+    // step's program) checks it again: nothing below runs the event loop before start().
+    if ( const auto why = revokedProcessApproval( *run ); !why.isEmpty() ) {
+        return refuseRevokedProcessStep( run, index, why, errorMessage );
     }
     const auto spec = runStep.spec;
     const auto resultIndex = run->processResults.size();
@@ -1184,6 +1243,13 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
     run->packResponse = packResponse;
     run->packsUnchanged = packsUnchanged;
     run->steps = std::move( runSteps );
+    if ( startsPrograms ) {
+        run->firedResponse = response;
+        run->processFingerprint = responseProcessFingerprint( response );
+        const auto* listed = ActionsManager::instance().findResponseById( response.id );
+        run->listedResponse = listed != nullptr
+                              && responseProcessFingerprint( *listed ) == run->processFingerprint;
+    }
     run->packWork = packResponse
                     || std::any_of( run->steps.cbegin(), run->steps.cend(),
                                     []( const ResponseRunStep& step ) {

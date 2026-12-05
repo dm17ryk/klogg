@@ -1090,10 +1090,12 @@ void ActionsResponsesWindow::turnOnPackResponses()
         return;
     }
     // An automatic response sends to a device without a click: the user sees which ones first.
+    // Each name escaped (#259b review round 4): turning a response on lets it start its programs,
+    // so a name with line breaks may not forge or hide entries of the question.
     QStringList off;
     for ( const auto& listed : ActionsManager::instance().packResponses() ) {
         if ( listed.packId == origin.packId && !listed.response.enabled ) {
-            off.append( listed.response.name );
+            off.append( responseProcessShownPath( listed.response.name ) );
         }
     }
     if ( off.isEmpty() ) {
@@ -1111,7 +1113,7 @@ void ActionsResponsesWindow::turnOnPackResponses()
                          tr( "Turn on these %1 automatic responses of \"%2\"? They send to the "
                              "device without a click when a line matches." )
                              .arg( off.size() )
-                             .arg( origin.packName ),
+                             .arg( responseProcessShownPath( origin.packName ) ),
                          QMessageBox::Yes | QMessageBox::No, this );
     confirm.setObjectName( QStringLiteral( "turnOnPackResponsesConfirmation" ) );
     confirm.setDetailedText( names.join( '\n' ) );

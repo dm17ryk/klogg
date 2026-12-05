@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <memory>
 
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcess>
@@ -20,8 +22,10 @@
 #include "../streamsession_testaccess.h"
 #include "actionruntime.h"
 #include "actionsmanager.h"
+#include "actionsrepository.h"
 #include "diagnostics.h"
 #include "persistentinfo.h"
+#include "processstepcases.h"
 #include "serialcaptureworker.h"
 
 namespace {
@@ -2256,4 +2260,267 @@ TEST_CASE( "A pack change while a waiting program runs stops the rest of the run
     CHECK( journaledSends().size() == ( changePacks ? 0 : 2 ) );
     manager.setPackItems( {} );
     settings.remove( "PackActions" );
+}
+
+TEST_CASE( "A process step with a control character in its program or folder starts nothing",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // #259b review round 4: Windows ends the program at a tab as at a space (and the command line
+    // at a NUL), so such a program could run another file than the one checked. The runtime
+    // refuses the step before anything starts, whatever its approval.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const auto fixture = QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH );
+    QStringList texts{ fixture + QLatin1Char( '\t' ) + QStringLiteral( "x" ),
+                       fixture + QChar( 0 ) + QStringLiteral( "x" ) };
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        texts.append( QString::fromUtf16( text ) );
+    }
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_CONTROL" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    for ( const auto& text : texts ) {
+        for ( const bool inFolder : { false, true } ) {
+            CAPTURE( text, inFolder );
+            auto step = fixtureStep( { "--print", "x" } );
+            if ( inFolder ) {
+                step.process.workingDirectory = QDir::tempPath() + QLatin1Char( '/' ) + text;
+            }
+            else {
+                step.process.program = text;
+            }
+            auto response = testResponse( 7561 );
+            response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+            ScopedProcessApproval approval( response );
+            ActivityJournal::clear();
+            QString error;
+            CHECK( executeResponseDefinition( &session, response, {}, &error ) );
+            const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
+            REQUIRE( failed.size() == 1 );
+            CHECK( failed.front().data.value( "refused" ).toBool() );
+            CHECK( failed.front().text.contains( QStringLiteral( "control character" ) ) );
+            CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+            CHECK( session.findChildren<QProcess*>().isEmpty() );
+        }
+    }
+}
+
+#ifdef Q_OS_WIN
+TEST_CASE( "A batch file followed by a tab in the program is refused before Windows can run it",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // #259b review round 4, as the reviewer showed with CreateProcessW: QProcess does not quote a
+    // program without a space, and Windows ends the program at a tab, so "<dir>\run.bat<TAB>foo"
+    // would run run.bat through cmd.exe. Harmless here: the batch file only writes a marker.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto batch = QDir::toNativeSeparators( folder.filePath( QStringLiteral( "run.bat" ) ) );
+    const auto marker = folder.filePath( QStringLiteral( "marker.txt" ) );
+    {
+        QFile file( batch );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "@echo off\r\necho ran> \"%~dp0marker.txt\"\r\n" );
+    }
+    REQUIRE_FALSE( batch.contains( QLatin1Char( ' ' ) ) ); // else QProcess would quote it
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_TAB" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    const auto run = [ &session ]( const QString& program ) {
+        auto step = fixtureStep( { QStringLiteral( "fixed" ) } );
+        step.process.program = program;
+        auto response = testResponse( 7562 );
+        response.response.steps = { step };
+        ScopedProcessApproval approval( response );
+        ActivityJournal::clear();
+        QString error;
+        CHECK( executeResponseDefinition( &session, response, {}, &error ) );
+        REQUIRE( waitForPrograms( session ) );
+    };
+
+    run( batch + QLatin1Char( '\t' ) + QStringLiteral( "foo" ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    const auto refused = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( refused.size() == 1 );
+    CHECK( refused.front().data.value( "refused" ).toBool() );
+    CHECK_FALSE( QFile::exists( marker ) );
+
+    // The same batch file without the tab runs (the marker shows the check above would see it).
+    run( batch );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    REQUIRE( QTest::qWaitFor( [ &marker ] { return QFile::exists( marker ); }, 15000 ) );
+}
+#endif
+
+TEST_CASE( "A delete, a revoke or an edit during a process step's delay starts nothing",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // #259b review round 4: the approval is checked when the response fires, and again just
+    // before each program starts. A run waiting on a step's delay when its response is deleted,
+    // its approval revoked, or its programs changed without a new approval, starts nothing, and
+    // the whole run stops (its later steps too), as a response not approved runs none of its steps.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    manager.setAutoResponsesEnabled( true );
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    // 0: nothing changes (it starts); 1: deleted; 2: approval revoked; 3: edited, not approved.
+    const auto change = GENERATE( 0, 1, 2, 3 );
+    CAPTURE( change );
+    auto response = testResponse( 7571 );
+    response.response.steps = { inlineResponseStep( QStringLiteral( "FIRST" ), 0 ),
+                                fixtureStep( { "--print", "x" }, true, 300 ),
+                                inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    QString error;
+    REQUIRE( manager.createResponse( response, &error, true ) );
+    const auto* listed = manager.findResponseById( response.id );
+    REQUIRE( listed != nullptr );
+    const ResponseDefinition fired = *listed;
+    REQUIRE( manager.processesApproved( fired ) );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_REVOKE" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    REQUIRE( executeResponseDefinition( &session, fired, {}, &error ) );
+    // The first step went out; the program waits for its delay.
+    CHECK( journaledSends().size() == 1 );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    if ( change == 1 ) {
+        REQUIRE( manager.deleteResponse( response.id, &error ) );
+    }
+    else if ( change == 2 ) {
+        settings.remove( QStringLiteral( "Actions/processApprovals/%1" ).arg( response.id ) );
+        REQUIRE_FALSE( manager.processesApproved( fired ) );
+    }
+    else if ( change == 3 ) {
+        auto edited = fired;
+        edited.response.steps[ 1 ].process.arguments = { QStringLiteral( "--print" ),
+                                                         QStringLiteral( "y" ) };
+        REQUIRE( manager.updateResponse( response.id, edited, &error, false ) );
+        // The old approval is still stored, for the old programs: it does not cover the new ones.
+        REQUIRE( manager.processesApproved( fired ) );
+        REQUIRE_FALSE( manager.processesApproved( edited ) );
+    }
+    if ( change == 0 ) {
+        REQUIRE( QTest::qWaitFor(
+            [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); },
+            15000 ) );
+        REQUIRE( QTest::qWaitFor( [] { return journaledSends().size() == 2; }, 15000 ) );
+        CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).isEmpty() );
+    }
+    else {
+        REQUIRE( QTest::qWaitFor(
+            [] { return !responseEntries( QStringLiteral( "process_not_approved" ) ).isEmpty(); },
+            15000 ) );
+        const auto refused = responseEntries( QStringLiteral( "process_not_approved" ) ).front();
+        CHECK( refused.data.value( "reason" ).toString() == QStringLiteral( "approval_revoked" ) );
+        CHECK( refused.data.value( "step" ).toInt() == 1 );
+        const auto* expected = change == 1 ? "deleted" : change == 2 ? "not approved" : "changed";
+        CHECK( refused.data.value( "detail" ).toString().contains( QLatin1String( expected ) ) );
+        REQUIRE( waitForActionTimers() );
+        CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+        CHECK( session.findChildren<QProcess*>().isEmpty() );
+        // The run stopped: the step after the program is not sent.
+        CHECK( journaledSends().size() == 1 );
+    }
+    REQUIRE( waitForPrograms( session ) );
+}
+
+TEST_CASE( "A pack's revoked trust during a process step's delay starts nothing",
+           "[serial][session][actions][actionruntime][responses][process][E16]" )
+{
+    // #259b review round 4, the pack branch: the approval is the pack's trust, checked again just
+    // before the program starts. (A pack disabled, updated or removed meanwhile stops the run as
+    // the packs' change always did.)
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    settings.remove( "PackActions" );
+    const auto approvals = QStringLiteral( "Actions/processApprovals/pack/revoke.pack" );
+    settings.remove( approvals );
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    const bool revoke = GENERATE( true, false );
+    CAPTURE( revoke );
+    auto local = testResponse( 6 );
+    local.response.steps = { fixtureStep( { "--print", "x" }, true, 300 ) };
+    manager.setPackItems( { { "revoke.pack", "Revoke pack", {}, { local } } } );
+    REQUIRE( manager.packResponses().size() == 1 );
+    manager.approvePackProcesses( QStringLiteral( "revoke.pack" ), { local } );
+    const auto packResponse = manager.packResponses().first().response;
+    REQUIRE( manager.processesApproved( packResponse ) );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_PACK_REVOKE" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    if ( revoke ) {
+        settings.remove( approvals );
+        REQUIRE_FALSE( manager.processesApproved( packResponse ) );
+        REQUIRE( QTest::qWaitFor(
+            [] { return !responseEntries( QStringLiteral( "process_not_approved" ) ).isEmpty(); },
+            15000 ) );
+        CHECK( responseEntries( QStringLiteral( "process_not_approved" ) )
+                   .front()
+                   .data.value( "reason" )
+                   .toString()
+               == QStringLiteral( "approval_revoked" ) );
+        REQUIRE( waitForActionTimers() );
+        CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    }
+    else {
+        REQUIRE( QTest::qWaitFor(
+            [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); },
+            15000 ) );
+        CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).isEmpty() );
+    }
+    REQUIRE( waitForPrograms( session ) );
+    manager.setPackItems( {} );
+    settings.remove( "PackActions" );
+    settings.remove( approvals );
+}
+
+TEST_CASE( "A load that fails keeps every approval", "[actions][responses][process]" )
+{
+    // #259b review round 4: a file CILogg cannot read loads as no responses at all; forgetting the
+    // approvals of the responses "removed" would take every approval with it. Only a load that
+    // read the file forgets (review round 3).
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    auto response = testResponse( 7581 );
+    response.response.steps = { fixtureStep( { "--print", "x" } ) };
+    QString error;
+    REQUIRE( manager.createResponse( response, &error, true ) );
+    REQUIRE( manager.processesApproved( response ) );
+    // An approval of an id the saved set does not have: a good load forgets it.
+    auto gone = testResponse( 7582 );
+    gone.response.steps = { fixtureStep( { "--print", "gone" } ) };
+    manager.approveProcesses( gone );
+    const auto keyOf = []( int id ) {
+        return QStringLiteral( "Actions/processApprovals/%1" ).arg( id );
+    };
+
+    // Where ActionsRepository keeps the file: actions.json next to the settings file.
+    const auto path = QFileInfo( settings.fileName() ).absoluteDir().filePath( "actions.json" );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly | QIODevice::Truncate ) );
+        file.write( "{ this is not an actions file" );
+    }
+    REQUIRE_FALSE( ActionsRepository().load().errors.isEmpty() );
+    manager.loadFromRepository();
+    CHECK( manager.responses().isEmpty() );
+    CHECK( settings.contains( keyOf( 7581 ) ) );
+    CHECK( settings.contains( keyOf( 7582 ) ) );
+    CHECK( manager.processesApproved( response ) );
+
+    // Once the file reads again, the load forgets only the approvals of ids it does not have.
+    REQUIRE( ActionsRepository().save( {}, { response } ) );
+    manager.loadFromRepository();
+    CHECK( manager.findResponseById( response.id ) != nullptr );
+    CHECK( manager.processesApproved( response ) );
+    CHECK_FALSE( settings.contains( keyOf( 7582 ) ) );
 }

@@ -242,8 +242,15 @@ void ActionsManager::loadFromRepository()
     responses_ = result.responses;
     normalizeActionDefinitions( &actions_ );
     normalizeResponseDefinitions( &responses_ );
-    // Approvals of responses no longer in the set (edited away outside CILogg, say) go with them.
-    forgetApprovalsOfRemovedResponses();
+    // Approvals of responses no longer in the set (edited away outside CILogg, say) go with them,
+    // but only after a load that read the file (#259b review round 4): a file CILogg cannot read
+    // loads as no responses at all, and would otherwise take every approval with it.
+    if ( result.errors.isEmpty() ) {
+        forgetApprovalsOfRemovedResponses();
+    }
+    else {
+        LOG_WARNING << "Response process approvals kept: the actions file did not load";
+    }
     // An older CILogg let the user's ids reach the packs' range: the packs' never take them.
     applyPackItems();
     for ( const auto& action : actions_ ) {
