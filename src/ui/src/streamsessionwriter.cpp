@@ -720,11 +720,11 @@ terminal::Result StreamSession::submitTerminalInput( const QByteArray& bytes )
     if ( bytes.isEmpty() )
         return refuseTerminalInput( terminal::Status::InvalidRequest, "invalid_request" );
     const auto now = writerNow();
-    if ( now < 0 || now > std::numeric_limits<qint64>::max() - WriteBudgetNs
+    if ( now < 0 || now > std::numeric_limits<qint64>::max() - writeBudgetNs_
          || writeRequestSequence_ == std::numeric_limits<quint64>::max() )
         return refuseTerminalInput( terminal::Status::ResourceLimit, "write_refused" );
     const auto id = QStringLiteral( "write-%1" ).arg( ++writeRequestSequence_ );
-    const auto deadline = now + WriteBudgetNs;
+    const auto deadline = now + writeBudgetNs_;
     auto request = WriteRequest::fromDefinition( { id, bytes, true, workerGeneration_, deadline },
                                                  writeLimits_ );
     if ( !request.value )
