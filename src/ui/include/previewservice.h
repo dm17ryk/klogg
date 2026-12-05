@@ -59,5 +59,11 @@ public:
     // E16b: the Python decoder that decoded `result`, "<pack-id>/<decoder-id>", followed by its
     // pack's name while that pack is enabled; empty for another backend. Plain text.
     static QString pythonDecoderLabel( const QVariantMap& result );
+    // Issue #268: why the TShark/Lua engine failed, beyond its reason (`engineDetails`): one line
+    // with the stage and the stage times ("TShark still starting: the next preview uses it",
+    // "Lua error while TShark started (start 11.4 s)"), and the end of TShark's diagnostics. Empty
+    // when the result has none. Plain text.
+    static QString engineDetailLine( const QVariantMap& result );
+    static QString engineDiagnostics( const QVariantMap& result );
     static int workerMain( int argc, char* argv[] );
 };

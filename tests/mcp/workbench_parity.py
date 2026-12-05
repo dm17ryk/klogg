@@ -196,6 +196,14 @@ def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             continue
+        if case.get("kind") == "ai-ask":
+            from workbench_ai import exercise_ai
+
+            results.append(exercise_ai(cli, command, catalog, artifacts))
+            (artifacts / "case-results.json").write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            continue
         if case.get("kind") == "pane-operations":
             from workbench_panes import exercise_panes
 
@@ -327,6 +335,10 @@ def main(arguments=None):
             from workbench_tooltips import install_ui_gallery
 
             steps.append(install_ui_gallery)
+        if "ai-ask" in kinds:
+            from workbench_ai import install_ai_endpoint
+
+            steps.append(install_ai_endpoint)
         if steps:
 
             def setup_payload(payload):

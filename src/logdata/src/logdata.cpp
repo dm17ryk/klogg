@@ -255,6 +255,38 @@ AnalysisRawBlock LogData::readAnalysisBlock( const SourceSnapshot& snapshot, qui
     return block;
 }
 
+quint64 LogData::linesFittingBytes( quint64 first, quint64 maxLines, qint64 maxBytes ) const
+{
+    IndexingData::ConstAccessor index{ indexing_data_.get() };
+    const auto snapshot = index.sourceSnapshot();
+    const auto total = snapshot.lineCount.get();
+    if ( !snapshot.available || first >= total || maxLines == 0 || maxBytes <= 0 ) {
+        return 0;
+    }
+    const auto asLine = []( quint64 line ) {
+        return LineNumber{ static_cast<LineNumber::UnderlyingType>( line ) };
+    };
+    // The same byte boundaries readAnalysisBlock() uses; the last, still growing line ends at
+    // the indexed watermark.
+    const auto complete = snapshot.completeLineCount.get();
+    const qint64 start
+        = first == 0 ? 0
+                     : ( first == complete && snapshot.provisionalLineStart
+                             ? *snapshot.provisionalLineStart
+                             : index.getEndOfLineOffset( asLine( first - 1 ) ).get() );
+    const auto stop = std::min<quint64>( total, first + maxLines );
+    quint64 fitting = 0;
+    for ( auto line = first; line < stop; ++line ) {
+        const qint64 lineEnd = line < complete ? index.getEndOfLineOffset( asLine( line ) ).get()
+                                               : snapshot.indexedBytes;
+        if ( lineEnd - start > maxBytes ) {
+            break;
+        }
+        ++fitting;
+    }
+    return fitting;
+}
+
 void LogData::setPrefilter( const QString& prefilterPattern )
 {
     IndexingData::MutateAccessor scopedAccessor{ indexing_data_.get() };

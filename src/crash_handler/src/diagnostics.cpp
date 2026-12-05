@@ -1213,4 +1213,64 @@ QString environmentSummary()
               environment.value( QStringLiteral( "qt" ) ).toString() );
 }
 
+namespace {
+QMutex installedHooksMutex;
+ExceptionReporter& installedExceptionReporter()
+{
+    static ExceptionReporter reporter;
+    return reporter;
+}
+UserErrorNotifier& installedUserErrorNotifier()
+{
+    static UserErrorNotifier notifier;
+    return notifier;
+}
+} // namespace
+
+void setExceptionReporter( ExceptionReporter reporter )
+{
+    QMutexLocker lock( &installedHooksMutex );
+    installedExceptionReporter() = std::move( reporter );
+}
+
+void setUserErrorNotifier( UserErrorNotifier notifier )
+{
+    QMutexLocker lock( &installedHooksMutex );
+    installedUserErrorNotifier() = std::move( notifier );
+}
+
+void notifyUserError( const QString& message )
+{
+    UserErrorNotifier notifier;
+    {
+        QMutexLocker lock( &installedHooksMutex );
+        notifier = installedUserErrorNotifier();
+    }
+    if ( notifier ) {
+        notifier( message );
+        return;
+    }
+    ActivityJournal::record( QStringLiteral( "error" ), message );
+    LOG_ERROR << message;
+}
+
+void reportException( const ReportRequest& request )
+{
+    ExceptionReporter reporter;
+    {
+        QMutexLocker lock( &installedHooksMutex );
+        reporter = installedExceptionReporter();
+    }
+    if ( reporter ) {
+        reporter( request );
+        return;
+    }
+
+    const auto text = request.operation.isEmpty()
+                          ? request.error
+                          : QStringLiteral( "%1: %2" ).arg( request.operation, request.error );
+    ActivityJournal::record( QStringLiteral( "error" ), text, request.details );
+    LOG_ERROR << text;
+}
+
 } // namespace cilogg::diagnostics

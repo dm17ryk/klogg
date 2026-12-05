@@ -29,7 +29,9 @@ target_include_directories(klogg_plugins PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(klogg_plugins PUBLIC project_options project_warnings
   klogg_logging klogg_settings klogg_karchive
   Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Concurrent
-  PRIVATE klogg_version klogg_libgit2)
+  # Gui: pluginmenuspec.cpp parses key sequences (QKeySequence). It used to come in through
+  # klogg_settings, which is Qt Core only since #295.
+  PRIVATE klogg_version klogg_libgit2 Qt${QT_VERSION_MAJOR}::Gui)
 # Personal access tokens in the operating system credential store when QtKeychain was built.
 if(TARGET klogg_qtkeychain)
   target_sources(klogg_plugins PRIVATE src/keychainpatstore.cpp)

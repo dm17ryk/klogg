@@ -211,6 +211,10 @@ target_link_libraries(klogg PUBLIC ${MAIN_LIBS} klogg_ui klogg_lab klogg_mcp)
 target_link_libraries(klogg_portable PUBLIC ${MAIN_LIBS} klogg_ui klogg_lab klogg_mcp)
 target_link_libraries(klogg_grep PUBLIC ${MAIN_LIBS} klogg_commander)
 
+# The command-line search must start on a headless host: no Qt Gui, Widgets or OpenGL (#295).
+include(${CMAKE_SOURCE_DIR}/cmake/KloggHeadlessCheck.cmake)
+klogg_assert_headless(klogg_grep)
+
 target_compile_definitions(klogg_portable PUBLIC -DKLOGG_PORTABLE)
 
 add_custom_command(

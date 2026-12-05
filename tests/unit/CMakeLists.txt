@@ -12,6 +12,8 @@ target_link_libraries(crash_fixture PRIVATE klogg_crash_handler)
 
 add_executable(cilogg_tests
     actionsconfig_test.cpp
+    ai_provider_test.cpp
+    ai_ask_test.cpp
     analysissource_test.cpp
     analysisruns_test.cpp
     actionparametersdialog_test.cpp
@@ -75,6 +77,7 @@ add_executable(cilogg_tests
     wrappedstring_test.cpp
     datasetschema_test.cpp
     datasetreference_test.cpp
+    datasetwireschema_test.cpp
     tests_main.cpp
 )
 
@@ -98,7 +101,9 @@ target_compile_definitions(cilogg_tests PRIVATE
     PREVIEW_DECODER_FIXTURE_PATH="$<TARGET_FILE:preview_decoder_fixture>"
     PREVIEW_FIXTURE_PATH="$<TARGET_FILE:preview_worker_fixture>"
     CRASH_FIXTURE_PATH="$<TARGET_FILE:crash_fixture>"
-    RESPONSE_PROCESS_FIXTURE_PATH="$<TARGET_FILE:response_process_fixture>")
+    RESPONSE_PROCESS_FIXTURE_PATH="$<TARGET_FILE:response_process_fixture>"
+    DATASET_WIRE_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/cilogg-dataset-v1.schema.json"
+    TYPED_VALUES_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/test_data/analysis/typed-values.jsonl")
 add_dependencies(cilogg_tests plugin_fixture preview_worker_fixture preview_decoder_fixture fake_git klogg
     crash_fixture response_process_fixture)
 set_target_properties(
@@ -135,3 +140,4 @@ endforeach()
 
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetschema_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetreference_test.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetwireschema_test.cpp")
