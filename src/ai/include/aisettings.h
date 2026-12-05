@@ -1,5 +1,6 @@
 #pragma once
 
+#include "aiask.h"
 #include "aiprovider.h"
 #include "persistable.h"
 
@@ -17,6 +18,15 @@ public:
     void setSettings( const ProviderSettings& settings )
     {
         settings_ = settings;
+    }
+    // Ask AI (#261): redaction rules and the size cap of what is sent.
+    const AskSettings& askSettings() const
+    {
+        return askSettings_;
+    }
+    void setAskSettings( const AskSettings& settings )
+    {
+        askSettings_ = settings;
     }
 
     // The key slots (AiKeyStore::slotFor) a key was stored for: names only, never a key. A slot
@@ -38,6 +48,7 @@ public:
 
 private:
     ProviderSettings settings_;
+    AskSettings askSettings_;
     QStringList credentialSlots_;
 };
 

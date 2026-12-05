@@ -107,6 +107,9 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/optionsdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/aisettingswidget.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/aisettingswidget.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/aiaskdock.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/aiaskdock.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowai.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/overview.h

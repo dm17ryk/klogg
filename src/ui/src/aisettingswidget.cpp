@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -14,6 +15,7 @@
 #include <QMessageBox>
 #include <QVBoxLayout>
 
+#include "aiservice.h"
 #include "log.h"
 
 using namespace cilogg::ai;
@@ -21,6 +23,8 @@ using namespace cilogg::ai;
 namespace {
 constexpr int MaxTokensLimit = 128000;
 const char* TestPrompt = "Reply with the single word OK.";
+const QString CustomRulePrefix = QStringLiteral( "custom " );
+const QString CustomReplacement = QStringLiteral( "<REDACTED>" );
 
 // A key write or removal that failed, or a write that fell back to memory only, after the
 // preferences closed: logged and shown on the active window.
@@ -64,8 +68,10 @@ AiSettingsWidget::AiSettingsWidget( QWidget* parent, std::shared_ptr<AiKeyStore>
 {
     setObjectName( QStringLiteral( "aiSettingsPage" ) );
     build();
-    load( AiConfiguration::isInitialized() ? AiConfiguration::get().settings()
-                                           : AiConfiguration::getSynced().settings() );
+    const auto& configuration
+        = AiConfiguration::isInitialized() ? AiConfiguration::get() : AiConfiguration::getSynced();
+    load( configuration.settings() );
+    loadAsk( configuration.askSettings() );
 }
 
 AiSettingsWidget::~AiSettingsWidget()
@@ -156,6 +162,38 @@ void AiSettingsWidget::build()
     limits->addRow( tr( "Longest answer (tokens):" ), maxTokensSpin_ );
     layout->addLayout( limits );
 
+    auto* sent = new QGroupBox( tr( "What Ask AI sends" ) );
+    auto* sentLayout = new QFormLayout( sent );
+    maxSendSpin_ = new QSpinBox;
+    maxSendSpin_->setObjectName( QStringLiteral( "aiMaxSendSpin" ) );
+    maxSendSpin_->setRange( static_cast<int>( AskSettings::MinMaxSendBytes / 1024 ),
+                            static_cast<int>( AskSettings::MaxMaxSendBytes / 1024 ) );
+    maxSendSpin_->setSuffix( tr( " KB" ) );
+    maxSendSpin_->setToolTip( tr( "Larger scopes are cut at this size and marked partial." ) );
+    sentLayout->addRow( tr( "Size cap:" ), maxSendSpin_ );
+    auto* rulesRow = new QWidget;
+    auto* rulesLayout = new QHBoxLayout( rulesRow );
+    rulesLayout->setContentsMargins( 0, 0, 0, 0 );
+    for ( const auto& rule : defaultRedactionRules() ) {
+        auto* box = new QCheckBox( rule.name );
+        box->setObjectName( QStringLiteral( "aiRedact_" ) + rule.name );
+        box->setToolTip( tr( "Replaced by %1 before sending." ).arg( rule.replacement ) );
+        rulesLayout->addWidget( box );
+        builtInRules_.emplace_back( rule, box );
+    }
+    rulesLayout->addStretch();
+    sentLayout->addRow( tr( "Redact:" ), rulesRow );
+    customRulesEdit_ = new QPlainTextEdit;
+    customRulesEdit_->setObjectName( QStringLiteral( "aiCustomRulesEdit" ) );
+    customRulesEdit_->setPlaceholderText(
+        tr( "One regular expression per line; each match is replaced by <REDACTED>." ) );
+    customRulesEdit_->setMaximumHeight( 80 );
+    sentLayout->addRow( tr( "Also redact:" ), customRulesEdit_ );
+    customRulesStatus_ = new QLabel;
+    customRulesStatus_->setObjectName( QStringLiteral( "aiCustomRulesStatus" ) );
+    sentLayout->addRow( QString{}, customRulesStatus_ );
+    layout->addWidget( sent );
+
     statusLabel_ = new QLabel;
     statusLabel_->setObjectName( QStringLiteral( "aiStatusLabel" ) );
     statusLabel_->setWordWrap( true );
@@ -207,6 +245,13 @@ void AiSettingsWidget::build()
     for ( auto* box : { privateModeBox_, localToolsBox_, localDecideBox_ } ) {
         connect( box, &QCheckBox::toggled, this, changed );
     }
+    connect( customRulesEdit_, &QPlainTextEdit::textChanged, this, [ this ] {
+        const Redactor redactor( currentAsk().redactionRules );
+        customRulesStatus_->setText(
+            redactor.invalidRules().isEmpty()
+                ? QString{}
+                : tr( "Not valid, skipped: %1" ).arg( redactor.invalidRules().join( ", " ) ) );
+    } );
     // The timeout and the answer length are part of what a test uses as well.
     for ( auto* spin : { timeoutSpin_, maxTokensSpin_ } ) {
         connect( spin, QOverload<int>::of( &QSpinBox::valueChanged ), this, changed );
@@ -255,6 +300,45 @@ ProviderSettings AiSettingsWidget::current() const
     return settings;
 }
 
+void AiSettingsWidget::loadAsk( const AskSettings& settings )
+{
+    maxSendSpin_->setValue( static_cast<int>( settings.maxSendBytes / 1024 ) );
+    QStringList custom;
+    for ( auto& [ rule, box ] : builtInRules_ ) {
+        const auto found = std::find_if(
+            settings.redactionRules.begin(), settings.redactionRules.end(),
+            [ name = rule.name ]( const RedactionRule& saved ) { return saved.name == name; } );
+        box->setChecked( found != settings.redactionRules.end() && found->enabled );
+    }
+    for ( const auto& rule : settings.redactionRules ) {
+        if ( rule.name.startsWith( CustomRulePrefix ) ) {
+            custom.append( rule.pattern );
+        }
+    }
+    customRulesEdit_->setPlainText( custom.join( QLatin1Char( '\n' ) ) );
+}
+
+AskSettings AiSettingsWidget::currentAsk() const
+{
+    AskSettings settings;
+    settings.maxSendBytes = static_cast<qint64>( maxSendSpin_->value() ) * 1024;
+    settings.redactionRules.clear();
+    for ( const auto& [ rule, box ] : builtInRules_ ) {
+        auto saved = rule;
+        saved.enabled = box->isChecked();
+        settings.redactionRules.push_back( saved );
+    }
+    int index = 0;
+    for ( const auto& line : customRulesEdit_->toPlainText().split( QLatin1Char( '\n' ) ) ) {
+        const auto pattern = line.trimmed();
+        if ( !pattern.isEmpty() ) {
+            settings.redactionRules.push_back(
+                { CustomRulePrefix + QString::number( ++index ), pattern, CustomReplacement, true } );
+        }
+    }
+    return settings;
+}
+
 QLineEdit* AiSettingsWidget::keyEditFor( ProviderKind kind ) const
 {
     return kind == ProviderKind::Cloud ? cloudKeyEdit_ : localKeyEdit_;
@@ -266,7 +350,9 @@ void AiSettingsWidget::apply()
                                                            : AiConfiguration::getSynced();
     const auto settings = current();
     configuration.setSettings( settings );
+    configuration.setAskSettings( currentAsk() );
     configuration.save();
+    AiService::instance().reloadSettings();
     for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
         auto* edit = keyEditFor( kind );
         auto key = edit->text().trimmed().toUtf8();
@@ -274,7 +360,12 @@ void AiSettingsWidget::apply()
             continue;
         }
         const auto alive = alive_;
-        keyStore_->write( AiKeyStore::slotFor( settings, kind ), key, [ this, alive ]( auto status ) {
+        // No ask builds a provider until the new key is stored (it would pair the new endpoint
+        // with the previous key).
+        AiService::instance().beginKeyUpdate();
+        const auto slot = AiKeyStore::slotFor( settings, kind );
+        keyStore_->write( slot, key, [ this, alive, slot ]( auto status ) {
+            AiService::instance().endKeyUpdate( slot, status.error );
             if ( !*alive ) {
                 // OK closed the preferences before the store answered: a failure must still
                 // reach the user, so it is shown on whatever window is active now.
@@ -487,7 +578,10 @@ void AiSettingsWidget::forgetKey()
     invalidateTest();
     keyEditFor( kind )->clear();
     const auto alive = alive_;
-    keyStore_->remove( AiKeyStore::slotFor( settings, kind ), [ this, alive ]( auto status ) {
+    AiService::instance().beginKeyUpdate();
+    const auto slot = AiKeyStore::slotFor( settings, kind );
+    keyStore_->remove( slot, [ this, alive, slot ]( auto status ) {
+        AiService::instance().endKeyUpdate( slot, status.error );
         if ( !*alive ) {
             // The preferences closed first: a key that is still stored must not go unnoticed.
             reportKeyStoreFailure( status, true );

@@ -1,7 +1,9 @@
 {
   "schemaVersion": 1,
   "tasks": {
-    "G03": ["analysis", "regex-lab", "value-counts", "file-navigation", "pane_operations_parity"],
+    "G03": ["analysis", "regex-lab", "value-counts", "file-navigation", "pane_operations_parity",
+            "ai-ask"],
+    "261": ["ai-ask"],
     "G03d": ["file-navigation"],
     "P03": ["analysis"],
     "P03b": ["analysis"],
@@ -125,6 +127,12 @@
         "get_ui",
         "activate_ui"
       ]
+    },
+    {
+      "id": "ai-ask",
+      "kind": "ai-ask",
+      "action": "ai_ask",
+      "operations": ["open_file", "close_tab", "get_info", "ai_ask", "ai_history", "ai_cancel"]
     }
   ]
 }

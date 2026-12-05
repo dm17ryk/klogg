@@ -4,6 +4,9 @@
 
 #include <QCoreApplication>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMutex>
 #include <QRegularExpression>
 #include <QSettings>
@@ -120,6 +123,16 @@ void AiConfiguration::saveToStorage( QSettings& settings ) const
     settings.setValue( QStringLiteral( "timeoutSeconds" ), settings_.timeoutSeconds );
     settings.setValue( QStringLiteral( "maxOutputTokens" ), settings_.maxOutputTokens );
     settings.setValue( QStringLiteral( "privateMode" ), settings_.privateMode );
+    settings.setValue( QStringLiteral( "maxSendBytes" ), askSettings_.maxSendBytes );
+    QJsonArray rules;
+    for ( const auto& rule : askSettings_.redactionRules ) {
+        rules.append( QJsonObject{ { QStringLiteral( "name" ), rule.name },
+                                   { QStringLiteral( "pattern" ), rule.pattern },
+                                   { QStringLiteral( "replacement" ), rule.replacement },
+                                   { QStringLiteral( "enabled" ), rule.enabled } } );
+    }
+    settings.setValue( QStringLiteral( "redactionRules" ),
+                       QString::fromUtf8( QJsonDocument( rules ).toJson( QJsonDocument::Compact ) ) );
     settings.setValue( QStringLiteral( "credentialSlots" ), credentialSlots_ );
     settings.endGroup();
 }
@@ -163,9 +176,27 @@ void AiConfiguration::retrieveFromStorage( QSettings& settings )
         1, settings.value( QStringLiteral( "maxOutputTokens" ), defaults.maxOutputTokens ).toInt() );
     loaded.privateMode
         = settings.value( QStringLiteral( "privateMode" ), defaults.privateMode ).toBool();
+    AskSettings ask;
+    ask.maxSendBytes = std::clamp(
+        settings.value( QStringLiteral( "maxSendBytes" ), ask.maxSendBytes ).toLongLong(),
+        AskSettings::MinMaxSendBytes, AskSettings::MaxMaxSendBytes );
+    const auto rules = QJsonDocument::fromJson(
+        settings.value( QStringLiteral( "redactionRules" ) ).toString().toUtf8() );
+    if ( rules.isArray() ) {
+        ask.redactionRules.clear();
+        for ( const auto& value : rules.array() ) {
+            const auto object = value.toObject();
+            ask.redactionRules.push_back(
+                { object.value( QStringLiteral( "name" ) ).toString(),
+                  object.value( QStringLiteral( "pattern" ) ).toString(),
+                  object.value( QStringLiteral( "replacement" ) ).toString(),
+                  object.value( QStringLiteral( "enabled" ) ).toBool( true ) } );
+        }
+    }
     credentialSlots_ = settings.value( QStringLiteral( "credentialSlots" ) ).toStringList();
     settings.endGroup();
     settings_ = loaded;
+    askSettings_ = ask;
 }
 
 QString AiKeyStore::serviceName( const QString& slot )
