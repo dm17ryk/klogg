@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from workbench_contracts import ParityError, compare_json
+from workbench_python import PythonSteps
 
 LOG = logging.getLogger("workbench.panes")
 WINDOW = 0
@@ -60,7 +61,10 @@ def wait_value(read, accept, reason, timeout=20):
         time.sleep(0.05)
 
 
-def exercise_panes(cli, command, catalog, artifacts):
+def exercise_panes(cli, command, catalog, artifacts, python=None):
+    """`python` runs the Python step in a global script shared with the task's other cases."""
+    own_python = python is None
+    python = python or PythonSteps(cli, command, artifacts)
     """Use only the files and panes this case creates; leave one pane behind."""
     commands = catalog["commander"]["commands"]
     options = catalog["commander"]["options"]
@@ -208,19 +212,9 @@ def exercise_panes(cli, command, catalog, artifacts):
         script = artifacts / "pane-script.py"
         script.write_text(PYTHON_SCRIPT, encoding="utf-8")
         output = artifacts / "pane-script-result.json"
-        script_args = artifacts / "pane-script-args.json"
-        script_args.write_text(
-            json.dumps({"windowIndex": WINDOW, "tabId": c, "output": str(output)}), encoding="utf-8"
-        )
-        cli("run_global_script", "--script-file", str(script), "--args-json-file", str(script_args))
-        status = wait_value(
-            lambda: command("get_global_script_status"),
-            lambda value: value.get("state") in ("finished", "failed", "cancelled"),
-            "pane_script_timeout",
-            timeout=60,
-        )
-        if status["state"] != "finished" or not output.is_file():
-            LOG.error("pane_script_failed status=%s", json.dumps(status))
+        python.run(script, {"windowIndex": WINDOW, "tabId": c, "output": str(output)},
+                   "pane_script")
+        if not output.is_file():
             raise ParityError("pane_script_failed")
         report = json.loads(output.read_text(encoding="utf-8"))
         if "error" in report:
@@ -258,6 +252,8 @@ def exercise_panes(cli, command, catalog, artifacts):
         cleanup("merge_panes", {"window_index": WINDOW})
         for tab in reversed(opened):
             cleanup("close_tab", {"tab_id": tab})
+        if own_python:
+            python.close()
     if cleanup_errors:
         raise ParityError("pane_cleanup_failed: " + ",".join(cleanup_errors))
     (artifacts / "pane-result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

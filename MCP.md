@@ -131,6 +131,29 @@ dialogs. GUI automation commands allow up to 30 seconds to contact the GUI while
 a cold dialog initializes. Arbitrary operating-system or other application's UI
 is outside CILogg.
 
+### Read-only terminal inspection (experimental)
+
+Builds configured with `KLOGG_ENABLE_TERMINAL` (and `KLOGG_SHARED_SERIAL_WRITER`) can show a
+serial session tab as a read-only terminal screen. The same five commands exist in every build;
+without the feature they fail with reason `feature_disabled`.
+
+| Command | Purpose |
+|---|---|
+| `get_terminal_state` | Mode (`log`/`inspect`), `endpointId`, `connectionGeneration`, `automationPermitted` and the attachment (lifecycle, revision, size, coverage, suppressed replies). |
+| `get_terminal_screen` | One page of cells (default 200, at most 16384, at most 1 MiB). A next page passes `first_cell`, `attachment_id`, `connection_generation` and `screen_revision` of the first; `stale_revision` means the screen changed. |
+| `set_terminal_mode` | `terminal_mode`: `log` or `inspect`. Typing modes are refused (`unsupported_mode`). |
+| `resize_terminal` | `columns` 1..1000, `rows` 1..500; values outside are refused, never clamped. |
+| `set_terminal_automation_permission` | `enabled`: allow display changes by automation until the connection ends. Runtime only, never saved; never allows typing or sending. |
+
+Mutations need `endpoint_id` and `connection_generation` from `get_terminal_state`
+(`stale_generation` after a reconnect). `set_terminal_mode` (to `inspect`) and
+`resize_terminal` from the CLI, MCP or Python also need the session's automation permission
+(`permission_denied`); the GUI toolbar control does not, and it can always switch back to
+`log`, also after the connection closed. Generations and revisions are decimal strings. A failure
+keeps the error signal and returns the Commander envelope with a stable `reason` and the
+current `state`. Nothing here sends bytes to the device: device queries are counted as
+suppressed replies.
+
 Release serial ports with `pause_comm` and resume with `play_comm`. Never terminate
 the user's monitor to free a COM port. A failed/timed-out mutation may have been
 accepted: inspect state before retrying.
