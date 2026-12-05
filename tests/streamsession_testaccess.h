@@ -57,6 +57,11 @@ struct StreamSessionTestAccess {
     {
         s.writerClock_ = std::move( clock );
     }
+    // Before start(): how long an admitted write may wait before it is dropped (#283).
+    static void writeBudget( StreamSession& s, std::chrono::nanoseconds budget )
+    {
+        s.writeBudgetNs_ = budget.count();
+    }
     static void tick( StreamSession& s )
     {
         s.driveWrites( true );
