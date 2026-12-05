@@ -82,10 +82,17 @@ constexpr DWORD ForcedDumpError = 0xE0000232; // a customer-defined code no syst
 // is (DumpStage), for the record when it does not return in time.
 enum DumpStage : int { StageOpen = 1, StageCapture, StageDump, StageFree, StageDone };
 std::atomic_int snapshotStage{ 0 };
+// Set as soon as the snapshot's dump is written and closed, before the snapshot is freed: a
+// stall in freeing it keeps the dump (review of #307).
+std::atomic_bool snapshotDumpWritten{ false };
+// When the crashed thread started to wait for crashThread (CrashWaitMs from then): the snapshot's
+// bound ends before that wait does, so the result is recorded (review of #307).
+std::atomic<ULONGLONG> crashWaitStarted{ 0 };
+constexpr DWORD RecordMarginMs = 5000;
 constexpr DWORD SnapshotAttemptMs = 60 * 1000;          // a small dump of a snapshot: seconds
 constexpr DWORD FullSnapshotAttemptMs = 4 * 60 * 1000;  // a full one: minutes, within CrashWaitMs
 // Test hooks (read when the handlers are installed): CILOGG_TEST_MINIDUMP_STALL names a stage
-// ("capture" or "dump") where the snapshot attempt blocks for good; CILOGG_TEST_MINIDUMP_ATTEMPT_MS
+// ("capture", "dump" or "free") where the snapshot attempt blocks for good; CILOGG_TEST_MINIDUMP_ATTEMPT_MS
 // shortens its bound.
 int stalledStage = 0;
 DWORD attemptBoundMs = 0;
@@ -100,6 +107,8 @@ const char* stageName( int stage )
         return "dump";
     case StageFree:
         return "free";
+    case StageDone:
+        return "done";
     default:
         return "start";
     }
@@ -140,8 +149,8 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
     }
     // Shared for deletion (#304): a snapshot attempt that does not return in time still holds it,
     // and its partial dump is deleted when the process ends.
-    const auto file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr );
+    auto file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file == INVALID_HANDLE_VALUE ) {
         *error = GetLastError();
         return false;
@@ -178,10 +187,15 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
             if ( !written ) {
                 *error = GetLastError();
             }
+            else {
+                // Complete before the snapshot is freed: closed, and said so.
+                CloseHandle( file );
+                file = INVALID_HANDLE_VALUE;
+                snapshotDumpWritten = true;
+            }
             enterStage( StageFree );
             PssFreeSnapshot( GetCurrentProcess(), handle );
         }
-        snapshotStage = StageDone;
     }
     else {
         written = MiniDumpWriteDump( GetCurrentProcess(), GetCurrentProcessId(), file,
@@ -191,7 +205,9 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
             *error = GetLastError();
         }
     }
-    CloseHandle( file );
+    if ( file != INVALID_HANDLE_VALUE ) {
+        CloseHandle( file );
+    }
     if ( !written ) {
         DeleteFileW( path );
     }
@@ -373,6 +389,8 @@ DWORD WINAPI snapshotThread( void* )
                                             snapshotAttempt.full, true, &error );
     snapshotAttempt.error = error;
     snapshotAttempt.written = written;
+    // Last: the result above is published (review of #307).
+    snapshotStage = StageDone;
     return 0;
 }
 // The snapshot attempt, bounded: false with `error` WAIT_TIMEOUT and `timedOutStage` the stage it
@@ -383,30 +401,53 @@ bool writeSnapshotBounded( bool full, DWORD* error, int* timedOutStage )
     snapshotAttempt.error = 0;
     snapshotAttempt.written = false;
     snapshotStage = 0;
+    snapshotDumpWritten = false;
+    DWORD bound = attemptBoundMs != 0 ? attemptBoundMs
+                  : full                ? FullSnapshotAttemptMs
+                                        : SnapshotAttemptMs;
+    // Within what is left of the crashed thread's wait, so the result is recorded before it ends.
+    if ( const auto started = crashWaitStarted.load() ) {
+        const auto used = GetTickCount64() - started;
+        const auto left = used + RecordMarginMs < CrashWaitMs
+                              ? static_cast<DWORD>( CrashWaitMs - RecordMarginMs - used )
+                              : 0;
+        bound = left < bound ? left : bound;
+    }
+    if ( bound == 0 ) {
+        // The crashed thread's wait is all but over: no snapshot it could not wait for.
+        *error = WAIT_TIMEOUT;
+        *timedOutStage = StageOpen;
+        return false;
+    }
     const auto thread = CreateThread( nullptr, 256 * 1024, snapshotThread, nullptr, 0, nullptr );
     if ( thread == nullptr ) {
-        // No thread: try on this one, unbounded, as before.
-        return writeMinidumpFile( dumpPath, crashJob.info, crashJob.threadId, full, true, error );
+        // No thread to bound it: no snapshot, rather than an attempt that could block for good.
+        *error = GetLastError();
+        return false;
     }
-    const auto bound = attemptBoundMs != 0 ? attemptBoundMs
-                       : full                ? FullSnapshotAttemptMs
-                                             : SnapshotAttemptMs;
     // While PssCaptureSnapshot freezes the process this thread is frozen too, so the bound covers
     // what follows the freeze (the dump, freeing the snapshot); the record already says the
-    // snapshot started (crashThread), whatever happens.
+    // snapshot started (crashThread), whatever happens. In-process, no thread could do better: the
+    // freeze takes them all.
     const auto waited = WaitForSingleObject( thread, bound );
     CloseHandle( thread );
     const int stage = snapshotStage.load();
-    // Written, and only freeing the snapshot did not end in time (or it ended just now): the dump
-    // is complete.
-    if ( waited != WAIT_OBJECT_0 && !( stage >= StageFree && snapshotAttempt.written.load() ) ) {
-        *error = WAIT_TIMEOUT;
-        *timedOutStage = qMax( 1, stage );
-        DeleteFileW( dumpPath );
-        return false;
+    if ( waited == WAIT_OBJECT_0 || stage == StageDone ) {
+        // Ended (StageDone: its result is published, it was only returning).
+        *error = snapshotAttempt.error;
+        return snapshotAttempt.written.load();
     }
-    *error = snapshotAttempt.error;
-    return snapshotAttempt.written.load();
+    if ( snapshotDumpWritten.load() ) {
+        // Only freeing the snapshot did not end in time: the dump is complete.
+        *error = 0;
+        return true;
+    }
+    // A dump that completes in the microseconds between the bound and this delete is lost; the
+    // record still says the snapshot timed out in its dump, which is close to what happened.
+    *error = WAIT_TIMEOUT;
+    *timedOutStage = qMax( 1, stage );
+    DeleteFileW( dumpPath );
+    return false;
 }
 
 // The record (first) and the dump of crashJob, on the helper thread.
@@ -576,6 +617,7 @@ void writeCrash( const char* reason, EXCEPTION_POINTERS* info )
         crashJob.frameCount
             = static_cast<int>( CaptureStackBackTrace( 0, CrashFrames, crashJob.frames, nullptr ) );
         crashJob.thrown = throwFrozen.load() ? frozenThrow : windowsThrow;
+        crashWaitStarted = GetTickCount64();
         if ( const auto thread
              = CreateThread( nullptr, 256 * 1024, crashThread, nullptr, 0, nullptr ) ) {
             WaitForSingleObject( thread, CrashWaitMs );
@@ -666,6 +708,7 @@ void installPlatformHandlers()
     if ( const auto* stall = std::getenv( "CILOGG_TEST_MINIDUMP_STALL" ) ) {
         stalledStage = std::strcmp( stall, "capture" ) == 0 ? StageCapture
                        : std::strcmp( stall, "dump" ) == 0  ? StageDump
+                       : std::strcmp( stall, "free" ) == 0  ? StageFree
                                                             : 0;
     }
     if ( const auto* bound = std::getenv( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS" ) ) {
