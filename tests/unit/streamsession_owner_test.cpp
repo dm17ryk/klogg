@@ -85,11 +85,10 @@ TEST_CASE( "Checked serial submission preserves explicit Action eligibility and 
 TEST_CASE( "Serial owner retries only the unsent suffix under backpressure",
            "[serial][D01c-owner]" )
 {
-    OwnerFixture f;
     // This test is about the retried suffix, not the 1 s write deadline: on a stalled CI runner the
     // offer, drain and retry hops of both writes took over 1 s, the deadline dropped the rest and
-    // "ABCDEZ" never arrived (#283). Every write still goes through the same retry path.
-    StreamSessionTestAccess::writeBudget( *f.session, std::chrono::seconds( 60 ) );
+    // "ABCDEZ" never arrived (#283). OwnerFixture gives real-clock tests a 60 s write budget.
+    OwnerFixture f;
     f.port->returns = { 2, 0, 3 };
     f.session->start();
     REQUIRE( f.ready() );
