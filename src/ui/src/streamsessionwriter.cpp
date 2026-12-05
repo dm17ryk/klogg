@@ -15,7 +15,6 @@ DataError writeError( const char* code )
     qCDebug( serialSessionLog, "Session decision=%s", code );
     return { QString::fromLatin1( code ), "Serial write could not be admitted", {}, {} };
 }
-constexpr qint64 WriteBudgetNs = 1000000000;
 qint64 after( qint64 now, qint64 delay )
 {
     return now > std::numeric_limits<qint64>::max() - delay ? std::numeric_limits<qint64>::max()
@@ -66,7 +65,7 @@ bool StreamSession::initializeWriter( quint64 generation )
     }
     else {
         auto created = SharedWriter::create( { writerEndpointId_, generation }, writeLimits_,
-                                             *capabilities.value, WriteBudgetNs );
+                                             *capabilities.value, writeBudgetNs_ );
         if ( !created.value )
             return false;
         writer_ = std::move( *created.value );
@@ -366,11 +365,11 @@ DataResult<WriteObservation> StreamSession::submitActionWrite( const QByteArray&
                    || !policy->globalAutoResponsesEnabled ) ) )
         return { {}, writeError( "stale_policy" ) };
     const auto now = writerNow();
-    if ( now < 0 || now > std::numeric_limits<qint64>::max() - WriteBudgetNs
+    if ( now < 0 || now > std::numeric_limits<qint64>::max() - writeBudgetNs_
          || writeRequestSequence_ == std::numeric_limits<quint64>::max() )
         return { {}, writeError( "resource_limit" ) };
     const auto id = QStringLiteral( "write-%1" ).arg( ++writeRequestSequence_ );
-    const auto deadline = now + WriteBudgetNs;
+    const auto deadline = now + writeBudgetNs_;
     auto request = WriteRequest::fromDefinition(
         { id, bytes, sensitive, workerGeneration_, deadline }, writeLimits_ );
     if ( !request.value )

@@ -20,7 +20,7 @@ target_link_libraries(
          project_warnings
          klogg_logging
          klogg_settings
-         klogg_utils
+         klogg_utils_core
          Qt${QT_VERSION_MAJOR}::Core
          robin_hood
          exprtk

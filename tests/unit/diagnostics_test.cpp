@@ -384,6 +384,46 @@ TEST_CASE( "A repeated background error writes one report", "[diagnostics]" )
     DiagnosticReports::setRoot( {} );
 }
 
+// #295: the log data workers report through these Core hooks. The command-line cilogg_grep
+// installs none, and must only journal and log (no QMessageBox without a QApplication).
+TEST_CASE( "Without hooks, background problems are journaled, not shown", "[diagnostics]" )
+{
+    setExceptionReporter( {} );
+    setUserErrorNotifier( {} );
+    ActivityJournal::clear();
+
+    const auto stamp = QString::number( QDateTime::currentMSecsSinceEpoch() );
+    reportException( ReportRequest{ "exception", "Indexing a file", "boom " + stamp, {}, {} } );
+    notifyUserError( "Can't index file: some lines are too long " + stamp );
+
+    QStringList errors;
+    for ( const auto& entry : ActivityJournal::entries() ) {
+        if ( entry.category == "error" ) {
+            errors.push_back( entry.text );
+        }
+    }
+    CHECK( errors.contains( "Indexing a file: boom " + stamp ) );
+    CHECK( errors.contains( "Can't index file: some lines are too long " + stamp ) );
+}
+
+TEST_CASE( "Installed hooks receive background problems", "[diagnostics]" )
+{
+    QVector<ReportRequest> reports;
+    QStringList messages;
+    setExceptionReporter( [ &reports ]( const ReportRequest& request ) { reports.push_back( request ); } );
+    setUserErrorNotifier( [ &messages ]( const QString& message ) { messages.push_back( message ); } );
+
+    reportException( ReportRequest{ "exception", "Searching a file", "failed", {}, {} } );
+    notifyUserError( "too long" );
+
+    REQUIRE( reports.size() == 1 );
+    CHECK( reports.front().operation == "Searching a file" );
+    CHECK( messages == QStringList{ "too long" } );
+
+    setExceptionReporter( {} );
+    setUserErrorNotifier( {} );
+}
+
 TEST_CASE( "Diagnostic report commands parse and appear in the catalog", "[diagnostics][commander]" )
 {
     const CliParameters help( { "cilogg", "command", "--help" } );

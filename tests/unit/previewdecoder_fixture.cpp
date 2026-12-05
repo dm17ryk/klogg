@@ -8,6 +8,7 @@
 #include <QThread>
 #include <QtEndian>
 #include <cstdio>
+#include <utility>
 #ifdef Q_OS_WIN
 #include <fcntl.h>
 #include <io.h>
@@ -89,6 +90,12 @@ int main( int argc, char** argv )
     if ( !input.open( stdin, QIODevice::ReadOnly | QIODevice::Unbuffered )
          || !output.open( stdout, QIODevice::WriteOnly ) )
         return 2;
+    // #268: an engine whose first answer comes this late (milliseconds): TShark starting cold.
+    auto firstDelay = qEnvironmentVariableIntValue( "CILOGG_PREVIEW_FIXTURE_FIRST_DELAY_MS" );
+    // Review of #285: the second answer this late (a request sent behind the start that passes
+    // its deadline while it decodes).
+    auto secondDelay = qEnvironmentVariableIntValue( "CILOGG_PREVIEW_FIXTURE_SECOND_DELAY_MS" );
+    int answered = 0;
     while ( true ) {
         const auto header = exact( input, 4 );
         if ( header.size() != 4 )
@@ -99,6 +106,11 @@ int main( int argc, char** argv )
         const auto request
             = QJsonDocument::fromJson( exact( input, static_cast<int>( size ) ) ).object();
         const auto mode = qEnvironmentVariable( "CILOGG_PREVIEW_FIXTURE_MODE" );
+        if ( firstDelay > 0 ) {
+            QThread::msleep( static_cast<unsigned long>( std::exchange( firstDelay, 0 ) ) );
+        }
+        if ( ++answered == 2 && secondDelay > 0 )
+            QThread::msleep( static_cast<unsigned long>( secondDelay ) );
         if ( mode == "crash" )
             return 42;
         if ( mode == "stall" ) {
@@ -119,6 +131,11 @@ int main( int argc, char** argv )
                                 { "size", "1" } };
         if ( mode == "budget" )
             attributes[ "show" ] = QString::number( request.value( "timeoutMs" ).toInt() );
+        // The start budget the host gave this request (#268), or "none".
+        if ( mode == "start_budget" )
+            attributes[ "show" ] = request.contains( "startTimeoutMs" )
+                                       ? QString::number( request.value( "startTimeoutMs" ).toInt() )
+                                       : QStringLiteral( "none" );
         // The result limit the host asked for, in bytes (#183).
         if ( mode == "result_limit" )
             attributes[ "show" ] = QString::number( request.value( "responseLimit" ).toInt() );
@@ -343,13 +360,37 @@ int main( int argc, char** argv )
             response[ "limited" ] = true;
             response[ "fields" ] = QJsonArray{};
         }
-        if ( mode == "reported_timeout" || mode == "lua_failure" ) {
+        // "lua_details": a Lua error TShark reported while it started, with the stage, the stage
+        // times and its diagnostics (#268); "details_completed" puts a failure's stage on a
+        // completed result, "details_timing" gives a stage time that is not a whole number.
+        const bool luaDetails = mode == "lua_details";
+        if ( mode == "reported_timeout" || mode == "lua_failure" || luaDetails ) {
             response[ "state" ] = "failed";
-            response[ "reason" ] = mode == "lua_failure" ? "lua_failure" : "timeout";
+            response[ "reason" ] = mode == "reported_timeout" ? "timeout" : "lua_failure";
             response[ "available" ] = false;
             response[ "complete" ] = false;
             response[ "fields" ] = QJsonArray{};
         }
+        if ( luaDetails ) {
+            response[ "stage" ] = "session_start";
+            response[ "timings" ] = QJsonObject{ { "coldStart", true }, { "startMs", 11400 } };
+            response[ "diagnostics" ]
+                = "Lua: Error during loading:\n"
+                  " probe.lua:3: Proto_new: there cannot be two protocols with the same description";
+        }
+        // A failure of this request's own message (review of #285): no dissector for it.
+        if ( mode == "decode_failure" ) {
+            response[ "state" ] = "failed";
+            response[ "reason" ] = "dissector_not_dispatched";
+            response[ "available" ] = false;
+            response[ "complete" ] = false;
+            response[ "fields" ] = QJsonArray{};
+            response[ "stage" ] = "decode";
+        }
+        if ( mode == "details_completed" )
+            response[ "stage" ] = "decode";
+        if ( mode == "details_timing" )
+            response[ "timings" ] = QJsonObject{ { "decodeMs", 1.5 } };
         auto bytes = frame( response );
         if ( mode == "surplus" )
             bytes += bytes;

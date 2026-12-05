@@ -20,6 +20,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/filteredview.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/matchlabeler.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/panemenuhost.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/viewmenuhost.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/searchbarlayout.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/highlightersdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/highlighteredit.h
@@ -104,6 +105,11 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/menu.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/opencomportdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/optionsdialog.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/aisettingswidget.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/aisettingswidget.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/aiaskdock.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/aiaskdock.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowai.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/overview.h
@@ -315,8 +321,11 @@ target_link_libraries(
          project_warnings
          klogg_commander
          klogg_plugins
+         klogg_ai
          klogg_lab
          klogg_logdata
+         klogg_crash_handler_gui
+         klogg_settings_gui
          klogg_versioncheck
          klogg_karchive
          Qt${QT_VERSION_MAJOR}::Widgets

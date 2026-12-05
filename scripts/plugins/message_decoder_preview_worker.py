@@ -58,6 +58,16 @@ PACK_LUA_LIMIT = 8
 PROFILE_LUA_LIMIT = 32
 LUA_FILE_LIMIT = 1024 * 1024
 STDERR_LIMIT = 64 * 1024
+# Issue #268: the budget a request that starts the session may choose (`startTimeoutMs`) for that
+# request: a cold TShark loading its Lua can take far longer than a decode on a warm one.
+START_TIMEOUT_LIMIT_MS = 60000
+# The end of the tools' diagnostics a failed result carries (Lua errors), in characters and lines.
+DIAGNOSTIC_TAIL_CHARS = 2048
+DIAGNOSTIC_TAIL_LINES = 20
+# The stages of a request, as a failed result names the one it failed in, and the key of each
+# stage's time in a result's `timings`.
+STAGES = ("session_start", "bridge", "decode")
+STAGE_TIMINGS = {"session_start": "startMs", "bridge": "bridgeMs", "decode": "decodeMs"}
 # A tree's depth in items (the host shows rows up to depth 32).
 PDML_DEPTH_LIMIT = 32
 PACKET_START = b"<packet>"
@@ -307,8 +317,13 @@ def pack_loader(pack_id, files):
 
 def validate_request(value):
     keys = {"version", "id", "op", "profile", "payloadBase64", "timeoutMs"}
-    # `responseLimit`: the result's byte limit this request chooses (#183).
-    if type(value) is not dict or set(value) not in (keys, keys | {"responseLimit"}):
+    # `responseLimit`: the result's byte limit this request chooses (#183). `startTimeoutMs`: the
+    # budget of a request that starts the session (#268).
+    if (
+        type(value) is not dict
+        or not keys <= set(value)
+        or not set(value) - keys <= {"responseLimit", "startTimeoutMs"}
+    ):
         raise ProofError("invalid_request")
     if type(value["version"]) is not int or value["version"] != 1:
         raise ProofError("unsupported_version")
@@ -320,6 +335,9 @@ def validate_request(value):
         raise ProofError("invalid_limits")
     limit = value.get("responseLimit", RESPONSE_LIMIT)
     if type(limit) is not int or not RESPONSE_LIMIT_MIN <= limit <= RESPONSE_LIMIT_MAX:
+        raise ProofError("invalid_limits")
+    start = value.get("startTimeoutMs", value["timeoutMs"])
+    if type(start) is not int or not 1 <= start <= START_TIMEOUT_LIMIT_MS:
         raise ProofError("invalid_limits")
     profile = value["profile"]
     base_keys = {"tshark", "text2pcap", "lua", "dissector", "protocol"}
@@ -621,6 +639,15 @@ class EngineProcess:
             stream.close()
 
 
+def diagnostic_tail(data):
+    """The end of a tool's diagnostics as text (#268): its last lines, without control characters
+    other than tabs and line ends, at most DIAGNOSTIC_TAIL_CHARS characters."""
+    text = bytes(data).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(c for c in text if c in "\n\t" or (c.isprintable() and c != "\x7f"))
+    lines = [line.rstrip() for line in text.split("\n") if line.strip()]
+    return "\n".join(lines[-DIAGNOSTIC_TAIL_LINES:])[-DIAGNOSTIC_TAIL_CHARS:]
+
+
 def capture_record(data):
     """Accept exactly one classic-PCAP named Exported-PDU record from text2pcap."""
     if len(data) < 40 or len(data) > PAYLOAD_LIMIT + 65536:
@@ -655,14 +682,27 @@ class PreviewWorker:
         self.identity = None
         self.scripts = []
         self.script_hashes = []
+        # Issue #268: where the current request is, for its result: the deadline it runs to, the
+        # stage, when that stage began, the stages' times, and the diagnostics of the last tool
+        # that failed.
+        self.deadline = None
+        self.stage = STAGES[0]
+        self.stage_started = time.monotonic()
+        self.timings = {}
+        self.tool_diagnostics = b""
+        self.engine_mark = 0
         self.env = os.environ.copy()
         for name in list(self.env):
             if name.startswith(("WIRESHARK_", "LUA_")):
                 del self.env[name]
+        # Wireshark's personal and global folders, Lua plugins included, all point into the
+        # session's folder (start() checks it with `tshark -G folders`): a copy of a pack's
+        # dissector in the user's own Wireshark plugins never loads next to the pack's (#268).
         for name, relative in (
             ("WIRESHARK_CONFIG_DIR", "config"),
             ("WIRESHARK_PLUGIN_DIR", "plugins"),
             ("APPDATA", "appdata"),
+            ("LOCALAPPDATA", "localappdata"),
             ("HOME", "home"),
             ("USERPROFILE", "home"),
             ("XDG_CONFIG_HOME", "xdg-config"),
@@ -678,6 +718,11 @@ class PreviewWorker:
         self.processes.append(child)
         try:
             return child.finished(deadline)
+        except ProofError:
+            # What the tool said, for the failed result (#268).
+            with child.condition:
+                self.tool_diagnostics = bytes(child.buffers[1])
+            raise
         finally:
             if child.process.poll() is not None:
                 child.close_streams()
@@ -756,12 +801,62 @@ class PreviewWorker:
         )
         self.processes.append(self.engine)
 
+    def enter(self, stage):
+        """Ends the current stage's time, added to that stage's total, and begins `stage` (#268).
+        A stage can come back: a cold session's first packet is still its start."""
+        now = time.monotonic()
+        key = STAGE_TIMINGS[self.stage]
+        self.timings[key] = self.timings.get(key, 0) + int((now - self.stage_started) * 1000)
+        self.stage, self.stage_started = stage, now
+
+    def failure_details(self):
+        """The stage a failed request was in, the stages' times up to the failure and the end of
+        what TShark (or the tool that failed) wrote to stderr (#268)."""
+        timings = dict(self.timings)
+        key = STAGE_TIMINGS[self.stage]
+        timings[key] = timings.get(key, 0) + int((time.monotonic() - self.stage_started) * 1000)
+        # What TShark wrote during this request only (review of #285): its stderr buffer holds the
+        # whole session's; a failure of text2pcap shows only text2pcap's own.
+        engine = b""
+        if self.engine is not None and self.stage != STAGES[1]:
+            with self.engine.condition:
+                whole = bytes(self.engine.buffers[1])
+            engine = whole[self.engine_mark:]
+            # EngineProcess.check() fails on a Lua error anywhere in the session's stderr; one that
+            # arrived just before this request's mark is still the one that failed it.
+            # (The mark can also fall inside its message: what this request read lacks the marker.)
+            markers = (b"lua error", b"error during loading")
+            if not any(m in engine.lower() for m in markers) and any(
+                m in whole.lower() for m in markers
+            ):
+                engine = whole
+        return {
+            "stage": self.stage,
+            "timings": timings,
+            "diagnostics": diagnostic_tail(self.tool_diagnostics or engine),
+        }
+
     def evaluate(self, request):
         started = time.monotonic()
+        self.deadline, self.tool_diagnostics = None, b""
+        # Where this request's TShark diagnostics begin; a cold session's start them all.
+        self.engine_mark = 0
+        if self.engine is not None:
+            with self.engine.condition:
+                self.engine_mark = len(self.engine.buffers[1])
+        self.stage, self.stage_started = STAGES[0], started
+        self.timings = {"coldStart": self.engine is None}
         payload = validate_request(request)
-        deadline = started + request["timeoutMs"] / 1000
+        # A request that starts the session runs to its start budget when that is longer (#268):
+        # Python, TShark and its Lua starting cold can take many seconds on a busy computer.
+        budget = request["timeoutMs"]
+        if self.engine is None:
+            budget = max(budget, request.get("startTimeoutMs", budget))
+        deadline = started + budget / 1000
+        self.deadline = deadline
         profile = request["profile"]
         self.start(profile, deadline)
+        self.enter(STAGES[1])
         dump = self.root / "input.hex"
         capture = self.root / "input.pcap"
         dump.write_text(hexdump(payload, PAYLOAD_LIMIT), encoding="ascii")
@@ -784,11 +879,17 @@ class PreviewWorker:
         if not capture.is_file() or capture.stat().st_size > PAYLOAD_LIMIT + 65536:
             raise ProofError("bridge_output_limit")
         header, record = capture_record(capture.read_bytes())
+        # TShark loads its Lua while it reads its first packet: on a cold session that wait (and a
+        # Lua error it reports) belongs to the session's start, not to the decode (review of #285).
+        first_packet = self.timings.get("coldStart", False)
+        self.enter(STAGES[0] if first_packet else STAGES[2])
         if not getattr(self, "header_written", False):
             record = header + record
             self.header_written = True
         write_before(self.engine.process.stdin, record, deadline)
         data, bytes_cut = self.engine.packet(deadline)
+        if first_packet:
+            self.enter(STAGES[2])
         packets, items_cut = normalize_pdml_prefix(
             data, node_limit=PDML_NODE_LIMIT, depth_limit=PDML_DEPTH_LIMIT, whole=not bytes_cut
         )
@@ -862,15 +963,18 @@ class PreviewWorker:
             # Which limit cut the tree, and by how much (#183).
             response["limit"] = {"name": "rows", "maximum": FIELD_LIMIT,
                                  "shownRows": len(fields), "totalRows": count_rows(tree)}
+        self.enter(STAGES[2])
+        response["timings"] = dict(self.timings)
         response = _fit_response(response, request.get("responseLimit", RESPONSE_LIMIT))
         remaining(deadline)
         LOG.info(
-            "preview_evaluated id=%s pid=%d payload_bytes=%d fields=%d limited=%s",
+            "preview_evaluated id=%s pid=%d payload_bytes=%d fields=%d limited=%s timings=%s",
             request["id"],
             self.engine.process.pid,
             len(payload),
             len(response["fields"]),
             response["limited"],
+            json.dumps(response["timings"], sort_keys=True),
         )
         return response
 
@@ -906,6 +1010,15 @@ def main(argv=None):
                 if type(identity) is str and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", identity):
                     response = response_base(identity, {})
                     response["reason"] = reason
+                    # Where it failed, after how long, and what TShark said (#268).
+                    details = worker.failure_details()
+                    LOG.warning(
+                        "preview_failure_details stage=%s timings=%s diagnostic_chars=%d",
+                        details["stage"],
+                        json.dumps(details["timings"], sort_keys=True),
+                        len(details["diagnostics"]),
+                    )
+                    response.update(details)
                     response["limited"] = reason in {
                         "request_limit",
                         "response_limit",
@@ -922,7 +1035,8 @@ def main(argv=None):
             write_before(
                 sys.stdout.buffer,
                 encode_frame(response, request.get("responseLimit", RESPONSE_LIMIT)),
-                started + request["timeoutMs"] / 1000,
+                # A request that started the session runs to its start budget (#268).
+                worker.deadline or started + request["timeoutMs"] / 1000,
             )
     finally:
         worker.close()

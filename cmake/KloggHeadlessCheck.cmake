@@ -1,0 +1,61 @@
+# klogg_assert_headless(<target>): fails the configure when <target> links Qt Gui, Widgets or
+# OpenGL anywhere in its link graph. The command-line cilogg_grep must start on a headless host
+# without the GL/X11/font libraries those modules need (#295). Call it after the target and all the
+# targets it links have been defined.
+
+function(klogg_assert_headless root)
+  set(queue ${root})
+  set(seen "")
+  # The path from root to each target, for the error message (keys made identifier-safe).
+  string(MAKE_C_IDENTIFIER "${root}" key)
+  set(path_${key} "${root}")
+  while(queue)
+    list(GET queue 0 item)
+    list(REMOVE_AT queue 0)
+    if(item IN_LIST seen OR NOT TARGET "${item}")
+      continue()
+    endif()
+    list(APPEND seen "${item}")
+
+    get_target_property(aliased "${item}" ALIASED_TARGET)
+    if(aliased)
+      set(real "${aliased}")
+    else()
+      set(real "${item}")
+    endif()
+
+    string(MAKE_C_IDENTIFIER "${item}" item_key)
+    if(real MATCHES "^Qt[56]?::(Gui|Widgets|OpenGL|OpenGLWidgets)$")
+      message(FATAL_ERROR
+        "${root} must stay headless (#295), but it links ${real} through: ${path_${item_key}}")
+    endif()
+
+    get_target_property(type "${real}" TYPE)
+    get_target_property(imported "${real}" IMPORTED)
+    set(links "")
+    if(NOT type STREQUAL "INTERFACE_LIBRARY" AND NOT imported)
+      get_target_property(direct "${real}" LINK_LIBRARIES)
+      if(direct)
+        list(APPEND links ${direct})
+      endif()
+    endif()
+    get_target_property(interface "${real}" INTERFACE_LINK_LIBRARIES)
+    if(interface)
+      list(APPEND links ${interface})
+    endif()
+
+    foreach(link IN LISTS links)
+      string(REGEX REPLACE "^\\$<LINK_ONLY:(.*)>$" "\\1" link "${link}")
+      string(REGEX REPLACE "::@\\(.*\\)$" "" link "${link}")
+      if(link MATCHES "\\$<" OR NOT TARGET "${link}" OR link IN_LIST seen)
+        continue()
+      endif()
+      string(MAKE_C_IDENTIFIER "${link}" link_key)
+      if(NOT DEFINED path_${link_key})
+        set(path_${link_key} "${path_${item_key}} -> ${link}")
+      endif()
+      list(APPEND queue "${link}")
+    endforeach()
+  endwhile()
+  message(STATUS "${root} links no Qt Gui, Widgets or OpenGL (headless, #295)")
+endfunction()

@@ -3,8 +3,10 @@
 // UT02a: the same-window read-only terminal and its shared Commander route.
 #include <catch2/catch.hpp>
 
+#include <QAbstractScrollArea>
 #include <QAction>
 #include <QFile>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -366,6 +368,35 @@ TEST_CASE( "Removing a closed session from its tab gives the log back", "[ui][te
     CHECK( logView->isVisible() );
     CHECK_FALSE( selector->isEnabled() );
     CHECK_FALSE( selector->isChecked() );
+}
+
+TEST_CASE( "A screen larger than its pane can be scrolled to every cell", "[ui][terminal][UT02a]" )
+{
+    LiveTerminalFixture fixture;
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), true )
+                 .ok() );
+    auto inspect = fixture.epoch();
+    inspect.mode = QStringLiteral( "inspect" );
+    REQUIRE( fixture.run( CommanderAction::SetTerminalMode, inspect ).ok() );
+    REQUIRE( waitUiState( [ & ] { return fixture.view() != nullptr; } ) );
+    // The largest screen is wider and taller than any pane.
+    auto size = fixture.epoch();
+    size.columns = 1000;
+    size.rows = 500;
+    REQUIRE( fixture.run( CommanderAction::ResizeTerminal, size ).ok() );
+    auto* scroll = fixture.view()->findChild<QAbstractScrollArea*>( "terminalScreenScroll" );
+    REQUIRE( scroll != nullptr );
+    REQUIRE( waitUiState( [ & ] {
+        return scroll->horizontalScrollBar()->maximum() > 0
+               && scroll->verticalScrollBar()->maximum() > 0;
+    } ) );
+    // The last cell is inside the scrolled content.
+    auto* canvas = fixture.view()->findChild<QWidget*>( "terminalScreenCanvas" );
+    REQUIRE( canvas != nullptr );
+    CHECK( canvas->width() >= scroll->viewport()->width() + scroll->horizontalScrollBar()->maximum() );
+    CHECK( canvas->height() >= scroll->viewport()->height() + scroll->verticalScrollBar()->maximum() );
+    CHECK( canvas->minimumWidth() >= 1000 );
+    CHECK( canvas->minimumHeight() >= 500 );
 }
 
 TEST_CASE( "The permission control follows automation changes in log mode",

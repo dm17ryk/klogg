@@ -72,9 +72,11 @@
 #include "signalmux.h"
 #include "tabbedcrawlerwidget.h"
 #include "tabbedscratchpad.h"
+#include "viewmenuhost.h"
 class RegexLabDock;
 class PreviewDecoderSettingsDialog;
 class ValueCountDock;
+class AiAskDock;
 
 class QAction;
 class QActionGroup;
@@ -92,7 +94,10 @@ struct SerialCaptureSettings;
 
 // Main window of the application, creates menus, toolbar and
 // the CrawlerWidget
-class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHost {
+class MainWindow : public QMainWindow,
+                   public PaneMenuHost,
+                   public PluginMenuHost,
+                   public ViewMenuHost {
     Q_OBJECT
 
   public:
@@ -101,6 +106,8 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
 
     // The pane commands in the context menu of a log view.
     void populatePaneMenu( QMenu& menu, QWidget* origin ) override;
+    // Issue #292: the View menu settings in the context menu of a log view.
+    ViewToggles viewToggles( QWidget* origin, bool filteredView ) override;
     // E17b: the plugin entries of a log view's context menu (location `log`).
     bool hasPluginLogEntries() const override;
     QList<QAction*> addPluginLogEntries( QMenu& menu, QAction* before, QWidget* origin,
@@ -246,6 +253,10 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     void showScenarioRunner();
     void showLabQueue();
     void showRegexLabForSelection();
+    // Ask AI (#261) from the log view context menu.
+    void showAiAskForSelection();
+    // The current tab finished loading: preview it again if the Ask AI panel is open.
+    void refreshAiPreview();
     void sendToScratchpad( QString );
     void replaceDataInScratchpad( QString );
     void sendToPreview( QString rawLine, QString previewNameOrAuto );
@@ -374,6 +385,10 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     void restorePaneSelection( const PaneLayout& layout, const OpenedFilesList& openedFiles );
     void createRegexLab();
     void createValueCounts();
+    void createAiAsk();
+    void updateAiAvailability();
+    CommanderResult commanderAi( const CommanderRequest& request );
+    CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );
     CommanderResult commanderRegexLab( const CommanderRequest& request );
@@ -594,6 +609,7 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     QAction* showRegexLabAction;
     RegexLabDock* regexLabDock_ = nullptr;
     ValueCountDock* valueCountDock_ = nullptr;
+    AiAskDock* aiAskDock_ = nullptr;
     std::function<QVariantList()> applicationSources_;
     std::function<CommanderResult( const CommanderRequest& )> applicationExecutor_;
     std::function<MainWindow*( const QString& )> windowForTab_;
@@ -602,6 +618,7 @@ class MainWindow : public QMainWindow, public PaneMenuHost, public PluginMenuHos
     // Runs a dock request here, or in the window that owns its tab.
     CommanderResult executeDockRequest( const CommanderRequest& request );
     QAction* showValueCountsAction = nullptr;
+    QAction* showAiAskAction = nullptr;
     QAction* importPreviewsAction;
     QAction* importActionsAction;
     QAction* showDocumentationAction;

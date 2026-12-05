@@ -193,7 +193,8 @@ public:
                                    || action.endsWith( "_analysis_job" )
                                    || action == "get_analysis_results"
                                    || action.endsWith( "_regex_lab" )
-                                   || action == "apply_regex_lab_pattern";
+                                   || action == "apply_regex_lab_pattern"
+                                   || action.startsWith( "ai_" );
     // UT02a terminal failures keep MCP error signalling and the parseable Commander envelope
     // (stable reason and state), as analysis failures do.
     const bool terminalTransport = action == "get_terminal_state" || action == "get_terminal_screen"

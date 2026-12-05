@@ -210,6 +210,10 @@ private:
 #endif
     std::function<bool( QString* )> capturePreflight_;
     std::function<qint64()> writerClock_;
+    // How long an admitted write may wait before it is dropped. Tests that are not about the
+    // deadline raise it, so a stalled CI runner cannot drop their writes (#283).
+    static constexpr qint64 DefaultWriteBudgetNs = 1000000000; // 1 s
+    qint64 writeBudgetNs_ = DefaultWriteBudgetNs;
     StreamSourceRegistry* registry_ = &StreamSourceRegistry::get();
     const StreamLimits writeLimits_ = *StreamLimits::fromDefinition( {} ).value;
     const std::chrono::steady_clock::time_point writerOrigin_ = std::chrono::steady_clock::now();

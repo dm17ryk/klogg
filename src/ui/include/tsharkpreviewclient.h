@@ -21,6 +21,12 @@ public:
     static constexpr int ResultLimitMin = 128 * 1024;
     static constexpr int ResultLimitDefault = 1024 * 1024;
     static constexpr int ResultLimitMax = 4 * 1024 * 1024;
+    // Issue #268: how long a TShark session may take to answer its first request: Python, TShark
+    // and its Lua starting cold took 11 s on a busy computer. Within START_TIMEOUT_LIMIT_MS of
+    // message_decoder_preview_worker.py.
+    static constexpr int StartTimeoutMs = 30000;
+    // The end of TShark's diagnostics a failed result carries (DIAGNOSTIC_TAIL_CHARS).
+    static constexpr int DiagnosticTailChars = 2048;
 
     static TsharkPreviewClient& instance();
     // `resultLimit`: the largest result body, in bytes, within [ResultLimitMin, ResultLimitMax].

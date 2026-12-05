@@ -86,6 +86,20 @@ class RegexBackendBenchmarkTest(unittest.TestCase):
     def test_builds_printing_other_lines_of_the_same_count_fail_the_run(self):
         self.assert_run_rejected("SWAP")
 
+    def test_a_build_that_cannot_start_reports_its_error_output(self):
+        # #293: a missing shared library made cilogg_grep exit 127, and the log only showed
+        # the code. The error now carries what the build printed on stderr.
+        broken = self.root / "broken.py"
+        broken.write_text(
+            "import sys\n"
+            "sys.stderr.write('cilogg_grep: error while loading shared libraries: "
+            "libOpenGL.so.0: cannot open shared object file\\n')\n"
+            "sys.exit(127)\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(RuntimeError, r"exited with 127[\s\S]*libOpenGL\.so\.0"):
+            bench.run(self.options(old=str(broken)))
+
     def test_report_shows_median_spread_and_change(self):
         result = {
             "label": "linux-x64", "rounds": 3, "log": {"bytes": 2_000_000},

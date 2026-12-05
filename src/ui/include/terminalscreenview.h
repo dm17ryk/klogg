@@ -13,6 +13,7 @@
 #include <functional>
 
 class QLabel;
+class TerminalScreenCanvas;
 
 class TerminalScreenView : public QWidget {
     Q_OBJECT
@@ -46,7 +47,7 @@ private:
 
     Executor executor_;
     QLabel* status_ = nullptr;
-    QWidget* canvas_ = nullptr;
+    TerminalScreenCanvas* canvas_ = nullptr;
     bool refreshPending_ = false;
     int columns_ = 0;
     int rows_ = 0;

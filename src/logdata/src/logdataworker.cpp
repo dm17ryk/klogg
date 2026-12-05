@@ -47,7 +47,6 @@
 
 #include <QFile>
 #include <QFileInfo>
-#include <QMessageBox>
 #include <QSemaphore>
 #include <tuple>
 
@@ -57,7 +56,6 @@
 #include "diagnostics.h"
 #include "dispatch_to.h"
 #include "encodingdetector.h"
-#include "issuereporter.h"
 #include "linepositionarray.h"
 #include "linetypes.h"
 #include "log.h"
@@ -90,7 +88,7 @@ void reportOperationFailure( const QString& operation, const QString& error,
     request.details = std::move( details );
     request.throwStack = std::move( throwStack );
     request.processDump = true;
-    dispatchToMainThread( [ request ]() { IssueReporter::reportException( request ); } );
+    dispatchToMainThread( [ request ]() { cilogg::diagnostics::reportException( request ); } );
 }
 
 QVariantMap indexedSizeDetails( const std::shared_ptr<IndexingData>& indexingData )
@@ -902,8 +900,8 @@ bool IndexOperation::doIndex( OffsetInFile initialPosition )
                               == std::numeric_limits<LineLength::UnderlyingType>::max();
     if ( linesTooLong ) {
         dispatchToMainThread( [] {
-            QMessageBox::critical( nullptr, "CILogg", "Can't index file: some lines are too long",
-                                   QMessageBox::Close );
+            cilogg::diagnostics::notifyUserError(
+                QStringLiteral( "Can't index file: some lines are too long" ) );
         } );
 
         scopedAccessor.clear();

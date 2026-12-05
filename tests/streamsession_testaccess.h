@@ -58,9 +58,17 @@ struct StreamSessionTestAccess {
     {
         return s.writer_ ? s.writer_->state().retainedBytes : 0;
     }
+    // A fake writer clock means the test drives the write deadline itself: it gets the production
+    // 1 s budget back (OwnerFixture raises it for the real-clock tests, #283).
     static void clock( StreamSession& s, std::function<qint64()> clock )
     {
         s.writerClock_ = std::move( clock );
+        s.writeBudgetNs_ = StreamSession::DefaultWriteBudgetNs;
+    }
+    // Before start(): how long an admitted write may wait before it is dropped (#283).
+    static void writeBudget( StreamSession& s, std::chrono::nanoseconds budget )
+    {
+        s.writeBudgetNs_ = budget.count();
     }
     static void tick( StreamSession& s )
     {
