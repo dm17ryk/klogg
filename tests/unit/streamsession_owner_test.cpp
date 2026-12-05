@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../streamsession_testaccess.h"
 #include "actionsmanager.h"
+#include <QThread>
 #include <catch2/catch.hpp>
+#include <chrono>
 #ifdef KLOGG_SHARED_SERIAL_WRITER
 #include "../serial_owner_fixture.h"
 using namespace cilogg_test;
@@ -83,6 +85,9 @@ TEST_CASE( "Checked serial submission preserves explicit Action eligibility and 
 TEST_CASE( "Serial owner retries only the unsent suffix under backpressure",
            "[serial][D01c-owner]" )
 {
+    // This test is about the retried suffix, not the 1 s write deadline: on a stalled CI runner the
+    // offer, drain and retry hops of both writes took over 1 s, the deadline dropped the rest and
+    // "ABCDEZ" never arrived (#283). OwnerFixture gives real-clock tests a 60 s write budget.
     OwnerFixture f;
     f.port->returns = { 2, 0, 3 };
     f.session->start();
@@ -91,6 +96,13 @@ TEST_CASE( "Serial owner retries only the unsent suffix under backpressure",
     REQUIRE( a.value );
     const auto b = f.session->submitActionWrite( "Z", false, f.stamp() );
     REQUIRE( b.value );
+    SECTION( "on a responsive runner" ) {}
+    SECTION( "when the worker stalls longer than the default write deadline" )
+    {
+        // What a loaded CI runner does to the worker thread: nothing runs on it for 1.5 s.
+        StreamSessionTestAccess::postWorker(
+            *f.session, []( SerialCaptureWorker& ) { QThread::msleep( 1500 ); } );
+    }
     REQUIRE( QTest::qWaitFor( [ & ] { return f.sent() == "ABCDEZ"; }, 5000 ) );
     REQUIRE( QTest::qWaitFor(
         [ & ] {

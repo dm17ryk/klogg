@@ -65,6 +65,7 @@ add_executable(cilogg_tests
     streamsession_actions_test.cpp
     streamsession_owner_test.cpp
     streamsession_terminal_test.cpp
+    terminalcommands_test.cpp
     sessioninfo_test.cpp
     singleinstance_test.cpp
     ${CMAKE_SOURCE_DIR}/src/app/messagereceiver.h
@@ -74,6 +75,8 @@ add_executable(cilogg_tests
     datasetschema_test.cpp
     datasetreference_test.cpp
     datasetwireschema_test.cpp
+    queryspec_test.cpp
+    datasetpage_test.cpp
     tests_main.cpp
 )
 
@@ -139,3 +142,5 @@ endforeach()
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetschema_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetreference_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetwireschema_test.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/queryspec_test.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetpage_test.cpp")

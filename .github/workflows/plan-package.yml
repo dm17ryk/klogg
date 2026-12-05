@@ -1,0 +1,36 @@
+name: "Plan package"
+
+# The plan package's own check (#308): task graph, links, and PACKAGE_SHA256.json matching every
+# file. A separate workflow because CI Build skips plans/** (decision D18): a plan-only change
+# must still be checked, without starting the build matrix.
+on:
+  push:
+    branches: [ master ]
+    paths:
+      - 'plans/**'
+      - 'tests/plan/**'
+      - '.github/workflows/plan-package.yml'
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'plans/**'
+      - 'tests/plan/**'
+      - '.github/workflows/plan-package.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate the plan package
+        # A task file edited without new hashes fails here: run the command the issue prints.
+        run: python plans/cilogg-workbench-2026-10-21/validate_plan.py plans/cilogg-workbench-2026-10-21
+      - name: Validator tests
+        run: python -m unittest discover -s tests/plan -p 'test_*.py' -v

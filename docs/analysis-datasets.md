@@ -251,3 +251,156 @@ unknown keyword fails the test, and the patterns are used as shipped:
 Consumers that publish these shapes (dataset pages, `describe_dataset`, typed analysis
 results) reference these definitions; that consumer parity, revision-cursor issuance
 and query selectors remain later F01 work.
+
+## F01g: query specification envelope and dataset pages
+
+`queryspec.h` defines the versioned query envelope and `datasetpage.h` the retained
+dataset descriptor and result page. Both are checked immutable values built by
+`make...` factories that return `DataResult<T>`; nothing here evaluates a query,
+stores pages or owns a job. Codecs follow the F01 rules: exact member sets,
+`schemaVersion` 1, 64-bit counters as canonical decimal strings, bounded UTF-16
+text without control characters or unpaired surrogates, literals and row values
+through `encodeFieldValue`/`decodeFieldValue`. A document whose `schemaVersion`
+is not 1 fails with `unsupported_schema_version` before its members are checked.
+
+Every error has a stable `code`, and `fieldId` carries the JSON path of the
+offending member, for example `stages[2].parameters.count`,
+`outputs[0].type`, `rows[0].values[1]` or `error.code`. A missing member is
+reported at its own path; an unknown member at the path of the object holding
+it, so an unknown member of the root object has an empty `fieldId`. The one
+place a caller's key appears in a path is a stage parameter whose key already
+passed the key pattern (at most 64 ASCII characters), as `parameters.<key>`.
+Errors raised inside the reused F01 codecs (dataset revision, dataset
+reference, dataset schema, field value) point at the nested object
+(`revision`, `nextCursor`, `schema`, `rows[0].values[1]`,
+`stages[0].literals[2]`): their own `fieldId`, which may hold caller data such
+as a column's field ID, is replaced by that path. Factory
+errors use the same paths relative to the value being made.
+
+### Query spec
+
+```json
+{"schemaVersion": 1, "queryId": "q-1", "revision": "18446744073709551615",
+ "stages": [
+  {"schemaVersion": 1, "stageId": "p1", "kind": "project",
+   "inputFieldIds": ["level", "message"],
+   "outputs": [{"fieldId": "level", "type": "string"}],
+   "literals": [{"schemaVersion": 1, "type": "string", "value": "ERROR"}],
+   "parameters": {"caseSensitive": true}},
+  {"schemaVersion": 1, "stageId": "l1", "kind": "limit", "inputFieldIds": [],
+   "outputs": [], "literals": [], "parameters": {"count": "100"}}]}
+```
+
+Stage kinds (`kind`): `filter`, `project`, `extend`, `group`, `order`, `window`,
+`pivot`, `top`, `limit`, `transform`. Field references are stable field IDs.
+`outputs` are typed: `type` is a `FieldType` wire name other than `missing` and
+`invalid` (those describe a value's state, not a column type; the F01 schema
+codec still accepts them as column types). `parameters` is a flat map: keys
+match `[A-Za-z][A-Za-z0-9_]*`, values are strings or booleans only (integers are
+decimal strings); JSON numbers, objects, arrays and null are refused. The only
+kind rule fixed here: `limit` and `top` require `parameters.count`, a canonical
+decimal integer in 1..1000000000.
+
+Stage meanings, every further kind rule (required inputs or outputs, operators)
+and structured payloads such as predicates and aggregates belong to F08 and
+F09. They arrive as stage `schemaVersion` 2 together with a new hash prefix
+`query2:`; a version-1 decoder rejects version 2 by design.
+
+`queryHash(spec)` is `query1:` plus the lowercase hex SHA-256 of a type-tagged,
+length-framed walk over `encodeQuerySpec`; it does not depend on JSON text. It
+covers every member, including `queryId` and `revision`: it identifies the exact
+submitted query, which is what a descriptor records. A content-only hash for
+scan sharing or caching is F11's to add.
+
+Limits (`QuerySpecLimits`): IDs 256 units, field IDs 128, 1..64 stages, 64 input
+fields and 64 outputs per stage, 64 literals per stage and 1024 per query, 4096
+payload units per literal (string/raw-lexeme/decimal/reason units plus bytes),
+32 parameters, keys 64 units, string values 1024 units. Decoding checks the
+list limits before building values, and each literal's budget as soon as that
+literal is decoded.
+
+### Dataset descriptor and page
+
+Descriptor (`error` only when present):
+
+```json
+{"schemaVersion": 1, "revision": {"schemaVersion": 1, "jobId": "job-1", ...},
+ "schema": {"schemaVersion": 1, "schemaId": "schema1:...", ...},
+ "queryHash": "query1:<64 hex>", "exactness": "exact",
+ "state": "failed", "complete": false, "reason": "read failed",
+ "error": {"code": "io_error", "message": "Read failed", "fieldId": ""}}
+```
+
+Page (`error`, `nextCursor` and `schema` only when present):
+
+```json
+{"schemaVersion": 1, "revision": {...},
+ "state": "running", "complete": false, "reason": "scanning",
+ "historical": false, "newerDataAvailable": true,
+ "rows": [{"rowId": "r1", "values": [{"schemaVersion": 1, "type": "uint64",
+   "value": "18446744073709551615"}, {"schemaVersion": 1, "type": "null"}]}],
+ "nextCursor": {"schemaVersion": 1, "kind": "cursor", "revision": {...},
+   "token": "next-1"},
+ "schema": {...}}
+```
+
+Descriptors and pages share the completion members, so an unknown, expired,
+cancelled or failed job is never mistaken for an empty partial page. `state` is
+`running`, `complete`, `cancelled`, `failed` or `historical`. `complete` must
+be true for `complete`, false for `running`/`cancelled`/`failed`, either for
+`historical`. `reason` (up to 1024 units) is required when not complete.
+`failed` requires `error`; `running` and `complete` refuse one. The error
+carries code (1..128 units), message (1024) and fieldId (256) but no source
+location. Descriptor `exactness` is `exact` or `approximate`; its schema
+identity must equal the revision's `schemaId`.
+
+A page belongs to exactly one revision: its schema (first page only) must match
+the revision's `schemaId`, and a `nextCursor` must be a cursor bound to the same
+revision, otherwise `cursor_revision_mismatch` (a malformed producer page).
+Rows have opaque, unique row IDs (256 units) and the same number of values (at
+most 64). With a schema, that count equals the column count and each value
+fits its column: `missing` and `invalid` always fit, `null` fits only a nullable
+column whatever its type, and any other value's tag must equal the column type.
+Repeated columns are checked against their element type until array payloads
+exist. A page holds at most 1000 rows and 8 Mi payload units; decoding counts
+the payload as each value is decoded and stops at the first value past the
+budget, so an oversized page is never fully decoded.
+
+`checkPageCursor(cursor, current, lookup)` returns `stale_cursor` only when the
+cursor is bound to another revision than the current pinned one, without asking
+the owner. Otherwise it returns `validateDatasetReference`'s result unchanged,
+so owner codes such as `expired_job`, `invalid_cursor` or
+`invalid_lookup_result` keep their own code. A lineage reference is
+`invalid_cursor_kind`; owner exceptions propagate.
+
+### Error codes
+
+Query: `invalid_query_spec`, `invalid_query_stage`,
+`unsupported_schema_version`, `invalid_query_id`, `invalid_query_revision`,
+`empty_query`, `query_stage_limit`, `duplicate_stage_id`, `invalid_stage_id`,
+`unsupported_stage_kind`, `invalid_field_id`, `duplicate_field_id`,
+`stage_field_limit`, `unsupported_value_type`, `invalid_output_type`,
+`literal_limit`, `parameter_limit`, `invalid_parameter_key`,
+`invalid_parameter_value`, `missing_parameter`, plus the `FieldValue` codes for
+literals.
+
+Descriptor and page: `invalid_dataset_descriptor`, `invalid_dataset_page`,
+`invalid_dataset_row`, `unsupported_schema_version`,
+`schema_revision_mismatch`, `invalid_query_hash`, `unsupported_dataset_state`,
+`unsupported_exactness`, `inconsistent_completion`, `missing_reason`,
+`invalid_reason`, `missing_error`, `unexpected_error`, `invalid_error`,
+`invalid_row_id`, `duplicate_row_id`, `row_value_limit`,
+`row_value_count_mismatch`, `row_value_type_mismatch`, `page_row_limit`,
+`page_payload_limit`, `invalid_cursor_kind`, `cursor_revision_mismatch`, plus
+the nested revision, reference, schema and value codes. `checkPageCursor`
+adds `stale_cursor` and passes owner codes through.
+
+### Left to later slices
+
+F08 defines the expression/predicate grammar, the meaning and further rules of
+each stage kind, and checks field IDs against an input schema; F09 adds
+aggregation; both through stage schema version 2. F07 owns the dataset service
+(job IDs, request revision, source manifest, `describe`/`page`, cursor issue and
+lookup) and the transport parity of these shapes. F10 adds row lineage handles,
+F11 a content-only query hash. Coverage and metrics on the descriptor are not
+part of this slice.
