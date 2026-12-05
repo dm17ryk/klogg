@@ -65,6 +65,7 @@ add_executable(cilogg_tests
     streamsession_actions_test.cpp
     streamsession_owner_test.cpp
     streamsession_terminal_test.cpp
+    terminalcommands_test.cpp
     sessioninfo_test.cpp
     singleinstance_test.cpp
     ${CMAKE_SOURCE_DIR}/src/app/messagereceiver.h
