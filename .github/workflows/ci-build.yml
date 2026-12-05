@@ -464,6 +464,32 @@ jobs:
           key: appimage-type2-runtime-${{ runner.arch }}-${{ hashFiles('packaging/linux/appimage/type2-runtime.env') }}
       - uses: ./.github/actions/docker-package
 
+      # The command-line search must run on a headless host (#295): the AppImage's cilogg_grep in
+      # a bare Ubuntu container, which has libc and libstdc++ but no GL, X11 or font libraries.
+      - name: Run cilogg_grep from the AppImage on a headless host
+        if: ${{ contains(matrix.config.artifacts_id, 'appimage') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=$(ls "$CILOGG_BUILD_ROOT"/packages/*.AppImage)
+          work="$RUNNER_TEMP/headless-grep"
+          rm -rf "$work" && mkdir -p "$work"
+          cp "$image" "$work/cilogg.AppImage"
+          chmod +x "$work/cilogg.AppImage"
+          (cd "$work" && ./cilogg.AppImage --appimage-extract > /dev/null)
+          printf 'first line\nheadless ERROR line\nlast line\n' > "$work/smoke.log"
+          for attempt in 1 2 3 4; do
+            docker pull ubuntu:24.04 && break
+            [ "$attempt" -eq 4 ] && exit 1
+            sleep 15
+          done
+          docker run --rm -v "$work:/work:ro" ubuntu:24.04 sh -c '
+            LD_LIBRARY_PATH=/work/squashfs-root/usr/lib \
+              /work/squashfs-root/usr/bin/cilogg_grep -e ERROR /work/smoke.log > /tmp/out 2>&1
+            status=$?
+            cat /tmp/out
+            [ $status -eq 0 ] && grep -q "headless ERROR line" /tmp/out'
+
 # Final upload of all packages
       - uses: actions/upload-artifact@v4
         with:

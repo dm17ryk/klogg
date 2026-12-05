@@ -72,6 +72,18 @@ def supervise(arguments, artifacts, timeout, handshake=False):
 
 
 def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
+    # A host keeps one global script binding, so the cases that check the Python API share one.
+    from workbench_python import PythonSteps
+
+    python = PythonSteps(cli, command, artifacts)
+    try:
+        return exercise_cases(cases, cli, command, finish, rows, normalized, catalog, artifacts,
+                              python)
+    finally:
+        python.close()
+
+
+def exercise_cases(cases, cli, command, finish, rows, normalized, catalog, artifacts, python):
     results = []
     for case in cases:
         name = case["id"]
@@ -196,10 +208,26 @@ def exercise(cases, cli, command, finish, rows, normalized, catalog, artifacts):
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
             continue
+        if case.get("kind") == "terminal-readonly":
+            from workbench_terminal import exercise_terminal
+
+            results.append(exercise_terminal(cli, command, catalog, artifacts, python))
+            (artifacts / "case-results.json").write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            continue
+        if case.get("kind") == "ai-ask":
+            from workbench_ai import exercise_ai
+
+            results.append(exercise_ai(cli, command, catalog, artifacts))
+            (artifacts / "case-results.json").write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            continue
         if case.get("kind") == "pane-operations":
             from workbench_panes import exercise_panes
 
-            results.append(exercise_panes(cli, command, catalog, artifacts))
+            results.append(exercise_panes(cli, command, catalog, artifacts, python))
             (artifacts / "case-results.json").write_text(
                 json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
             )
@@ -305,7 +333,7 @@ def main(arguments=None):
         cases = select_cases(args.task)
         setup_payload = None
         kinds = {case.get("kind") for case in cases}
-        if kinds & {"plugin-views", "pane-operations", "u15-docks", "u15b-sources",
+        if kinds & {"plugin-views", "pane-operations", "terminal-readonly", "u15-docks", "u15b-sources",
                     "e15a-repositories", "e17-tooltips", "e17-menus", "e17-choices",
                     "e17-tables", "e17-trees", "e17-layout"}:
             import os
@@ -327,6 +355,10 @@ def main(arguments=None):
             from workbench_tooltips import install_ui_gallery
 
             steps.append(install_ui_gallery)
+        if "ai-ask" in kinds:
+            from workbench_ai import install_ai_endpoint
+
+            steps.append(install_ai_endpoint)
         if steps:
 
             def setup_payload(payload):

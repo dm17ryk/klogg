@@ -48,6 +48,11 @@ class IssueReporter {
     static void reportPendingCrashes();
 
     static void setInteractive( bool interactive );
+
+    // Routes the GUI-free code's problems here (#295): exceptions of the log data workers to
+    // reportException(), and errors the user must see to a message box. The GUI application calls
+    // it at startup; the command-line cilogg_grep does not, and only logs them.
+    static void installDiagnosticsHooks();
 };
 
 #endif

@@ -92,6 +92,15 @@ public:
     CrawlerWidget( QWidget* parent = nullptr );
     ~CrawlerWidget() override;
 
+    // UT02a: show `view` (a read-only terminal screen) in place of the log view of this same tab,
+    // or the log view again when `view` is null. The tab takes ownership of `view`; a previous
+    // view is deleted. Search, filters and the log history stay as they are.
+    void setTerminalView( QWidget* view );
+    QWidget* terminalView() const
+    {
+        return terminalView_;
+    }
+
     // Get the line number of the first line displayed.
     LineNumber getTopLine() const;
     // Get the selected text as a string (from the main window)
@@ -202,6 +211,7 @@ protected:
 Q_SIGNALS:
     void analysisSourceClosing( const LogData* source );
     void openRegexLabRequested();
+    void askAiRequested();
     // Sent to signal the client load has progressed,
     // passing the completion percentage.
     void loadingProgressed( int progress );
@@ -455,6 +465,7 @@ private:
     std::shared_ptr<QuickFindPattern> quickFindPattern_;
 
     LogMainView* logMainView_ = nullptr;
+    QPointer<QWidget> terminalView_;
     QPointer<AbstractLogView> lastAnalysisView_;
     FilteredView* filteredView_ = nullptr;
     std::unordered_map<FilteredView*, std::shared_ptr<LogFilteredData>> filteredViewsData_;

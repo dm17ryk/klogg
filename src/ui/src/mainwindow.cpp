@@ -61,6 +61,7 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCoreApplication>
+#include "aiaskdock.h"
 #include "regexlabdock.h"
 #include "valuecountdock.h"
 #include <QDateTime>
@@ -471,6 +472,7 @@ MainWindow::MainWindow( WindowSession session )
     setObjectName( QStringLiteral( "mainWindow" ) );
     createRegexLab();
     createValueCounts();
+    createAiAsk();
     createActions();
     createPaneActions();
     createMenus();
@@ -530,6 +532,7 @@ MainWindow::MainWindow( WindowSession session )
                         SLOT( sendPreparedToPreview( PreparedPreview, QString ) ) );
     signalMux_.connect( SIGNAL( openRegexLabRequested() ), this,
                        SLOT( showRegexLabForSelection() ) );
+    signalMux_.connect( SIGNAL( askAiRequested() ), this, SLOT( showAiAskForSelection() ) );
     signalMux_.connect( SIGNAL( searchAllTabsRequested( CommanderRequest ) ), this,
                         SLOT( searchAllOpenTabs( CommanderRequest ) ) );
     allTabsSearchTimer_.setInterval( 200 );
@@ -834,6 +837,10 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::SetRegexLab:
     case CommanderAction::ApplyRegexLabPattern:
         return commanderRegexLab( request );
+    case CommanderAction::AiAsk:
+    case CommanderAction::AiHistory:
+    case CommanderAction::AiCancel:
+        return commanderAi( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
                    ? commanderSuccess()
@@ -955,6 +962,12 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
         return commanderGetPluginMenus( request );
     case CommanderAction::TriggerPluginMenu:
         return commanderTriggerPluginMenu( request );
+    case CommanderAction::GetTerminalState:
+    case CommanderAction::GetTerminalScreen:
+    case CommanderAction::SetTerminalMode:
+    case CommanderAction::ResizeTerminal:
+    case CommanderAction::SetTerminalAutomationPermission:
+        return commanderTerminal( request );
     case CommanderAction::SetFollowMode:
         return commanderSetFollowMode( request );
     case CommanderAction::InvokeAction:
@@ -1814,6 +1827,7 @@ void MainWindow::createActions()
     followAction->setCheckable( true );
     followAction->setEnabled( config.anyFileWatchEnabled() );
     connect( followAction, &QAction::toggled, this, &MainWindow::followSet );
+    createTerminalActions();
 
     textWrapAction = new QAction( tr( action::wrapText ), this );
     textWrapAction->setObjectName( QStringLiteral( "textWrapAction" ) );
@@ -1951,6 +1965,10 @@ void MainWindow::createActions()
     showValueCountsAction = valueCountDock_->toggleViewAction();
     showValueCountsAction->setObjectName( "showValueCountsAction" );
     showValueCountsAction->setToolTip( tr( "Value Counts: exact capture frequencies and literal filters" ) );
+    showAiAskAction = aiAskDock_->toggleViewAction();
+    showAiAskAction->setObjectName( "showAiAskAction" );
+    showAiAskAction->setToolTip( tr( "Ask AI about the selected lines, a tab or the search results" ) );
+    updateAiAvailability();
     showRegexLabAction->setObjectName( "showRegexLabAction" );
     showRegexLabAction->setToolTip( tr( "Regex Lab: evaluate patterns and inspect captures" ) );
     showLabQueueAction->setObjectName( QStringLiteral( "showLabQueueAction" ) );
@@ -2157,6 +2175,10 @@ void MainWindow::createMenus()
     addPaneMenuEntries();
     viewMenu->addSeparator();
     viewMenu->addAction( followAction );
+    if ( terminalInspectAction_ != nullptr ) {
+        viewMenu->addAction( terminalInspectAction_ );
+        viewMenu->addAction( terminalAutomationAction_ );
+    }
     viewMenu->addSeparator();
     viewMenu->addAction( reloadAction );
 
@@ -2196,6 +2218,7 @@ void MainWindow::createMenus()
     toolsMenu->addAction( showLabQueueAction );
     toolsMenu->addAction( showRegexLabAction );
     toolsMenu->addAction( showValueCountsAction );
+    toolsMenu->addAction( showAiAskAction );
     toolsMenu->addAction( showScratchPadAction );
 
     menuBar()->addMenu( EncodingMenu::generate( encodingGroup ) );
@@ -2451,6 +2474,12 @@ void MainWindow::createToolBars()
     toolBar->addAction( openAction );
     toolBar->addAction( reloadAction );
     toolBar->addAction( followAction );
+    if ( terminalInspectAction_ != nullptr ) {
+        toolBar->addAction( terminalInspectAction_ );
+        if ( auto* button = toolBar->widgetForAction( terminalInspectAction_ ) ) {
+            button->setAccessibleName( tr( "Session presentation" ) );
+        }
+    }
     toolBar->addAction( addToFavoritesAction );
     toolBar->addWidget( infoLine );
     toolBar->addAction( stopAction );
@@ -2669,6 +2698,7 @@ bool MainWindow::startComCaptureSession( SerialCaptureSettings& settings,
             setActionsDestination( nullptr );
         }
         paneArea_->clearStreamSessionForPath( filePath );
+        updateTerminalPresentationsForPath( filePath );
     }
 
     auto session = std::make_shared<StreamSession>( settings );
@@ -2697,6 +2727,7 @@ bool MainWindow::startComCaptureSession( SerialCaptureSettings& settings,
         }
         else {
             paneArea_->clearStreamSessionForPath( currentFilePath );
+            updateTerminalPresentationsForPath( currentFilePath );
         }
         if ( actionsStreamSession_ == safeSession && !session->isPaused() ) {
             setActionsDestination( nullptr );
@@ -3701,6 +3732,7 @@ void MainWindow::closeStreamConnectionForTab( int tab )
             setActionsDestination( nullptr );
         }
         paneArea_->clearStreamSessionForPath( filePath );
+        updateTerminalPresentationsForPath( filePath );
         updateActionsSendState();
         updateComPortStatus();
         refreshComTabIndicators();
@@ -4907,6 +4939,7 @@ void MainWindow::currentTabChanged( int index )
         Q_EMIT optionsChanged();
 
         updateMenuBarFromDocument( crawler_widget );
+        updateTerminalActions();
         updateTitleBar( session_.getFilename( crawler_widget ) );
         updateFavoritesMenu();
 
@@ -5296,6 +5329,7 @@ StreamSession* MainWindow::currentStreamSession() const
 void MainWindow::updateActionsSendState()
 {
     refreshComTabIndicators();
+    updateTerminalActions();
     actionTabsMru_.erase(
         std::remove_if( actionTabsMru_.begin(), actionTabsMru_.end(),
                         [ this ]( const QPointer<StreamSession>& candidate ) {

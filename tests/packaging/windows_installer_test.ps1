@@ -20,6 +20,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'installer_log_wait.ps1')
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (!$NsisPath) {
     $nsisCommand = Get-Command makensis.exe -ErrorAction SilentlyContinue
@@ -274,8 +275,22 @@ try {
             $installedExe, $RestartedServers, $RestartIntervalMs, $stopFile, $supervisorLog)
     Start-Sleep -Seconds 3
     Assert-Running $stable 'An MCP server started before the update'
+    # The case under test: servers keep being restarted while the update runs. On a slow runner the
+    # supervisor may not have started one yet (#301), so wait for its first start (up to 60 s).
+    $beforeUpdate = Wait-SupervisorStarts $supervisorLog 0 -minimumSeconds 0 -deadlineSeconds 60
+    if ($beforeUpdate.Started -eq 0) {
+        throw "The supervisor started no MCP server within 60 s, before the update`n$($beforeUpdate.Text)"
+    }
 
+    $atUpdateStart = (Read-LogText $supervisorLog).Length
     $update = Invoke-Installer $setup 'update'
+    $atUpdateEnd = (Read-LogText $supervisorLog).Length
+    # The supervisor kept (re)starting servers while the update ran: at least one start attempt,
+    # successful or not, falls between the two reads (it tries every $RestartIntervalMs ms).
+    $duringUpdate = (Read-LogText $supervisorLog).Substring($atUpdateStart, $atUpdateEnd - $atUpdateStart)
+    if (([regex]::Matches($duringUpdate, '(?m) (started|start-failed) ')).Count -eq 0) {
+        throw "The supervisor made no server start attempt while the update ran`n$duringUpdate"
+    }
     if ($update.ExitCode -ne 0) { throw "Update failed with exit $($update.ExitCode)`n$($update.Log)`n$($update.Report)" }
     Assert-Running $stable 'An MCP server started before the update'
     Assert-Running @($other, $supervisor) 'A process outside the installation folder'
@@ -291,12 +306,13 @@ try {
     }
     # Agents keep starting servers: once the update is done, every start must succeed again, from
     # the new files. (While files are replaced, a start may fail; that is counted, not required.)
-    $atUpdateEnd = (Get-Content -LiteralPath $supervisorLog -Raw).Length
-    Start-Sleep -Seconds 3
-    $supervisorText = Get-Content -LiteralPath $supervisorLog -Raw
-    $afterUpdate = $supervisorText.Substring([Math]::Min($atUpdateEnd, $supervisorText.Length))
-    $startsAfter = ([regex]::Matches($afterUpdate, '(?m) started ')).Count
-    $failedAfter = ([regex]::Matches($afterUpdate, '(?m) start-failed ')).Count
+    # Read a missing or empty log as '' (#301), and watch at least 3 s, and at least 3 s after the
+    # first start, so a start that fails soon after it is still counted (up to 60 s for a first start).
+    $watched = Wait-SupervisorStarts $supervisorLog $atUpdateEnd -minimumSeconds 3 -deadlineSeconds 60
+    $supervisorText = $watched.Text
+    $afterUpdate = $watched.After
+    $startsAfter = $watched.Started
+    $failedAfter = $watched.Failed
     if ($startsAfter -eq 0 -or $failedAfter -ne 0) {
         throw "MCP servers did not restart from the updated folder: $startsAfter started, $failedAfter failed`n$afterUpdate"
     }

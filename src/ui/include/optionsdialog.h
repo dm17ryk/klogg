@@ -52,6 +52,8 @@
 
 #include "ui_optionsdialog.h"
 
+class AiSettingsWidget;
+
 class QProgressDialog;
 
 class KeySequencePresenter : public QWidget {
@@ -127,6 +129,7 @@ private:
     QColor qfSearchColor_;
     VersionChecker manualVersionChecker_;
     UpdateUiController manualUpdateUiController_;
+    AiSettingsWidget* aiSettings_ = nullptr; // #263: the AI provider page
 };
 
 #endif

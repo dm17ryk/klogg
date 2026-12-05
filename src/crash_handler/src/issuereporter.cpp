@@ -174,6 +174,14 @@ void IssueReporter::setInteractive( bool interactive )
     interactiveReports = interactive;
 }
 
+void IssueReporter::installDiagnosticsHooks()
+{
+    cilogg::diagnostics::setExceptionReporter( &IssueReporter::reportException );
+    cilogg::diagnostics::setUserErrorNotifier( []( const QString& message ) {
+        QMessageBox::critical( nullptr, QStringLiteral( "CILogg" ), message, QMessageBox::Close );
+    } );
+}
+
 void IssueReporter::reportException( const cilogg::diagnostics::ReportRequest& request )
 {
     using namespace cilogg::diagnostics;

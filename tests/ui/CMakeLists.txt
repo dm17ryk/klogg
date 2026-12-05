@@ -13,6 +13,7 @@ set(UI_TEST_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/logfiltereddata_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/filewatcher_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/crawlerwidget_test.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/terminalscreenview_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/logviewperformance_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/workbenchbenchmark_test.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/workbenchusability_test.cpp
@@ -34,6 +35,7 @@ set(UI_TEST_SOURCES
 if(NOT APPLE)
     LIST(APPEND UI_TEST_SOURCES  ${CMAKE_CURRENT_SOURCE_DIR}/mainwindow_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/regexlabwindow_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/aiask_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/valuecountswindow_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/workbench_u16_test.cpp)
 endif()

@@ -182,6 +182,16 @@ QString commanderActionToString( CommanderAction action )
         return QStringLiteral( "get_plugin_menus" );
     case CommanderAction::TriggerPluginMenu:
         return QStringLiteral( "trigger_plugin_menu" );
+    case CommanderAction::GetTerminalState:
+        return QStringLiteral( "get_terminal_state" );
+    case CommanderAction::GetTerminalScreen:
+        return QStringLiteral( "get_terminal_screen" );
+    case CommanderAction::SetTerminalMode:
+        return QStringLiteral( "set_terminal_mode" );
+    case CommanderAction::ResizeTerminal:
+        return QStringLiteral( "resize_terminal" );
+    case CommanderAction::SetTerminalAutomationPermission:
+        return QStringLiteral( "set_terminal_automation_permission" );
     case CommanderAction::SetActionsEnabled:
         return QStringLiteral( "set_actions_enabled" );
     case CommanderAction::SetAutoResponsesEnabled:
@@ -209,6 +219,9 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::GetRegexLab: return QStringLiteral( "get_regex_lab" );
     case CommanderAction::SetRegexLab: return QStringLiteral( "set_regex_lab" );
     case CommanderAction::ApplyRegexLabPattern: return QStringLiteral( "apply_regex_lab_pattern" );
+    case CommanderAction::AiAsk: return QStringLiteral( "ai_ask" );
+    case CommanderAction::AiHistory: return QStringLiteral( "ai_history" );
+    case CommanderAction::AiCancel: return QStringLiteral( "ai_cancel" );
     case CommanderAction::ListReports: return QStringLiteral( "list_reports" );
     case CommanderAction::CreateReport: return QStringLiteral( "create_report" );
     case CommanderAction::SplitPane:
@@ -246,6 +259,9 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( lab == "get_regex_lab" ) return CommanderAction::GetRegexLab;
     if ( lab == "set_regex_lab" ) return CommanderAction::SetRegexLab;
     if ( lab == "apply_regex_lab_pattern" ) return CommanderAction::ApplyRegexLabPattern;
+    if ( lab == "ai_ask" ) return CommanderAction::AiAsk;
+    if ( lab == "ai_history" ) return CommanderAction::AiHistory;
+    if ( lab == "ai_cancel" ) return CommanderAction::AiCancel;
     const auto normalized = action.trimmed().toLower();
     if ( normalized == "regex_evaluate" ) return CommanderAction::RegexEvaluate;
     if ( normalized == "get_analysis_job" ) return CommanderAction::GetAnalysisJob;
@@ -268,6 +284,13 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     }
     if ( normalized == "trigger_plugin_menu" ) {
         return CommanderAction::TriggerPluginMenu;
+    }
+    for ( const auto terminalAction :
+          { CommanderAction::GetTerminalState, CommanderAction::GetTerminalScreen,
+            CommanderAction::SetTerminalMode, CommanderAction::ResizeTerminal,
+            CommanderAction::SetTerminalAutomationPermission } ) {
+        if ( normalized == commanderActionToString( terminalAction ) )
+            return terminalAction;
     }
     if ( normalized == "list_reports" ) { return CommanderAction::ListReports; }
     if ( normalized == "create_report" ) { return CommanderAction::CreateReport; }
@@ -533,7 +556,9 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::GetAnalysisResults || action == CommanderAction::CancelAnalysisJob
         || action == CommanderAction::ReleaseAnalysisJob
         || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
-        || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern;
+        || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
+        || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory
+        || action == CommanderAction::AiCancel;
 }
 
 std::optional<AnalysisSource> AnalysisSource::parse( const QString& text, QString* errorMessage )
@@ -598,6 +623,149 @@ bool isCommanderPaneAction( CommanderAction action )
     return action == CommanderAction::SplitPane || action == CommanderAction::FocusPane
            || action == CommanderAction::ClosePane || action == CommanderAction::MergePanes
            || action == CommanderAction::MoveTab;
+}
+
+bool isCommanderTerminalAction( CommanderAction action )
+{
+    return action == CommanderAction::GetTerminalState
+           || action == CommanderAction::GetTerminalScreen
+           || action == CommanderAction::SetTerminalMode
+           || action == CommanderAction::ResizeTerminal
+           || action == CommanderAction::SetTerminalAutomationPermission;
+}
+
+QVariantMap commanderTerminalFieldsToVariantMap( const CommanderTerminalFields& fields )
+{
+    QVariantMap map;
+    if ( !fields.mode.isEmpty() )
+        map.insert( QStringLiteral( "mode" ), fields.mode );
+    if ( !fields.endpointId.isEmpty() )
+        map.insert( QStringLiteral( "endpoint_id" ), fields.endpointId );
+    if ( fields.connectionGeneration )
+        map.insert( QStringLiteral( "connection_generation" ),
+                    QString::number( *fields.connectionGeneration ) );
+    if ( !fields.attachmentId.isEmpty() )
+        map.insert( QStringLiteral( "attachment_id" ), fields.attachmentId );
+    if ( fields.revision )
+        map.insert( QStringLiteral( "revision" ), QString::number( *fields.revision ) );
+    if ( fields.firstCell )
+        map.insert( QStringLiteral( "first_cell" ), *fields.firstCell );
+    if ( fields.cellCount )
+        map.insert( QStringLiteral( "cell_count" ), *fields.cellCount );
+    if ( fields.columns )
+        map.insert( QStringLiteral( "columns" ), *fields.columns );
+    if ( fields.rows )
+        map.insert( QStringLiteral( "rows" ), *fields.rows );
+    return map;
+}
+
+namespace {
+// A decimal string of an unsigned 64-bit value; JSON numbers are refused because they lose
+// precision above 2^53.
+std::optional<quint64> parseTerminalIdentifier( const QVariant& value )
+{
+    if ( value.userType() != QMetaType::QString )
+        return std::nullopt;
+    const auto text = value.toString();
+    if ( text.isEmpty() || text.size() > 20 )
+        return std::nullopt;
+    for ( const auto character : text ) {
+        if ( character < QLatin1Char( '0' ) || character > QLatin1Char( '9' ) )
+            return std::nullopt;
+    }
+    bool ok = false;
+    const auto parsed = text.toULongLong( &ok );
+    if ( !ok )
+        return std::nullopt;
+    return parsed;
+}
+// A whole number in 0..maximum: an integer value, or a JSON number without a fraction.
+std::optional<int> parseTerminalCount( const QVariant& value, int maximum )
+{
+    const auto type = value.userType();
+    if ( type == QMetaType::Int || type == QMetaType::LongLong || type == QMetaType::UInt
+         || type == QMetaType::ULongLong ) {
+        bool ok = false;
+        const auto parsed = value.toLongLong( &ok );
+        if ( ok && parsed >= 0 && parsed <= maximum )
+            return int( parsed );
+        return std::nullopt;
+    }
+    if ( type == QMetaType::Double ) {
+        const auto parsed = value.toDouble();
+        if ( parsed >= 0 && parsed <= maximum && parsed == double( qint64( parsed ) ) )
+            return int( parsed );
+    }
+    return std::nullopt;
+}
+} // namespace
+
+std::optional<CommanderTerminalFields>
+commanderTerminalFieldsFromVariantMap( const QVariantMap& map, QString* errorMessage )
+{
+    static const QStringList known
+        = { QStringLiteral( "mode" ),       QStringLiteral( "endpoint_id" ),
+            QStringLiteral( "connection_generation" ),
+            QStringLiteral( "attachment_id" ), QStringLiteral( "revision" ),
+            QStringLiteral( "first_cell" ), QStringLiteral( "cell_count" ),
+            QStringLiteral( "columns" ),    QStringLiteral( "rows" ) };
+    const auto fail = [ errorMessage ]( const QString& message ) {
+        if ( errorMessage )
+            *errorMessage = message;
+        return std::optional<CommanderTerminalFields>{};
+    };
+    for ( auto it = map.cbegin(); it != map.cend(); ++it ) {
+        if ( !known.contains( it.key() ) )
+            return fail( QStringLiteral( "Unknown terminal field %1." ).arg( it.key() ) );
+    }
+    CommanderTerminalFields fields;
+    const auto text = [ &map ]( const char* key, QString* target ) {
+        const auto value = map.value( QLatin1String( key ) );
+        if ( !value.isValid() )
+            return true;
+        if ( value.userType() != QMetaType::QString || value.toString().size() > 256 )
+            return false;
+        *target = value.toString().trimmed();
+        return true;
+    };
+    if ( !text( "mode", &fields.mode ) || !text( "endpoint_id", &fields.endpointId )
+         || !text( "attachment_id", &fields.attachmentId ) )
+        return fail(
+            QStringLiteral( "Terminal mode, endpoint_id and attachment_id must be strings." ) );
+    fields.mode = fields.mode.toLower();
+    struct Identifier {
+        const char* key;
+        std::optional<quint64>* target;
+    };
+    for ( const auto& identifier : { Identifier{ "connection_generation", &fields.connectionGeneration },
+                                     Identifier{ "revision", &fields.revision } } ) {
+        const auto value = map.value( QLatin1String( identifier.key ) );
+        if ( !value.isValid() )
+            continue;
+        *identifier.target = parseTerminalIdentifier( value );
+        if ( !*identifier.target )
+            return fail( QStringLiteral( "Terminal %1 must be a decimal string." )
+                             .arg( QLatin1String( identifier.key ) ) );
+    }
+    struct Count {
+        const char* key;
+        std::optional<int>* target;
+        int maximum;
+    };
+    for ( const auto& count : { Count{ "first_cell", &fields.firstCell, 1000 * 500 },
+                                Count{ "cell_count", &fields.cellCount, 16384 },
+                                Count{ "columns", &fields.columns, 1000 },
+                                Count{ "rows", &fields.rows, 500 } } ) {
+        const auto value = map.value( QLatin1String( count.key ) );
+        if ( !value.isValid() )
+            continue;
+        *count.target = parseTerminalCount( value, count.maximum );
+        if ( !*count.target )
+            return fail( QStringLiteral( "Terminal %1 must be a whole number from 0 to %2." )
+                             .arg( QLatin1String( count.key ) )
+                             .arg( count.maximum ) );
+    }
+    return fields;
 }
 
 QString commanderCliOrigin()
@@ -685,6 +853,10 @@ QVariantMap commanderRequestToVariantMap( const CommanderRequest& request )
     }
     if ( !request.paneTabs.isEmpty() ) {
         map.insert( QStringLiteral( "paneTabs" ), request.paneTabs );
+    }
+    if ( !request.terminal.isEmpty() ) {
+        map.insert( QStringLiteral( "terminal" ),
+                    commanderTerminalFieldsToVariantMap( request.terminal ) );
     }
     if ( request.filterIndex ) {
         map.insert( QStringLiteral( "filterIndex" ), *request.filterIndex );
@@ -967,6 +1139,21 @@ std::optional<CommanderRequest> commanderRequestFromVariantMap( const QVariantMa
             return std::nullopt;
         }
         request.tabIndex = value;
+    }
+
+    if ( map.contains( QStringLiteral( "terminal" ) ) ) {
+        const auto value = map.value( QStringLiteral( "terminal" ) );
+        if ( value.userType() != QMetaType::QVariantMap ) {
+            setError( errorMessage, QStringLiteral( "The terminal fields must be an object." ) );
+            return std::nullopt;
+        }
+        QString terminalError;
+        const auto fields = commanderTerminalFieldsFromVariantMap( value.toMap(), &terminalError );
+        if ( !fields ) {
+            setError( errorMessage, terminalError );
+            return std::nullopt;
+        }
+        request.terminal = *fields;
     }
 
     request.paneId = map.value( QStringLiteral( "paneId" ) ).toString().trimmed();

@@ -480,10 +480,11 @@ void writeCliPayload( const QVariantMap& payload, bool pretty = false )
     writeCliBytes( bytes, false, true );
 }
 
-// A failed analysis command prints its payload; so does a refused U15 source (its reason).
+// A failed analysis or terminal command prints its payload (a terminal failure carries its stable
+// reason and the current state); so does a refused U15 source (its reason).
 bool printsFailurePayload( const CommanderRequest& request, const CommanderResult& result )
 {
-    return isCommanderAnalysisAction( request.action )
+    return isCommanderAnalysisAction( request.action ) || isCommanderTerminalAction( request.action )
            || ( commanderActionAcceptsSource( request.action )
                 && result.payload.contains( QStringLiteral( "reason" ) ) );
 }
@@ -618,7 +619,7 @@ int main( int argc, char* argv[] )
     setApplicationAttributes( config.enableQtHighDpi(), config.scaleFactorRounding() );
 
     KloggApp app( argc, argv );
-
+    IssueReporter::installDiagnosticsHooks();
 
     MainWindow::installLanguage( config.language() );
     CliParameters parameters( app );

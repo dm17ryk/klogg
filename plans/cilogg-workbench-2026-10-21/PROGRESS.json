@@ -1666,7 +1666,9 @@
         {
           "id": "F01g",
           "status": "implemented_pending_gates",
-          "integrationState": "open_pr",
+          "integrationState": "merged",
+          "commit": "be0054b48f6836ff08a156fa787c625850091f65",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/302",
           "base": "46e10161fb8f444dabcf026d49ae4b1df78de858",
           "branch": "AgentK/f01g-query-spec",
           "scope": "Versioned QuerySpec envelope (stages with stable IDs, kinds, input field IDs, typed outputs, FieldValue literals, bounded scalar parameters; Limit/Top count) with queryHash, and DatasetDescriptor / DatasetPage value types with completion rules, schema-checked rows, revision-bound cursors and checkPageCursor; strict v1 codecs",
@@ -1681,6 +1683,27 @@
             "No producer or transport publishes these shapes yet: describe_dataset / typed get_analysis_results GUI/CLI/MCP parity (F01h) and AnalysisDatasetService paging (F07) remain.",
             "The formal wire schema (schemas/cilogg-dataset-v1.schema.json, F01f, merged) does not describe queryspec/descriptor/page yet; extending it is a follow-up slice.",
             "Lineage handles on rows are left to F10."
+          ]
+        },
+        {
+          "id": "F01h1",
+          "status": "implemented_pending_gates",
+          "integrationState": "open_pr",
+          "base": "be0054b48f6836ff08a156fa787c625850091f65",
+          "branch": "AgentK/f01h1-capture-dataset",
+          "scope": "Pure capture-dataset adapter translating retained AnalysisJobService regex-capture result pages into the F01g DatasetDescriptor / DatasetPage (physicalLine, matched, up to 7 typed captures), with opt-in typed get_analysis_results and a new describe_dataset on the direct path",
+          "rulings": [
+            "Typed output is opt-in through the request member 'dataset'; without it the untyped get_analysis_results output is byte-for-byte unchanged.",
+            "One dataset row per retained physical line, taking the first match of the chosen subpattern; physicalLine is the row's lineNumber, never a table index; row IDs are absolute retained-row positions.",
+            "datasetRevision is a documented constant 1 until F11 live epochs; the typed cursor token is <service cursor>|<selection hash>, bound to the revision stamp and to the capture selection (stale_cursor / invalid_cursor).",
+            "Conversion failures and over-long values become Invalid with the cut raw lexeme and reason; at most 7 captures so one row always fits; typed pages are split while they exceed the F01g unit budget or an 8 MiB - 64 KiB JSON byte bound.",
+            "Value-count jobs give unsupported_dataset_kind; expired jobs give job_expired, never an empty dataset."
+          ],
+          "localVerification": "Scratch clang build of the adapter and F01g sources: 35 cases, 3582 assertions (capturedataset 17 cases, 504 assertions); clang -fsyntax-only (-Wshadow-all -Wconversion -Wsign-conversion -Wshorten-64-to-32) and GCC 13.2 (-Wdangling-reference) checks clean on every changed translation unit. Three independent local review rounds (3, 4 and 5 findings: cursor-selection binding, page blocking, selection errors, a status/results race, error paths, lexeme-cut and byte-estimate tests, a JSON byte bound, a zero page count, duplicate group names) all fixed before the first push. MSVC build and the direct-path UI tests pending a build slot.",
+          "limitations": [
+            "CLI, commander and MCP wiring plus byte-for-byte direct/CLI/MCP parity are F01h2.",
+            "Selection errors (unknown subpattern or capture group) surface when a row exercises them: the job status does not expose the compiled pattern's group names.",
+            "Rows carry physical line numbers but no byte offsets (provenance is not in the retained rows)."
           ]
         }
       ]
@@ -3106,7 +3129,7 @@
             },
             {
               "id": "UT02a2",
-              "status": "in_review",
+              "status": "completed",
               "scope": "Attach to the checked serial owner (bounded RX bridge, StreamSession state/page/resize).",
               "issue": "https://github.com/dm17ryk/klogg/issues/273",
               "evidence": [
@@ -3114,12 +3137,30 @@
                 "../../tests/unit/streamsession_terminal_test.cpp",
                 "../../tests/packaging/test_shared_serial_writer_gate.py"
               ],
-              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: 8 [terminal][UT02a][serial] cases RED with the worker attachment disabled (8/8 failed at the attach wait), then GREEN; with all [serial] and [D01c-owner] cases 73 pass; full unit suite 729 cases and UI suite 375 cases pass; gate script tests 11 pass (3 new RED first); terminal tests 47 pass."
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: 8 [terminal][UT02a][serial] cases RED with the worker attachment disabled (8/8 failed at the attach wait), then GREEN; with all [serial] and [D01c-owner] cases 73 pass; full unit suite 729 cases and UI suite 375 cases pass; gate script tests 11 pass (3 new RED first); terminal tests 47 pass.",
+              "integrationState": "merged",
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/281",
+              "testedHead": "234609136197876011f0d4168578cf49bc32f59d",
+              "mergeCommit": "069ae1d3e4322c3f8897461ba9ff7e982d9b0714",
+              "review": "Independent fresh-context review of 5feba41 (2 P2 fixed: raw RX admitted before the capture write; multi-delivery and stale-notice tests) and Codex (page fencing by attachment id fixed); Codex clean on the merged head.",
+              "ci": "28/28 jobs green including Mac arm64; the flags-ON gate timed out an existing D01c backpressure test on attempt 1 (issue https://github.com/dm17ryk/klogg/issues/283) and passed on re-run."
             },
             {
               "id": "UT02a3",
-              "status": "planned",
-              "scope": "Same-window read-only screen and the five terminal operations across GUI/CLI/native MCP/Python."
+              "status": "in_review",
+              "scope": "Same-window read-only screen and the five terminal operations across GUI/CLI/native MCP/Python.",
+              "issue": "https://github.com/dm17ryk/klogg/issues/273",
+              "evidence": [
+                "../../docs/workbench/ut02a-terminal-attachment.md",
+                "../../tests/unit/terminalcommands_test.cpp",
+                "../../tests/ui/terminalscreenview_test.cpp",
+                "../../tests/mcp/workbench_terminal.py"
+              ],
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: cilogg_tests [UT02a],[commander] 65 cases and cilogg_itests [UT02a] 3 GUI cases pass on a fake serial port (offscreen); full unit suite 729 and UI suite 375 cases passed before the latest master merge; tests/mcp parity unit tests pass. The CLI/native-MCP/Python parity case runs in CI (G03 and UT02 tasks).",
+              "limitations": [
+                "Native GUI focus, IME and installed-package acceptance are not run (offscreen only).",
+                "Typing, replies, canonical raw events and the derived transcript remain later work (UT03, formal UT02)."
+              ]
             }
           ]
         }

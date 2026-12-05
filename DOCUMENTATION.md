@@ -133,6 +133,14 @@ as `version` 5.
 Pause communication to release a port temporarily, then resume the same capture
 tab. CLI equivalents are `pause_comm` and `play_comm`; a running GUI is required.
 
+Experimental builds with the terminal option add **View > Terminal inspection** (also on the
+toolbar): the serial tab shows a read-only terminal screen of the bytes it receives, including
+prompts without a newline, in place of its log. Switch back at any time; the log, search and
+history are unchanged. Nothing typed in the screen is sent, and the device's queries are not
+answered (the status line counts them). **Allow automation to control terminal display** lets
+CLI, MCP and Python switch or resize that screen until the connection ends. See
+[MCP coverage](MCP.md#read-only-terminal-inspection-experimental).
+
 ### Live sources and plugins
 
 Open **Plugins → Manage Plugins…** to configure the bundled **ADB Logcat** and
@@ -178,6 +186,59 @@ of any window, a file, or all open tabs. See
 - [Highlight rules](#using-highlighters) and [quick color labels](#color-labels)
 - [Scratchpad transformations](#scratchpad)
 - [Analysis commands and result paging](docs/analysis-commands.md)
+
+### Ask AI
+
+Ask an AI model about what you see: *"summarise this tab"*, *"why did the connection drop
+at 22:58?"*, *"what is this message?"*. Ask AI appears only after you choose a provider in
+[Settings > AI](#ai); with the provider *Off* there is no menu entry and nothing is ever sent.
+
+Right-click selected lines and choose **Ask AI about selected lines...**, or open
+**Tools > Ask AI**. Pick what the question is about:
+
+*   **Selected lines** of the main or a filtered view
+*   **Visible lines** of the main view
+*   **Whole tab**
+*   **Search results** (the lines that matched the current search)
+
+**Preview** shows exactly what would be sent before anything leaves CILogg: the tab, how many
+of the scope's lines are included, the size in bytes, what was redacted, the provider, and the
+full text with line numbers. **Send** is the only way to send it.
+
+Privacy:
+
+*   **Redaction runs first.** IPv4/IPv6 and MAC addresses, ICCID, IMEI, phone numbers,
+    e-mail addresses and secrets (`password=`, `token=`, `api_key=`, `Bearer ...`) are replaced
+    by placeholders such as `<IP>` or `<SECRET>`. Choose the rules and add your own regular
+    expressions in Settings > AI > What Ask AI sends.
+*   **Size cap.** A scope larger than the cap (default 200 KB) is cut at the cap; the preview
+    and the answer say *partial* and which lines were sent.
+*   **Never send this tab.** Tick it in the Ask AI panel and the tab is refused until you untick
+    it (kept with the session).
+*   With a local endpoint provider and private mode, requests never leave the PC.
+
+The answer cites the lines it relies on, e.g. `[L42]`; click a citation to jump to that line.
+Every question is kept in the panel's history with its scope, redaction profile, provider,
+model, answer and cited lines, so you can read it again later without another request. Ask AI
+never changes the log.
+
+The same operations are commands, so scripts and MCP clients do exactly what the panel does:
+
+| Command | JSON (`--analysis-json` / `--json-file`, MCP `analysis_json`) | Result |
+|---|---|---|
+| `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (`true` or `false`, default `false`), `digest` (required with `send`) | Without `send`: the preview, including `text` and its `digest`. With `send` and the preview's `digest`: the history `id` (state `running`). |
+| `ai_history` | optional `id`, or `limit` (1-200) | One `entry`, or `entries` newest first |
+| `ai_cancel` | `id` | Cancels a running ask |
+
+A send always follows a preview: pass the preview's `digest`, and the send is refused
+(`preview_changed`) if the lines, the redaction or the provider changed since. A send without a
+digest is refused (`digest_required`).
+
+```
+cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab"}'
+cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true,"digest":"<digest>"}'
+cilogg command --action ai_history --analysis-json '{"id":"<id>"}'
+```
 
 <a name="plugin-repositories-guide"></a>
 
@@ -997,6 +1058,45 @@ In case there is an issue with *CILogg*, logging can be enabled with
 a desired level of verbosity. Log files are saved to a temporary directory.
 A log level of 4 or 5 is usually enough. Enabling logging can slow down 
 regular expressions search.
+
+### AI
+
+AI assistance is optional and **off by default**. With the provider set to
+*Off*, *CILogg* never contacts a model and behaves exactly as without the
+feature. Features that use a provider show what they will send and how much,
+and send nothing until you press Send.
+
+Providers, local first: *CILogg* is meant to analyse logs with a model running
+on your own PC, so the logs never leave it.
+
+*   **Local endpoint.** Any engine on your PC that speaks the OpenAI
+    (`/v1/chat/completions`) or Anthropic (`/v1/messages`) protocol, for example
+    colibri (`coli serve`, default `http://127.0.0.1:8000`), llama.cpp
+    `llama-server` (`http://127.0.0.1:8080`), Ollama (`http://127.0.0.1:11434`)
+    or LM Studio (`http://127.0.0.1:1234`). Enter the base URL (with or without
+    `/v1`), the protocol, the model id and, only if the server needs one, a key.
+    Tick *tool calling* if the engine supports it and *typed decisions* if it
+    serves colibri's `/v1/systemone`; without it, decisions are asked through a
+    normal prompt.
+*   **Cloud: Anthropic API**, an option when no local model is available. Enter
+    the model id (default `claude-opus-5-5`) and your own API key.
+
+**Private mode** (on by default) refuses every address that is not this PC
+(`localhost`, `127.0.0.1`, `::1`), the cloud provider included, so nothing can
+leave the machine. Turn it off to use the cloud provider or a model server on
+another computer. The page shows *Local only* or the host that will receive
+data.
+
+Keys are kept in the operating system credential store (Windows Credential
+Manager, macOS Keychain, Secret Service or KWallet), never in the settings
+file. A key belongs to the address it was entered for: after you change the
+address, enter the key again (the old key is never sent to the new address).
+If no credential store is available, a key is kept only until *CILogg*
+exits. The credential store is opened only for an address you stored a key
+for, so a local endpoint without a key never asks for a keychain or wallet. *Forget stored key* removes it. *Test connection* sends the one-line
+prompt "Reply with the single word OK." and shows the answer or the error.
+
+The timeout and the longest answer (in tokens) apply to every request.
 
 ## Crash reporting
 
