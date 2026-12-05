@@ -3,6 +3,9 @@
 The private host is configured with a local endpoint provider that points at a loopback
 OpenAI-compatible server started here, so the real HTTP provider runs and the exact request body
 can be checked: redaction happens before anything is sent.
+
+#311 local setup help: both transports report the same detection, which finds that server (the
+configured address) with its model, and its probes send no log data.
 """
 
 import json
@@ -14,7 +17,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from workbench_contracts import ParityError, compare_json
 
 LOG = logging.getLogger("workbench.ai")
-OPERATIONS = ("open_file", "close_tab", "get_info", "ai_ask", "ai_history", "ai_cancel")
+OPERATIONS = ("open_file", "close_tab", "get_info", "ai_ask", "ai_history", "ai_cancel",
+              "ai_detect_local")
 ANSWER = "The connection to the server failed at [L2]; the next line [L3] is a retry."
 SECRET_IP = "192.168.7.20"
 
@@ -22,12 +26,33 @@ SECRET_IP = "192.168.7.20"
 class _Endpoint:
     server = None
     requests = []
+    probes = []  # requests other than a chat completion (the local setup detection)
 
 
 class _Handler(BaseHTTPRequestHandler):
+    def _reply(self, status, reply):
+        data = json.dumps(reply).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):  # noqa: N802 - http.server API
+        _Endpoint.probes.append({"method": "GET", "path": self.path})
+        if self.path == "/v1/models":
+            self._reply(200, {"object": "list",
+                              "data": [{"id": "fake-model", "object": "model"}]})
+        else:
+            self._reply(404, {"error": "not found"})
+
     def do_POST(self):  # noqa: N802 - http.server API
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path != "/v1/chat/completions":
+            _Endpoint.probes.append({"method": "POST", "path": self.path, "body": body})
+            self._reply(404, {"error": "not found"})
+            return
         _Endpoint.requests.append({"path": self.path, "body": body})
         reply = {
             "model": body.get("model", ""),
@@ -35,12 +60,7 @@ class _Handler(BaseHTTPRequestHandler):
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 10},
         }
-        data = json.dumps(reply).encode("utf-8")
-        self.send_response(200 if self.path == "/v1/chat/completions" else 404)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        self._reply(200, reply)
 
     def log_message(self, *arguments):
         LOG.debug("endpoint %s", arguments)
@@ -155,7 +175,44 @@ def exercise_ai(cli, command, catalog, artifacts):
                                   success=False)
             if refused.get("reason") != "not_running":
                 raise ParityError(f"ai_cancel_refusal: {transport} {refused}")
+        detected = _exercise_detect_local(cli, command)
         return {"id": "ai-ask", "passed": True, "citedLines": entry["citedLines"],
-                "sentLines": through_cli["sentLines"], "bytes": through_cli["bytes"]}
+                "sentLines": through_cli["sentLines"], "bytes": through_cli["bytes"],
+                "detectedServers": len(detected["servers"])}
     finally:
         command("close_tab", {"tab_id": tab})
+
+
+def _exercise_detect_local(cli, command):
+    """#311: one detection, read through both transports; it finds the configured endpoint."""
+    started = cli("ai_detect_local", "--analysis-json", json.dumps({"refresh": True}))
+    if started["state"] not in ("running", "done"):
+        raise ParityError(f"ai_detect_not_started: {started}")
+    deadline = time.monotonic() + 30
+    while True:
+        through_mcp = command("ai_detect_local", {})
+        if through_mcp["state"] == "done":
+            break
+        if time.monotonic() > deadline:
+            raise ParityError("ai_detect_timeout")
+        time.sleep(0.05)
+    # A finished detection is reported, not repeated, until refresh asks for a new one.
+    through_cli = cli("ai_detect_local")
+    compare_json(through_mcp, through_cli, "$.detect")
+    if through_cli["started"]:
+        raise ParityError("ai_detect_restarted")
+
+    base_url = f"http://127.0.0.1:{_Endpoint.server.server_address[1]}"
+    found = [s for s in through_cli["servers"] if s["baseUrl"] == base_url]
+    if not found:
+        raise ParityError(f"ai_detect_missing_endpoint: {through_cli['servers']}")
+    server = found[0]
+    compare_json("fake-model", server["suggestedModel"], "$.suggestedModel")
+    compare_json(False, server["identified"], "$.identified")
+    if through_cli["machine"]["ramBytes"] <= 0:
+        raise ParityError(f"ai_detect_machine: {through_cli['machine']}")
+    # Detection reads model lists and asks one empty question set; nothing else is sent.
+    for probe in _Endpoint.probes:
+        if probe["method"] == "POST" and (probe["path"] != "/v1/systemone" or probe["body"]):
+            raise ParityError(f"ai_detect_sent_data: {probe}")
+    return through_cli

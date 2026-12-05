@@ -1,11 +1,13 @@
 # AI provider layer (#263 step 1): cloud (Anthropic API) and local endpoint providers, off by default;
-# Ask AI (#261): scope, redaction, size cap, citations and history.
+# Ask AI (#261): scope, redaction, size cap, citations and history;
+# local setup help (#311): local server detection, machine recommendation, speed test.
 add_library(klogg_ai STATIC
   include/aiprovider.h src/aiprovider.cpp
   include/aihttpprovider.h src/aihttpprovider.cpp
   include/aifakeprovider.h src/aifakeprovider.cpp
   include/aisettings.h src/aisettings.cpp
   include/aiask.h src/aiask.cpp
+  include/ailocalsetup.h src/ailocalsetup.cpp src/aimodelcatalog.cpp src/aimachineinfo.cpp
   include/aiservice.h src/aiservice.cpp)
 set_target_properties(klogg_ai PROPERTIES AUTOMOC ON)
 target_include_directories(klogg_ai PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

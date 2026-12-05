@@ -16,9 +16,13 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
+class QTreeWidget;
+class QVBoxLayout;
 
 // The "AI" page of the preferences (#263 step 1): provider Off / Local endpoint / Cloud, private
-// mode, the endpoint and model, the API key (OS credential store) and a connection test.
+// mode, the endpoint and model, the API key (OS credential store) and a connection test that
+// reports the answer time and speed. Local setup help (#311): find a server already running on
+// this PC, use it, and see which models suit the machine.
 class AiSettingsWidget : public QWidget {
     Q_OBJECT
 public:
@@ -46,6 +50,8 @@ public:
 
     QString statusText() const;
     QString testResultText() const;
+    QString localSetupText() const;
+    QString machineText() const;
 
 Q_SIGNALS:
     void testFinished( bool ok );
@@ -59,6 +65,11 @@ private:
     // Settings that a running test uses changed: its result is dropped.
     void invalidateTest();
     void forgetKey();
+    void buildLocalSetup( QVBoxLayout* layout );
+    void findLocalServers();
+    void showLocalSetup();
+    void showDetectedModels();
+    void useDetectedServer();
     QLineEdit* keyEditFor( cilogg::ai::ProviderKind kind ) const;
 
     std::shared_ptr<cilogg::ai::AiKeyStore> keyStore_;
@@ -94,4 +105,11 @@ private:
     std::vector<std::pair<cilogg::ai::RedactionRule, QCheckBox*>> builtInRules_;
     QPlainTextEdit* customRulesEdit_ = nullptr;
     QLabel* customRulesStatus_ = nullptr;
+    QGroupBox* localSetupGroup_ = nullptr;
+    QPushButton* findLocalButton_ = nullptr;
+    QLabel* localSetupStatus_ = nullptr;
+    QTreeWidget* localServersList_ = nullptr;
+    QComboBox* detectedModelBox_ = nullptr;
+    QPushButton* useServerButton_ = nullptr;
+    QLabel* machineLabel_ = nullptr;
 };
