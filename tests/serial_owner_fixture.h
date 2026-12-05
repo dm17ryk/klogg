@@ -7,6 +7,7 @@
 #include <QTest>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <deque>
 #include <future>
@@ -180,6 +181,10 @@ struct OwnerFixture {
             settings.logTransmits = true;
         }
         session = std::make_unique<StreamSession>( settings );
+        // Real-clock tests are not about the 1 s write deadline: on a stalled CI runner their
+        // writes outlived it and were dropped (#283). Tests that inject a writer clock get the
+        // production budget back (StreamSessionTestAccess::clock).
+        StreamSessionTestAccess::writeBudget( *session, std::chrono::seconds( 60 ) );
         StreamSessionTestAccess::setOwnerFixture(
             *session, *registry, [ state = port ]( SerialCaptureSettings workerSettings ) {
                 auto* worker = new SerialCaptureWorker( std::move( workerSettings ) );
