@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -532,7 +533,57 @@ TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says
                     = QLatin1String( mode ) == QLatin1String( "throw" ) ? 0xE06D7363u : 0xC0000005u;
                 CHECK( dumpExceptionCode( dump ) == expectedCode );
             }
+            // #304: how long each attempt took.
+            CHECK( text.contains( "dump attempt times: " ) );
         }
+    }
+}
+
+TEST_CASE( "A snapshot dump that does not return in time still leaves the record and ends",
+           "[diagnostics]" )
+{
+    // #304: on Windows CI the snapshot attempt once never returned, and the crashed process waited
+    // for it for minutes, with no record. The fixture makes it stall in a stage for good; its
+    // bound (2 s here) ends the attempt, the record says where it stalled, and the process ends.
+    for ( const auto* stage : { "capture", "dump" } ) {
+        INFO( "stalls in " << stage );
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        const auto folder = dir.filePath( "crashes" );
+        QProcess process;
+        process.setWorkingDirectory( dir.path() );
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", "2" );
+        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", stage );
+        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", "2000" );
+        process.setProcessEnvironment( environment );
+        QElapsedTimer elapsed;
+        elapsed.start();
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ), { folder, "segv" } );
+        REQUIRE( process.waitForFinished( 60000 ) );
+        // The bound, not the 5 minutes the crashed thread would wait for the dump.
+        CHECK( elapsed.elapsed() < 30000 );
+        const auto records
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
+        REQUIRE( records.size() == 1 );
+        const auto text = readText( QDir( folder ).filePath( records.front() ) );
+        INFO( text.toStdString() );
+        CHECK( text.contains( QStringLiteral( "dump result: failed (errors: 0xe0000232 0xe0000232 "
+                                              "0x00000102; snapshot timed out in %1)" )
+                                  .arg( QLatin1String( stage ) ) ) );
+        CHECK( text.contains( "dump attempt times: " ) );
+        // Said before the snapshot, in case the process never gets further.
+        CHECK( text.contains( "dump snapshot: started" ) );
+        // The partial dump of the stalled attempt goes with the process (its last handle closes as
+        // the process ends: give the file system a moment).
+        const auto dumpsLeft = [ &folder ] {
+            return QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+        };
+        QElapsedTimer cleanup;
+        cleanup.start();
+        while ( !dumpsLeft().isEmpty() && cleanup.elapsed() < 5000 )
+            std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+        CHECK( dumpsLeft().isEmpty() );
     }
 }
 #endif
