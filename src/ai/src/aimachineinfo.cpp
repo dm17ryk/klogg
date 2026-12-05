@@ -33,7 +33,9 @@ void detectWindows( MachineInfo& info )
         info.ramBytes = memory.ullTotalPhys;
     }
     // DXGI is loaded only here: a machine without it (or a stripped-down Windows) still starts.
-    const auto dxgi = LoadLibraryW( L"dxgi.dll" );
+    // From System32 only: never a dxgi.dll planted next to the executable or in the current
+    // directory.
+    const auto dxgi = LoadLibraryExW( L"dxgi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32 );
     if ( !dxgi ) {
         return;
     }
@@ -46,8 +48,12 @@ void detectWindows( MachineInfo& info )
         = { 0x770aae78, 0xf26f, 0x4dba, { 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87 } };
     IDXGIFactory1* factory = nullptr;
     if ( create && SUCCEEDED( create( FactoryId, reinterpret_cast<void**>( &factory ) ) ) ) {
-        IDXGIAdapter1* adapter = nullptr;
-        for ( UINT index = 0; factory->EnumAdapters1( index, &adapter ) != DXGI_ERROR_NOT_FOUND; ++index ) {
+        // Ends at the last adapter (DXGI_ERROR_NOT_FOUND) or at any other failure.
+        for ( UINT index = 0;; ++index ) {
+            IDXGIAdapter1* adapter = nullptr;
+            if ( FAILED( factory->EnumAdapters1( index, &adapter ) ) || !adapter ) {
+                break;
+            }
             DXGI_ADAPTER_DESC1 description{};
             if ( SUCCEEDED( adapter->GetDesc1( &description ) )
                  && !( description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE )

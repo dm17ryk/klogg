@@ -411,12 +411,13 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
             if ( server.identified ) {
                 return;
             }
-            // colibri serves typed decisions; an empty question set is refused without running
-            // the model, and another server answers 404 (or 405) for the unknown path.
+            // colibri serves typed decisions: it refuses an empty question set as invalid (400 or
+            // 422) without running the model. Any other answer (404, 405, an auth error, a
+            // redirect, a catch-all 200) is not taken as colibri.
             request( at( QStringLiteral( "/v1/systemone" ) ), true,
                      [ run, index ]( int status, const QByteArray& ) {
                          auto& colibri = *run->targets[ index ].server;
-                         if ( status != 0 && status != 404 && status != 405 && status != 501 ) {
+                         if ( status == 400 || status == 422 ) {
                              colibri.engineId = QStringLiteral( "colibri" );
                              colibri.identified = true;
                              colibri.decide = true;
