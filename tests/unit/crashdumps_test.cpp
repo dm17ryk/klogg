@@ -476,7 +476,10 @@ quint32 dumpExceptionCode( const QString& path )
 }
 } // namespace
 
-TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says why", "[diagnostics]" )
+// [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of
+// their own (cilogg_tests_crashdumps), with their own time budget (#307).
+TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says why",
+           "[diagnostics][crashdumps]" )
 {
     // #232: an in-process MiniDumpWriteDump failed on Windows CI for an uncaught exception, and the
     // record said only "failed". The fixture makes the first attempts fail on purpose.
@@ -544,11 +547,11 @@ TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says
 }
 
 TEST_CASE( "A snapshot dump that does not return in time still leaves the record and ends",
-           "[diagnostics]" )
+           "[diagnostics][crashdumps]" )
 {
     // #304: on Windows CI the snapshot attempt once never returned, and the crashed process waited
     // for it for minutes, with no record. The fixture makes it stall in a stage for good; its
-    // bound (10 s here) ends the attempt, the record says where it stalled, and the process ends.
+    // bound (2 s here, 10 s where a dump is written first) ends the attempt, the record says where it stalled, and the process ends.
     // A stall in freeing the snapshot comes after the dump is complete: that dump is kept.
     for ( const auto* stage : { "capture", "dump", "free" } ) {
         INFO( "stalls in " << stage );
@@ -561,9 +564,10 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", "2" );
         environment.insert( "CILOGG_TEST_MINIDUMP_STALL", stage );
-        // Long enough for a real snapshot dump on a busy runner (the "free" case writes one first),
-        // far below the crashed thread's 5 minutes.
-        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", "10000" );
+        // The "free" case writes a real snapshot dump first: long enough for one on a busy runner.
+        // The others stall before any dump, so a short bound keeps the suite's time down (#307 CI).
+        const int boundMs = complete ? 10000 : 2000;
+        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( boundMs ) );
         process.setProcessEnvironment( environment );
         QElapsedTimer elapsed;
         elapsed.start();
@@ -583,11 +587,11 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
             CHECK( text.contains( QStringLiteral( "dump result: failed (errors: 0xe0000232 "
                                                   "0xe0000232 0x00000102; snapshot timed out in %1)" )
                                       .arg( QLatin1String( stage ) ) ) );
-        // Three attempts; the snapshot's took the bound (10 s, give or take the scheduler).
+        // Three attempts; the snapshot's took the bound (give or take the scheduler).
         const auto times = QRegularExpression( "dump attempt times: (\\d+) ms (\\d+) ms (\\d+) ms\\n" )
                                .match( text );
         REQUIRE( times.hasMatch() );
-        CHECK( times.captured( 3 ).toInt() >= 9900 );
+        CHECK( times.captured( 3 ).toInt() >= boundMs - 100 );
         // Said before the snapshot, in case the process never gets further.
         CHECK( text.contains( "dump snapshot: started" ) );
         const auto dumpsLeft = [ &folder ] {
