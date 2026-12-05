@@ -3,29 +3,42 @@
 Usage: python validate_plan.py [package-dir] [--update-hashes]
 --update-hashes rewrites PACKAGE_SHA256.json from the package's current files, then validates."""
 from pathlib import Path
-import collections,hashlib,json,re,sys
+import collections,hashlib,json,os,re,sys,tempfile
 
 args=[a for a in sys.argv[1:] if a!='--update-hashes']
 updateHashes='--update-hashes' in sys.argv[1:]
 root=Path(args[0] if args else '.').resolve()
 issues=[]
 
-# Package hashes: the SHA-256 of every file of the package except PACKAGE_SHA256.json itself.
-# .gitattributes keeps LF line endings on every platform, so these are the exact Git bytes.
+# Package hashes: the SHA-256 of every file of the package except the root PACKAGE_SHA256.json.
+# .gitattributes keeps LF line endings for the package's files, so these are the exact Git bytes;
+# CRLF is read as LF too, so a checkout that ignored .gitattributes is not reported stale.
 HASHES='PACKAGE_SHA256.json'
 def packageFiles():
- return sorted(p.relative_to(root).as_posix() for p in root.rglob('*')
-               if p.is_file() and p.name!=HASHES and '__pycache__' not in p.parts)
+ files=[]
+ for p in root.rglob('*'):
+  if '__pycache__' in p.parts or p==root/HASHES:continue
+  if p.is_symlink():issues.append('Symbolic link in the package: '+p.relative_to(root).as_posix());continue
+  if p.is_file():files.append(p.relative_to(root).as_posix())
+ return sorted(files)
 def packageHashes():
- return {name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in packageFiles()}
+ return {name:hashlib.sha256((root/name).read_bytes().replace(b'\r\n',b'\n')).hexdigest()
+         for name in packageFiles()}
+# The command that regenerates the hashes, runnable from any directory.
+updateCommand=f'python "{Path(__file__).resolve()}" "{root}" --update-hashes'
 if updateHashes:
- (root/HASHES).write_bytes((json.dumps(packageHashes(),indent=2,sort_keys=True)+'\n').encode('utf-8'))
+ # Written to a temporary file and then moved into place: an interrupted update leaves the old file.
+ content=(json.dumps(packageHashes(),indent=2,sort_keys=True)+'\n').encode('utf-8')
+ handle,temporary=tempfile.mkstemp(dir=root,prefix='.'+HASHES+'.')
+ with os.fdopen(handle,'wb') as out:
+  out.write(content)
+ os.replace(temporary,root/HASHES)
 recorded=json.loads((root/HASHES).read_text(encoding='utf-8'))
 current=packageHashes()
 for name in sorted(set(recorded)|set(current)):
  if name not in current:issues.append(f'{HASHES} lists a missing file {name}')
  elif name not in recorded:issues.append(f'{HASHES} does not list {name}')
- elif recorded[name]!=current[name]:issues.append(f'Stale hash in {HASHES}: {name} (run validate_plan.py --update-hashes)')
+ elif recorded[name]!=current[name]:issues.append(f'Stale hash in {HASHES}: {name} (run {updateCommand})')
 index=json.loads((root/'TASK_INDEX.json').read_text(encoding='utf-8'))
 tasks=index['tasks']; ids={t['id'] for t in tasks}
 if len(ids)!=len(tasks):issues.append('Duplicate task IDs')
@@ -78,6 +91,7 @@ for path in root.rglob('*.md'):
   if label in ids:continue
   if label.lower() not in definitions:issues.append(f'Undefined source reference {path.relative_to(root)} [{label}]')
 
+issues=list(dict.fromkeys(issues))
 result={'valid':not issues,'taskCount':len(tasks),'requirementCount':len(requirements),'markdownFiles':docs,'validatedLocalLinks':links,'topologicalTaskCount':len(done),'issues':issues}
 print(json.dumps(result,indent=2))
 sys.exit(0 if not issues else 1)

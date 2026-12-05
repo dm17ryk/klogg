@@ -47,8 +47,34 @@ class ValidatePlanTest(unittest.TestCase):
         task.write_bytes(task.read_bytes() + b"\nA later note.\n")
         code, result = validate(self.root)
         self.assertEqual(code, 1)
-        self.assertIn("Stale hash in PACKAGE_SHA256.json: tasks/E16.md "
-                      "(run validate_plan.py --update-hashes)", result["issues"])
+        stale = [issue for issue in result["issues"]
+                 if issue.startswith("Stale hash in PACKAGE_SHA256.json: tasks/E16.md (run ")]
+        self.assertEqual(len(stale), 1)
+        # The hint is runnable from anywhere: the validator's and the package's full paths.
+        self.assertIn(str(self.root / "validate_plan.py"), stale[0])
+        self.assertTrue(stale[0].endswith(f'"{self.root}" --update-hashes)'))
+
+    def test_crlf_line_endings_are_read_as_the_lf_git_bytes(self):
+        # A checkout that ignored .gitattributes is not reported stale.
+        task = self.task_file("R06")
+        task.write_bytes(task.read_bytes().replace(b"\n", b"\r\n"))
+        code, result = validate(self.root)
+        self.assertEqual((code, result["issues"]), (0, []))
+
+    def test_a_nested_file_named_like_the_manifest_is_hashed(self):
+        (self.root / "slices" / "PACKAGE_SHA256.json").write_bytes(b"{}\n")
+        _, result = validate(self.root)
+        self.assertIn("PACKAGE_SHA256.json does not list slices/PACKAGE_SHA256.json",
+                      result["issues"])
+
+    def test_a_symbolic_link_is_reported(self):
+        link = self.root / "tasks" / "LINK.md"
+        try:
+            link.symlink_to(self.task_file("E16"))
+        except OSError:
+            self.skipTest("cannot create symbolic links here")
+        _, result = validate(self.root)
+        self.assertIn("Symbolic link in the package: tasks/LINK.md", result["issues"])
 
     def test_added_and_removed_files_are_reported(self):
         (self.root / "tasks" / "NEW.md").write_bytes(b"new\n")
