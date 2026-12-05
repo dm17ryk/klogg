@@ -10,6 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fake_time import fake_time  # noqa: E402
 
 
 class NavigationTests(unittest.TestCase):
@@ -186,10 +188,9 @@ class NavigationTests(unittest.TestCase):
         return result
 
     def exercise(self):
-        with (
-            patch.object(self.runner.time, "monotonic", side_effect=self.clock),
-            patch.object(self.runner.time, "sleep"),
-        ):
+        # Only this thread sees the fake time: the clock advances on every call, so another
+        # thread's calls would move it too (#312).
+        with fake_time(monotonic=self.clock, sleep=lambda delay: None):
             return self.runner.exercise_navigation(
                 self.cli,
                 self.command,

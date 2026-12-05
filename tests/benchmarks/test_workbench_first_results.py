@@ -10,6 +10,8 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/benchmarks"))
+sys.path.insert(0, str(ROOT / "tests"))
+from fake_time import fake_time  # noqa: E402
 import workbench_benchmark as runner
 import workbench_first_results as first
 from workbench_corpus import generate_corpus
@@ -127,10 +129,8 @@ class FirstResultTests(unittest.TestCase):
             callable(getattr(first, "observe_first_results", None)),
             "first-useful-result observer is not implemented",
         )
-        with (
-            patch.object(first, "clock", self.clock),
-            patch.object(first.time, "sleep", self.clock.sleep),
-        ):
+        # Only this thread's sleeps advance the fake clock: time.sleep is process-wide (#312).
+        with patch.object(first, "clock", self.clock), fake_time(sleep=self.clock.sleep):
             first.observe_first_results(
                 self.host, 123, 21, self.budgets, self.record, 100
             )
