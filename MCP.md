@@ -152,8 +152,8 @@ Mutations need `endpoint_id` and `connection_generation` from `get_terminal_stat
 `log`, also after the connection closed. Generations and revisions are decimal strings. A failure
 keeps the error signal and returns the Commander envelope with a stable `reason` and, when the
 tab is a serial session, its current `state` (a build without the terminal, an unknown tab and a
-file tab have no terminal state: their `reason` is the whole answer). Nothing here sends bytes to the device: device queries are counted as
-suppressed replies.
+file tab have no terminal state: their `reason` is the whole answer). Nothing here sends
+bytes to the device: device queries are counted as suppressed replies.
 
 Release serial ports with `pause_comm` and resume with `play_comm`. Never terminate
 the user's monitor to free a COM port. A failed/timed-out mutation may have been
