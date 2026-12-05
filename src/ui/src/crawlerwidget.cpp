@@ -2242,6 +2242,10 @@ void CrawlerWidget::setup()
         lastAnalysisView_ = logMainView_;
         Q_EMIT openRegexLabRequested();
     } );
+    connect( logMainView_, &AbstractLogView::askAiRequested, this, [ this ] {
+        lastAnalysisView_ = logMainView_;
+        Q_EMIT askAiRequested();
+    } );
     connect( logMainView_, &LogMainView::newSelection, this,
              [ this ]( auto ) { logMainView_->update(); } );
 
@@ -2515,6 +2519,10 @@ void CrawlerWidget::connectAllFilteredViewSlots( FilteredView* view )
     connect( view, &AbstractLogView::analyzeSelectionRequested, this, [ this, view ] {
         lastAnalysisView_ = view;
         Q_EMIT openRegexLabRequested();
+    } );
+    connect( view, &AbstractLogView::askAiRequested, this, [ this, view ] {
+        lastAnalysisView_ = view;
+        Q_EMIT askAiRequested();
     } );
     connect( view, &FilteredView::newSelection, view, [ view ]( auto ) { view->update(); } );
 

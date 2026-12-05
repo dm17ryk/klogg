@@ -193,7 +193,8 @@ public:
                                    || action.endsWith( "_analysis_job" )
                                    || action == "get_analysis_results"
                                    || action.endsWith( "_regex_lab" )
-                                   || action == "apply_regex_lab_pattern";
+                                   || action == "apply_regex_lab_pattern"
+                                   || action.startsWith( "ai_" );
     QTemporaryDir temporary;
         int timeout = 40000;
         for ( auto it = arguments.begin(); it != arguments.end(); ++it ) {

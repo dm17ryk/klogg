@@ -76,6 +76,7 @@
 class RegexLabDock;
 class PreviewDecoderSettingsDialog;
 class ValueCountDock;
+class AiAskDock;
 
 class QAction;
 class QActionGroup;
@@ -252,6 +253,10 @@ class MainWindow : public QMainWindow,
     void showScenarioRunner();
     void showLabQueue();
     void showRegexLabForSelection();
+    // Ask AI (#261) from the log view context menu.
+    void showAiAskForSelection();
+    // The current tab finished loading: preview it again if the Ask AI panel is open.
+    void refreshAiPreview();
     void sendToScratchpad( QString );
     void replaceDataInScratchpad( QString );
     void sendToPreview( QString rawLine, QString previewNameOrAuto );
@@ -369,6 +374,10 @@ class MainWindow : public QMainWindow,
     void restorePaneSelection( const PaneLayout& layout, const OpenedFilesList& openedFiles );
     void createRegexLab();
     void createValueCounts();
+    void createAiAsk();
+    void updateAiAvailability();
+    CommanderResult commanderAi( const CommanderRequest& request );
+    CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );
     CommanderResult commanderRegexLab( const CommanderRequest& request );
@@ -589,6 +598,7 @@ class MainWindow : public QMainWindow,
     QAction* showRegexLabAction;
     RegexLabDock* regexLabDock_ = nullptr;
     ValueCountDock* valueCountDock_ = nullptr;
+    AiAskDock* aiAskDock_ = nullptr;
     std::function<QVariantList()> applicationSources_;
     std::function<CommanderResult( const CommanderRequest& )> applicationExecutor_;
     std::function<MainWindow*( const QString& )> windowForTab_;
@@ -597,6 +607,7 @@ class MainWindow : public QMainWindow,
     // Runs a dock request here, or in the window that owns its tab.
     CommanderResult executeDockRequest( const CommanderRequest& request );
     QAction* showValueCountsAction = nullptr;
+    QAction* showAiAskAction = nullptr;
     QAction* importPreviewsAction;
     QAction* importActionsAction;
     QAction* showDocumentationAction;

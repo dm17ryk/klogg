@@ -109,6 +109,10 @@ enum class CommanderAction {
     // Plugin menus (E17b).
     GetPluginMenus,
     TriggerPluginMenu,
+    // Ask AI (#261).
+    AiAsk,
+    AiHistory,
+    AiCancel,
 };
 
 enum class CommanderResultCode {

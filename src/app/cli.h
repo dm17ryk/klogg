@@ -436,6 +436,15 @@ private:
             "  get_regex_lab [--window-index <index> | tab selector]\n"
             "  set_regex_lab [--analysis-json <json> | --json-file <draft.json>] [tab selector]\n"
             "  apply_regex_lab_pattern [--window-index <index> | tab selector]\n"
+            "  ai_ask [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
+            "    Ask AI (needs an AI provider in Preferences): question, scope "
+            "(selection/visible/tab/search), send (false: preview only). Returns the exact text, "
+            "size and digest; send true with that digest returns the history id to read with "
+            "ai_history.\n"
+            "  ai_history [--analysis-json <json> | --json-file <request.json>]\n"
+            "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"
+            "  ai_cancel [--analysis-json <json> | --json-file <request.json>]  (id: a running "
+            "ask)\n"
             "  start_comm [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  play_comm  [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  pause_comm [--tab-id <id> | --window-index <n> --tab-index <n>] [--wait "
@@ -2227,7 +2236,15 @@ private:
         case CommanderAction::ApplyValueCount:
         case CommanderAction::OpenValueCount:
         case CommanderAction::SetValueCounts:
-        case CommanderAction::SetRegexLab: {
+        case CommanderAction::SetRegexLab:
+        case CommanderAction::AiAsk:
+        case CommanderAction::AiHistory:
+        case CommanderAction::AiCancel: {
+            // ai_history takes no JSON for the whole list.
+            if ( *action == CommanderAction::AiHistory && !parser.isSet( "analysis-json" )
+                 && !parser.isSet( jsonFileOption ) ) {
+                break;
+            }
             if ( parser.isSet( "analysis-json" ) == parser.isSet( jsonFileOption ) ) {
                 result.output_message = formatParserError( parser, "Provide exactly one of --analysis-json or --json-file." );
                 return result;

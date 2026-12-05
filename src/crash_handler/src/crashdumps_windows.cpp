@@ -72,17 +72,81 @@ wchar_t recordPath[ PathCapacity ] = {};
 char reasonText[ 512 ] = {};
 char recordText[ 4096 ] = {};
 
-bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD threadId, bool full )
+// #232: how many crash dump attempts fail on purpose (CILOGG_TEST_MINIDUMP_FAILURES, read when the
+// handlers are installed), so that the tests run the retry and the snapshot every time.
+int forcedDumpFailures = 0;
+constexpr DWORD ForcedDumpError = 0xE0000232; // a customer-defined code no system call returns
+
+// MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
+BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
+                                PMINIDUMP_CALLBACK_OUTPUT output )
 {
+    if ( input != nullptr && output != nullptr
+         && input->CallbackType == IsProcessSnapshotCallback ) {
+        output->Status = S_FALSE;
+    }
+    return TRUE;
+}
+
+// Writes the crash dump to `path`, of this process itself or (`snapshot`) of a PSS snapshot of it,
+// whose threads and memory stand still while DbgHelp reads them. On failure `error` is why:
+// GetLastError() of the call that failed (MiniDumpWriteDump gives an HRESULT).
+bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD threadId, bool full,
+                        bool snapshot, DWORD* error )
+{
+    *error = 0;
+    if ( forcedDumpFailures > 0 ) {
+        --forcedDumpFailures;
+        *error = ForcedDumpError;
+        return false;
+    }
     const auto file = CreateFileW( path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                    FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file == INVALID_HANDLE_VALUE ) {
+        *error = GetLastError();
         return false;
     }
     MINIDUMP_EXCEPTION_INFORMATION exception{ threadId, info, FALSE };
-    const auto written = MiniDumpWriteDump(
-        GetCurrentProcess(), GetCurrentProcessId(), file, full ? FullDump : SmallDump,
-        info != nullptr ? &exception : nullptr, nullptr, nullptr );
+    BOOL written = FALSE;
+    if ( snapshot ) {
+        // The snapshot's threads include the crashing one, waiting for this thread; its memory
+        // (a clone) holds the exception pointers at the same addresses. No
+        // PSS_CREATE_BREAKAWAY_OPTIONAL: during an uncaught C++ exception PssCaptureSnapshot refuses
+        // it with ERROR_INVALID_PARAMETER (Windows 11), and a clone made inside the job is enough
+        // for a dump this process writes itself.
+        constexpr auto SnapshotFlags = static_cast<PSS_CAPTURE_FLAGS>(
+            PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_HANDLES | PSS_CAPTURE_THREADS
+            | PSS_CAPTURE_THREAD_CONTEXT | PSS_CREATE_USE_VM_ALLOCATIONS
+            | PSS_CREATE_RELEASE_SECTION );
+        HPSS handle = nullptr;
+        const auto captured
+            = PssCaptureSnapshot( GetCurrentProcess(), SnapshotFlags, CONTEXT_ALL, &handle );
+        if ( captured != ERROR_SUCCESS ) {
+            *error = captured;
+        }
+        else {
+            MINIDUMP_CALLBACK_INFORMATION callback{ snapshotCallback, nullptr };
+            // The exception pointers are read from the snapshot's memory, where they are at the
+            // same addresses.
+            MINIDUMP_EXCEPTION_INFORMATION cloned{ threadId, info, TRUE };
+            written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( handle ),
+                                         GetCurrentProcessId(), file, full ? FullDump : SmallDump,
+                                         info != nullptr ? &cloned : nullptr, nullptr,
+                                         &callback );
+            if ( !written ) {
+                *error = GetLastError();
+            }
+            PssFreeSnapshot( GetCurrentProcess(), handle );
+        }
+    }
+    else {
+        written = MiniDumpWriteDump( GetCurrentProcess(), GetCurrentProcessId(), file,
+                                     full ? FullDump : SmallDump,
+                                     info != nullptr ? &exception : nullptr, nullptr, nullptr );
+        if ( !written ) {
+            *error = GetLastError();
+        }
+    }
     CloseHandle( file );
     if ( !written ) {
         DeleteFileW( path );
@@ -313,14 +377,54 @@ DWORD WINAPI crashThread( void* )
             Sleep( 100 );
         }
     }
-    const auto written = locked && writeMinidumpFile( dumpPath, job.info, job.threadId, full );
+    // #232: an in-process MiniDumpWriteDump can fail (Windows CI, an uncaught C++ exception): it
+    // is tried again, then on a snapshot of the process, whose threads and memory do not change
+    // while DbgHelp reads them. Each failure's error goes into the record.
+    constexpr int DumpAttempts = 3;
+    DWORD errors[ DumpAttempts ] = {};
+    int attempts = 0;
+    bool written = false;
+    while ( locked && !written && attempts < DumpAttempts ) {
+        if ( attempts == 1 ) {
+            Sleep( 100 );
+        }
+        written = writeMinidumpFile( dumpPath, job.info, job.threadId, full,
+                                     attempts == DumpAttempts - 1, &errors[ attempts ] );
+        ++attempts;
+    }
     if ( locked ) {
         ReleaseSRWLockExclusive( &dbghelpLock );
     }
     if ( file != INVALID_HANDLE_VALUE ) {
-        writeAll( file, written  ? "dump result: written\n"
-                        : locked ? "dump result: failed\n"
-                                 : "dump result: skipped (DbgHelp was busy)\n" );
+        // "dump result: written", "written (attempt 3 of 3, snapshot; earlier errors: ...)" or
+        // "failed (errors: ...)"; an error is GetLastError() of the failing call, in hex.
+        char result[ 256 ] = {};
+        if ( !locked ) {
+            append( result, sizeof( result ), "dump result: skipped (DbgHelp was busy)\n" );
+        }
+        else {
+            append( result, sizeof( result ), written ? "dump result: written" : "dump result: failed" );
+            if ( attempts > 1 || !written ) {
+                if ( written ) {
+                    append( result, sizeof( result ), " (attempt " );
+                    appendNumber( result, sizeof( result ), static_cast<unsigned long long>( attempts ) );
+                    append( result, sizeof( result ),
+                            attempts == DumpAttempts ? " of 3, snapshot; earlier errors:"
+                                                     : " of 3; earlier errors:" );
+                }
+                else {
+                    append( result, sizeof( result ), " (errors:" );
+                }
+                const int failed = written ? attempts - 1 : attempts;
+                for ( int index = 0; index < failed; ++index ) {
+                    append( result, sizeof( result ), " 0x" );
+                    appendNumber( result, sizeof( result ), errors[ index ], 16, 8 );
+                }
+                append( result, sizeof( result ), ")" );
+            }
+            append( result, sizeof( result ), "\n" );
+        }
+        writeAll( file, result );
         CloseHandle( file );
         lastRecord[ 0 ] = 0;
         append( lastRecord, PathCapacity, recordPath );
@@ -432,6 +536,10 @@ QString symbolFor( void* address )
 
 void installPlatformHandlers()
 {
+    // #232: tests make the first crash dump attempts fail, to run the retry and the snapshot.
+    if ( const auto* failures = std::getenv( "CILOGG_TEST_MINIDUMP_FAILURES" ) ) {
+        forcedDumpFailures = std::atoi( failures );
+    }
     SetUnhandledExceptionFilter( onUnhandledException );
     std::signal( SIGABRT, onAbortSignal );
     _set_purecall_handler( onPureCall );
@@ -498,17 +606,6 @@ DWORD WINAPI helperWatchdog( void* )
         DeleteFileW( helperDumpPath ); // fails while the file is open; the caller removes it then
     }
     ExitProcess( 6 );
-}
-
-// MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
-BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
-                                PMINIDUMP_CALLBACK_OUTPUT output )
-{
-    if ( input != nullptr && output != nullptr
-         && input->CallbackType == IsProcessSnapshotCallback ) {
-        output->Status = S_FALSE;
-    }
-    return TRUE;
 }
 } // namespace
 
