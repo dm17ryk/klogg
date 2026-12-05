@@ -115,6 +115,10 @@ enum class CommanderAction {
     SetTerminalMode,
     ResizeTerminal,
     SetTerminalAutomationPermission,
+    // Ask AI (#261).
+    AiAsk,
+    AiHistory,
+    AiCancel,
 };
 
 enum class CommanderResultCode {

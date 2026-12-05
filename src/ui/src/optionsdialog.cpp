@@ -46,6 +46,7 @@
 #include <QToolButton>
 #include <QtGui>
 
+#include "aisettingswidget.h"
 #include "comportutils.h"
 #include "encodings.h"
 #include "fontutils.h"
@@ -91,6 +92,9 @@ OptionsDialog::OptionsDialog( QWidget* parent )
     setupEncodings();
     setupLanguageList();
     setupComDefaults();
+
+    aiSettings_ = new AiSettingsWidget( this );
+    tabWidget->addTab( aiSettings_, tr( "AI" ) );
 
     // Validators
     QValidator* pollingIntervalValidator = new QIntValidator( PollIntervalMin, PollIntervalMax );
@@ -741,6 +745,7 @@ void OptionsDialog::updateConfigFromDialog()
     retranslateUi( this );
 
     config.save();
+    aiSettings_->apply();
 
     auto& savedSearches = SavedSearches::get();
     savedSearches.setHistorySize( searchHistorySpinBox->value() );
