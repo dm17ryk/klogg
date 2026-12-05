@@ -970,6 +970,19 @@ QVariantMap AnalysisJobService::results( const QString& id, const QString& curso
              { "complete", job->complete },
              { "reason", job->reason } };
 }
+std::optional<int> AnalysisJobService::resultCursorPosition( const QString& id,
+                                                            const QString& cursor ) const
+{
+    const auto found = d_->jobs.find( id );
+    if ( found == d_->jobs.end() )
+        return {};
+    const auto& job = found->second;
+    std::lock_guard<std::mutex> lock( job->mutex );
+    const auto position = job->cursors.find( cursor );
+    if ( position == job->cursors.end() )
+        return {};
+    return position->second;
+}
 QVariantMap AnalysisJobService::valueCountRecord( const QString& id, int index ) const
 {
     const auto found = d_->jobs.find( id );

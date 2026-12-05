@@ -51,6 +51,10 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/queryspec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/datasetpage.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/datasetpage.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/capturedatasetadapter.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/capturedatasetadapter.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/capturedatasetvalues.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/capturedatasetvalues.cpp
   src/filedigest.cpp
 )
 
@@ -104,3 +108,5 @@ set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetschema.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetreference.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/queryspec.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/datasetpage.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/capturedatasetadapter.cpp")
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/capturedatasetvalues.cpp")

@@ -92,6 +92,9 @@ public:
                    QString* error = nullptr );
     QVariantMap status( const QString& id ) const;
     QVariantMap results( const QString& id, const QString& cursor = {}, int count = 200 );
+    // Retained result position a results() cursor resumes from; empty for an unknown job or
+    // cursor. A cursor's position never changes once issued.
+    std::optional<int> resultCursorPosition( const QString& id, const QString& cursor ) const;
     QVariantMap valueCountRecord( const QString& id, int index ) const;
     QVariantMap exportValueCounts( const QString& id, const QString& path, bool allowPartial );
     bool cancel( const QString& id );
