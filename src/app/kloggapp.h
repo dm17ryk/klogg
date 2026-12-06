@@ -951,6 +951,7 @@ class KloggApp : public QApplication {
 
         const auto targetSpecificWindow
             = isCommanderAnalysisAction( request.action ) || isCommanderPaneAction( request.action )
+              || isCommanderTerminalAction( request.action )
               || request.action == CommanderAction::CloseTab
               || request.action == CommanderAction::FocusTab
               || request.action == CommanderAction::GetFilters
@@ -995,6 +996,7 @@ class KloggApp : public QApplication {
         const auto preferActiveWindow
             = ( isCommanderAnalysisAction( request.action )
                 || ( isCommanderPaneAction( request.action ) && request.paneId.isEmpty() )
+                || isCommanderTerminalAction( request.action )
                 || request.action == CommanderAction::GetFilters
                 || request.action == CommanderAction::SetFilter
                 || request.action == CommanderAction::Search

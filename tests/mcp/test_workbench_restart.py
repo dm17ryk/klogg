@@ -14,6 +14,8 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 RUNNER = HERE / "workbench_restart.py"
+sys.path.insert(0, str(HERE.parent))
+from fake_time import SleepingThread, fake_time  # noqa: E402
 
 
 class RestartTests(unittest.TestCase):
@@ -372,7 +374,9 @@ class RestartTests(unittest.TestCase):
         with self.assertRaises(module.RunError):
             module.wait_for_source(host, source)
 
-    def test_readiness_retries_cannot_reset_the_fixed_phase_deadline(self):
+    def readiness_until_deadline(self, during=None):
+        """Retries failing readiness probes on a fake clock until the phase deadline; returns
+        the fake time at which wait_for_source gave up."""
         module = self.runner()
         now = [0.0]
         host = mock.Mock()
@@ -383,17 +387,27 @@ class RestartTests(unittest.TestCase):
             raise module.RunError("command_failed_dump_state")
 
         host.command.side_effect = probe
+        # Only this thread sees the fake time: another thread's sleeps advanced it to 35.28 (#312).
         with (
-            mock.patch.object(module.time, "perf_counter", side_effect=lambda: now[0]),
-            mock.patch.object(
-                module.time,
-                "sleep",
-                side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds),
+            fake_time(
+                perf_counter=lambda: now[0],
+                sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
             ),
             self.assertRaises(module.ParityError),
         ):
+            if during:
+                during()
             module.wait_for_source(host, self.root / "source.log")
-        self.assertLessEqual(now[0], 31)
+        return now[0]
+
+    def test_readiness_retries_cannot_reset_the_fixed_phase_deadline(self):
+        self.assertLessEqual(self.readiness_until_deadline(), 31)
+
+    def test_other_threads_sleeping_do_not_move_the_readiness_deadline(self):
+        # #312: the same run with another thread sleeping under the patch ends at the same time.
+        alone = self.readiness_until_deadline()
+        with SleepingThread() as other:
+            self.assertEqual(self.readiness_until_deadline(during=other.sleep_twice), alone)
 
     def test_row_oracles_preserve_public_line_and_count_json_types(self):
         module = self.runner()

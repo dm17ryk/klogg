@@ -858,6 +858,35 @@ void CrawlerWidget::goToLine()
 //
 // Protected functions
 //
+void CrawlerWidget::setTerminalView( QWidget* view )
+{
+    if ( terminalView_ == view || logMainView_ == nullptr ) {
+        return;
+    }
+    // The terminal takes the log view's own slot, so the splitter keeps the same children (and
+    // saved splitter sizes keep their meaning). The log view waits as a hidden child of the
+    // terminal view and comes back to the same slot.
+    QWidget* const previous = terminalView_;
+    terminalView_ = view;
+    if ( view != nullptr ) {
+        const auto at = indexOf( previous != nullptr ? previous : logMainView_ );
+        replaceWidget( at, view );
+        logMainView_->setParent( view );
+        logMainView_->hide();
+        view->show();
+    }
+    else {
+        const auto at = indexOf( previous );
+        logMainView_->setParent( nullptr );
+        replaceWidget( at, logMainView_ );
+        logMainView_->show();
+    }
+    if ( previous != nullptr ) {
+        previous->hide();
+        previous->deleteLater();
+    }
+}
+
 void CrawlerWidget::doSetData( std::shared_ptr<LogData> logData,
                                std::shared_ptr<LogFilteredData> filteredData )
 {
