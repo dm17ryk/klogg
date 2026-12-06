@@ -254,6 +254,11 @@ bool processAlive( long long pid )
     return pid > 0 && ( ::kill( static_cast<pid_t>( pid ), 0 ) == 0 || errno == EPERM );
 }
 
+unsigned long overflowStackGuarantee()
+{
+    return 0; // the signal handlers run on an alternate stack instead
+}
+
 } // namespace cilogg::diagnostics::detail
 
 #endif

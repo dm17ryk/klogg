@@ -38,6 +38,7 @@ wchar_t lastRecord[ PathCapacity ] = {};
 thread_local ThrowSite windowsThrow;
 constexpr DWORD MsvcExceptionCode = 0xE06D7363; // a C++ throw
 constexpr DWORD CrashWaitMs = 5 * 60 * 1000;    // a full-memory dump can take minutes
+constexpr ULONG OverflowStackGuarantee = 64 * 1024; // #315: the stack a stack overflow's handler keeps
 
 constexpr auto SmallDump
     = static_cast<MINIDUMP_TYPE>( MiniDumpNormal | MiniDumpWithThreadInfo
@@ -714,9 +715,22 @@ void installPlatformHandlers()
     if ( const auto* bound = std::getenv( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS" ) ) {
         attemptBoundMs = static_cast<DWORD>( std::strtoul( bound, nullptr, 10 ) );
     }
+    // #315: a stack overflow runs the filter on what is left of the thread's stack, about 15 KB on
+    // a machine without AVX-512 and less with it (each saved CONTEXT carries the larger XSAVE
+    // area). Capturing the frames and starting the helper thread then overflowed again on a Windows
+    // CI runner, which ends the process at once: no record. A guarantee keeps this much stack for
+    // the overflow's handler on the thread that installs the handlers (the main thread).
+    ULONG guarantee = OverflowStackGuarantee;
+    SetThreadStackGuarantee( &guarantee );
     SetUnhandledExceptionFilter( onUnhandledException );
     std::signal( SIGABRT, onAbortSignal );
     _set_purecall_handler( onPureCall );
+}
+
+unsigned long overflowStackGuarantee()
+{
+    ULONG current = 0;
+    return SetThreadStackGuarantee( &current ) ? current : 0;
 }
 
 void writeCrashNow( const char* reason )
