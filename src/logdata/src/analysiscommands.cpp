@@ -58,8 +58,8 @@ DataError commandError( const char* code, const char* path )
     return { QLatin1String( code ), QLatin1String( code ), QLatin1String( path ), {} };
 }
 // A typed cursor's token is the service's own results() cursor joined with the capture
-// selection: stale_cursor for another selection, invalid_cursor for a malformed token or a
-// service cursor the job no longer retains.
+// selection and a MAC binding both to the job: stale_cursor for another selection,
+// invalid_cursor for a malformed or forged token or a service cursor the job no longer retains.
 class ResultCursorLookup : public IDatasetReferenceLookup {
 public:
     ResultCursorLookup( const AnalysisJobService& service, const CaptureDatasetSpec& spec )
@@ -72,7 +72,7 @@ public:
     {
         if ( kind != DatasetReferenceKind::Cursor )
             return { false, commandError( "invalid_cursor", "cursor" ) };
-        auto serviceCursor = captureServiceCursor( token, spec_ );
+        auto serviceCursor = captureServiceCursor( token, stamp.jobId(), spec_ );
         if ( !serviceCursor.value )
             return { false, std::move( serviceCursor.error ) };
         if ( !service_.resultCursorPosition( stamp.jobId(), *serviceCursor.value ) )
@@ -115,7 +115,7 @@ AnalysisCommandResult datasetResults( AnalysisJobService& service, const QString
 {
     qint64 count = 0;
     if ( !pageSize( arguments, count ) )
-        return failure( "invalid_page_size" );
+        return typedFailure( commandError( "invalid_page_size", "pageSize" ) );
     auto spec = datasetSpec( arguments );
     if ( !spec.value )
         return typedFailure( spec.error );
@@ -140,7 +140,7 @@ AnalysisCommandResult datasetResults( AnalysisJobService& service, const QString
                                               ResultCursorLookup( service, *spec.value ) );
         if ( !checked.ok )
             return typedFailure( checked.error );
-        auto serviceCursor = captureServiceCursor( cursor.value->token(), *spec.value );
+        auto serviceCursor = captureServiceCursor( cursor.value->token(), id, *spec.value );
         if ( !serviceCursor.value )
             return typedFailure( serviceCursor.error );
         token = *serviceCursor.value;
@@ -382,6 +382,9 @@ AnalysisCommandResult executeAnalysisOperation( AnalysisJobService& service,
     }
     const auto state = service.status( id );
     if ( !state.contains( "jobId" ) ) {
+        // Typed requests report the path, as their other errors do.
+        if ( describing || arguments.contains( "dataset" ) )
+            return typedFailure( commandError( "job_expired", "jobId" ) );
         return failure( "job_expired" );
     }
     if ( operation == "get_analysis_job" ) {

@@ -5,6 +5,8 @@
 #include "datasetwire.h"
 #include "log.h"
 #include <QJsonDocument>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -239,6 +241,8 @@ struct JobView {
     bool complete = false;
     bool historical = false;
     bool newerDataAvailable = false;
+    // Retained rows when the status was read; they only grow.
+    quint64 resultRecords = 0;
 };
 DataError decodeSourceRevision( const QVariantMap& status, quint64& revision )
 {
@@ -274,6 +278,8 @@ DataResult<JobView> decodeStatus( const QVariantMap& status )
     auto revisionError = decodeSourceRevision( status, job.sourceRevision );
     if ( !revisionError.code.isEmpty() )
         return failure<JobView>( std::move( revisionError ) );
+    if ( !unsignedNumber( status.value( QStringLiteral( "resultRecords" ) ), job.resultRecords ) )
+        return failure<JobView>( StatusShape, QStringLiteral( "resultRecords" ) );
     struct Flag {
         const char* key;
         bool JobView::* value;
@@ -527,8 +533,37 @@ DataError checkResultsPage( const QVariantMap& page, JobView& job )
         return wire::error( PageShape, QStringLiteral( "reason" ) );
     return {};
 }
-// The token binds the service cursor to the capture selection: the stamp's schema ID covers the
-// columns but not the subpattern or the capture groups.
+// Random per-process key of the cursor MAC: tokens are valid only within this process, as the
+// service cursors they carry are.
+QByteArray cursorKey()
+{
+    static const QByteArray key = [] {
+        quint32 words[ 8 ];
+        QRandomGenerator::system()->fillRange( words );
+        return QByteArray( reinterpret_cast<const char*>( words ),
+                           static_cast<int>( sizeof( words ) ) );
+    }();
+    return key;
+}
+QString cursorMac( const QString& serviceCursor, const QString& selection, const QString& jobId )
+{
+    QMessageAuthenticationCode mac( QCryptographicHash::Sha256, cursorKey() );
+    mac.addData( ( serviceCursor + TokenSeparator + selection + TokenSeparator + jobId ).toUtf8() );
+    return QString::fromLatin1( mac.result().toHex() );
+}
+// Equal-length comparison whose time does not depend on where the texts differ.
+bool sameMac( const QString& first, const QString& second )
+{
+    if ( first.size() != second.size() )
+        return false;
+    unsigned difference = 0;
+    for ( int i = 0; i < first.size(); ++i )
+        difference |= static_cast<unsigned>( first.at( i ).unicode() ^ second.at( i ).unicode() );
+    return difference == 0;
+}
+// The token binds the service cursor to the capture selection, which the stamp's schema ID does
+// not cover (subpattern, capture groups), and both to the job through a MAC, so that neither part
+// can be swapped: "<service cursor>|<selection hash>|<MAC>".
 DataResult<std::optional<DatasetReference>>
 nextCursorOf( const QVariantMap& page, const DatasetRevisionStamp& stamp, const QString& selection )
 {
@@ -538,12 +573,18 @@ nextCursorOf( const QVariantMap& page, const DatasetRevisionStamp& stamp, const 
     if ( next.contains( TokenSeparator ) )
         return failure<std::optional<DatasetReference>>( PageShape,
                                                          QStringLiteral( "nextCursor" ) );
-    auto reference = makeDatasetReference( DatasetReferenceKind::Cursor, stamp,
-                                           next + TokenSeparator + selection );
+    const auto token = next + TokenSeparator + selection + TokenSeparator
+                       + cursorMac( next, selection, stamp.jobId() );
+    auto reference = makeDatasetReference( DatasetReferenceKind::Cursor, stamp, token );
     if ( !reference.value )
         return failure<std::optional<DatasetReference>>(
             wire::at( std::move( reference.error ), QStringLiteral( "nextCursor" ) ) );
     return { std::move( reference.value ), {} };
+}
+bool terminalState( const QString& state )
+{
+    return state == QLatin1String( "completed" ) || state == QLatin1String( "cancelled" )
+           || state == QLatin1String( "failed" );
 }
 DataResult<DatasetRevisionStamp> stampOf( const JobView& job, const DatasetSchema& schema )
 {
@@ -675,6 +716,13 @@ DataResult<DatasetPage> decodeCaptureDatasetPage( const QVariantMap& jobStatus,
     auto rowError = decodeRows( list, spec, firstRow, rows );
     if ( !rowError.code.isEmpty() )
         return failure<DatasetPage>( std::move( rowError ) );
+    // results() returns no rows and a cursor at the same position when the retained row there
+    // alone exceeds its page byte bound; paging could never advance past it. A running job
+    // without new rows also returns an empty page with a cursor, but then no row exists at the
+    // position yet.
+    if ( rows.empty() && !resultsPage.value( QStringLiteral( "nextCursor" ) ).toString().isEmpty()
+         && ( firstRow < job.value->resultRecords || terminalState( job.value->state ) ) )
+        return failure<DatasetPage>( "result_row_too_large", QStringLiteral( "cursor" ) );
     auto cursor = nextCursorOf( resultsPage, *stamp.value, *selection.value );
     if ( !cursor.value )
         return { {}, std::move( cursor.error ) };
@@ -727,15 +775,17 @@ qint64 encodedCapturePageBytes( const DatasetPage& page )
                                     .toJson( QJsonDocument::Compact )
                                     .size() );
 }
-DataResult<QString> captureServiceCursor( const QString& token, const CaptureDatasetSpec& spec )
+DataResult<QString> captureServiceCursor( const QString& token, const QString& jobId,
+                                          const CaptureDatasetSpec& spec )
 {
-    const auto separator = token.lastIndexOf( TokenSeparator );
-    if ( separator <= 0 || separator + 1 >= token.size() )
+    const auto parts = token.split( TokenSeparator );
+    if ( parts.size() != 3 || parts.at( 0 ).isEmpty() || parts.at( 1 ).isEmpty()
+         || !sameMac( parts.at( 2 ), cursorMac( parts.at( 0 ), parts.at( 1 ), jobId ) ) )
         return failure<QString>( "invalid_cursor", QStringLiteral( "cursor" ) );
     auto selection = captureQueryHash( spec );
     if ( !selection.value )
         return failure<QString>( std::move( selection.error ) );
-    if ( token.mid( separator + 1 ) != *selection.value )
+    if ( parts.at( 1 ) != *selection.value )
         return failure<QString>( "stale_cursor", QStringLiteral( "cursor" ) );
-    return { token.left( separator ), {} };
+    return { parts.at( 0 ), {} };
 }

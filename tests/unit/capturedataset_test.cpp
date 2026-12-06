@@ -80,7 +80,8 @@ QVariantMap status( const QString& state = QStringLiteral( "completed" ), bool c
 {
     return { { "jobId", jobId },        { "kind", "regex" },      { "state", state },
              { "reason", reason },      { "complete", complete }, { "requestRevision", "7" },
-             { "sourceRevision", "3" }, { "historical", false },  { "newerDataAvailable", false } };
+             { "sourceRevision", "3" }, { "historical", false },  { "newerDataAvailable", false },
+             { "resultRecords", 0 } };
 }
 // A results() page; its state, completeness and reason are those of `job`.
 QVariantMap results( const QVariantList& rows, const QString& next = {},
@@ -365,7 +366,7 @@ TEST_CASE( "Capture dataset pages bind their cursor to the revision stamp",
     REQUIRE( first.nextCursor() );
     const auto token = first.nextCursor()->token();
     CHECK( token.startsWith( QStringLiteral( "token-1|query1:" ) ) );
-    CHECK( captureServiceCursor( token, spec() ).value == QStringLiteral( "token-1" ) );
+    CHECK( captureServiceCursor( token, "job-1", spec() ).value == QStringLiteral( "token-1" ) );
     // The stamp covers the columns; the token covers the subpattern and capture groups, which a
     // spec can change while keeping every column.
     auto otherGroup = specWire();
@@ -375,13 +376,28 @@ TEST_CASE( "Capture dataset pages bind their cursor to the revision stamp",
     for ( const auto& other : { spec( otherGroup ), spec( otherSubpattern ) } ) {
         CHECK(
             sameDatasetRevision( *captureDatasetStamp( running, other ).value, first.revision() ) );
-        const auto stale = captureServiceCursor( token, other );
+        const auto stale = captureServiceCursor( token, "job-1", other );
         CHECK( stale.error.code == "stale_cursor" );
         CHECK( stale.error.fieldId == "cursor" );
+        // The selection is public, but swapping it in breaks the MAC.
+        auto parts = token.split( QLatin1Char( '|' ) );
+        REQUIRE( parts.size() == 3 );
+        parts[ 1 ] = describeCaptureDataset( running, other ).value->queryHash();
+        const auto forged
+            = captureServiceCursor( parts.join( QLatin1Char( '|' ) ), "job-1", other );
+        CHECK( forged.error.code == "invalid_cursor" );
+        CHECK( forged.error.fieldId == "cursor" );
     }
-    for ( const auto& malformed : { QStringLiteral( "token-1" ), QStringLiteral( "|x" ),
-                                    QStringLiteral( "token-1|" ), QString() } )
-        CHECK( captureServiceCursor( malformed, spec() ).error.code == "invalid_cursor" );
+    // A token is bound to its job, and its MAC to every character.
+    CHECK( captureServiceCursor( token, "job-2", spec() ).error.code == "invalid_cursor" );
+    auto flipped = token;
+    flipped[ flipped.size() - 1 ]
+        = flipped.endsWith( QLatin1Char( '0' ) ) ? QLatin1Char( '1' ) : QLatin1Char( '0' );
+    CHECK( captureServiceCursor( flipped, "job-1", spec() ).error.code == "invalid_cursor" );
+    for ( const auto& malformed :
+          { QStringLiteral( "token-1" ), QStringLiteral( "|x" ), QStringLiteral( "token-1|" ),
+            QStringLiteral( "a|b|c|d" ), QStringLiteral( "|query1:x|00" ), QString() } )
+        CHECK( captureServiceCursor( malformed, "job-1", spec() ).error.code == "invalid_cursor" );
     const auto& stamp = first.revision();
     CHECK( stamp.jobId() == "job-1" );
     CHECK( stamp.requestRevision() == 7 );
@@ -592,7 +608,7 @@ TEST_CASE( "Capture dataset pages over the payload budget are split until every 
             rowIds.push_back( row.rowId() );
         if ( !typed.value->nextCursor() )
             break;
-        const auto next = captureServiceCursor( typed.value->nextCursor()->token(), wide );
+        const auto next = captureServiceCursor( typed.value->nextCursor()->token(), "job-1", wide );
         REQUIRE( next.value );
         offset = next.value->mid( 1 ).toInt();
         firstPage = false;
@@ -673,7 +689,7 @@ TEST_CASE( "Capture dataset pages stay within the JSON byte bound", "[data][F01]
             rowIds.push_back( row.rowId() );
         if ( !typed.value->nextCursor() )
             break;
-        offset = captureServiceCursor( typed.value->nextCursor()->token(), wide )
+        offset = captureServiceCursor( typed.value->nextCursor()->token(), "job-1", wide )
                      .value->mid( 1 )
                      .toInt();
     }
@@ -783,4 +799,45 @@ TEST_CASE( "Capture dataset JSON byte estimates bound Qt's encoding",
     REQUIRE( typed.value );
     CHECK( typed.value->rows()[ 0 ].values()[ 2 ].tag() == FieldType::Invalid );
     CHECK( encodedCapturePageBytes( *typed.value ) <= CaptureDatasetLimits::MaxPageJsonBytes );
+}
+
+TEST_CASE( "Capture dataset pages report a retained row too large for any results page",
+           "[data][F01][capturedataset]" )
+{
+    // results() gives no rows and a cursor at the same position when the row there alone
+    // exceeds its page byte bound.
+    auto three = status();
+    three[ "resultRecords" ] = 3;
+    std::vector<int> asked;
+    const auto stuck
+        = readCaptureDatasetPage( three, spec(), false, 1, 50, [ &asked ]( int count ) {
+              asked.push_back( count );
+              return results( {}, QStringLiteral( "same" ) );
+          } );
+    CHECK( stuck.error.code == "result_row_too_large" );
+    CHECK( stuck.error.fieldId == "cursor" );
+    CHECK( asked == std::vector<int>{ 50 } );
+    // An ended job has every row retained: an empty page with a cursor is the same case.
+    const auto ended = decodeCaptureDatasetPage( status(), results( {}, QStringLiteral( "same" ) ),
+                                                 spec(), false, 0 );
+    CHECK( ended.error.code == "result_row_too_large" );
+    // A running job without new rows still gives an empty page with its cursor.
+    auto running = status( QStringLiteral( "running" ), false );
+    running[ "resultRecords" ] = 3;
+    const auto waiting = page( running, results( {}, QStringLiteral( "same" ), "job-1", running ),
+                               spec(), false, 3 );
+    CHECK( waiting.rows().empty() );
+    CHECK( waiting.nextCursor() );
+    // A running job with a retained row at the position: the row is too large, not pending.
+    const auto runningStuck
+        = readCaptureDatasetPage( running, spec(), false, 1, 50, [ &running ]( int ) {
+              return results( {}, QStringLiteral( "same" ), "job-1", running );
+          } );
+    CHECK( runningStuck.error.code == "result_row_too_large" );
+    CHECK( runningStuck.error.fieldId == "cursor" );
+    auto noRecords = status();
+    noRecords.remove( "resultRecords" );
+    const auto shape = describeCaptureDataset( noRecords, spec() );
+    CHECK( shape.error.code == "invalid_job_status" );
+    CHECK( shape.error.fieldId == "resultRecords" );
 }

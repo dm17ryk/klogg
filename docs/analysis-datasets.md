@@ -489,11 +489,23 @@ results read: `job_expired` at `jobId`, `invalid_cursor` at `cursor`; a malforme
 typed cursor (including one that is not an object, or whose service cursor the
 job no longer retains) reports its error at `cursor` (or `cursor.<path>`).
 `nextCursor` is a cursor reference bound to the stamp, absent when the service has
-no next page. Its token is `<service cursor>|<selection>`, where the selection is
+no next page. Its token is `<service cursor>|<selection>|<MAC>`. The selection is
 the spec's `queryHash`: the stamp's `schemaId` covers the columns but not the
 subpattern or the capture groups, which a spec can change while keeping every
-column. `captureServiceCursor(token, spec)` returns the service cursor, or
-`stale_cursor` for another selection and `invalid_cursor` for a malformed token.
+column. The MAC is the lowercase hex HMAC-SHA256 of
+`<service cursor>|<selection>|<job ID>` under a random key generated once per
+process, so the selection cannot be swapped for another spec's public hash and a
+token is valid only for its job in the process that issued it (as the service
+cursor already is). `captureServiceCursor(token, jobId, spec)` returns the service
+cursor; `invalid_cursor` for a malformed token or a MAC mismatch (a forged
+selection, another job, another process), `stale_cursor` for a genuine token of
+another selection. The MAC is compared in time independent of where it differs.
+When a single retained row is larger than the service's results-page byte bound,
+`results()` returns no rows and a cursor at the same position, so paging could
+never advance: a typed page reports `result_row_too_large` at `cursor` when the
+results page is empty, has a next cursor and a row exists at its position (the
+status's `resultRecords` exceed it, or the job has ended). A running job without
+new rows still gives an empty page with its cursor.
 `readCaptureDatasetPage` fetches a results page; when the typed page exceeds the
 page payload budget, or its compact UTF-8 JSON exceeds `MaxPageJsonBytes`
 (8 MiB, the bound of untyped results pages and of the MCP output buffer, less a
@@ -524,7 +536,9 @@ every output is unchanged:
   retains is `invalid_cursor`.
 
 Errors keep the file's `{"reason": code}` shape and add `fieldId` (the JSON path,
-under `dataset.` for the spec) when known. Codes:
+under `dataset.` for the spec) when known; typed requests also report
+`invalid_page_size` at `pageSize` and `job_expired` at `jobId` (the untyped
+operations keep their reason-only errors). Codes:
 `invalid_capture_dataset_spec`, `unsupported_schema_version`,
 `invalid_subpattern`, `empty_capture_list`, `capture_limit`, `invalid_capture`,
 `invalid_field_id`, `reserved_field_id`, `duplicate_field_id`,
@@ -533,7 +547,8 @@ under `dataset.` for the spec) when known. Codes:
 `job_expired` (an unknown or expired job is an error, never an empty dataset),
 `unsupported_dataset_kind` (value-count jobs), `invalid_job_status`,
 `invalid_results_page`, `invalid_result_row`, `unknown_subpattern`,
-`unknown_capture_group`, `page_byte_limit`, `invalid_cursor`,
+`unknown_capture_group`, `page_byte_limit`, `result_row_too_large`,
+`invalid_page_size`, `invalid_cursor`,
 `stale_cursor`, plus the F01g page and reference codes.
 
 F01h2 wires `describe_dataset` and the typed `get_analysis_results` to the

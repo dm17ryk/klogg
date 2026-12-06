@@ -237,11 +237,23 @@ TEST_CASE( "Typed capture dataset cursors are bound to their job and spec",
     CHECK( executeAnalysisOperation( service, "describe_dataset", { { "jobId", id } } )
                .payload.value( "reason" )
            == "invalid_request" );
+    const auto badSize = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "pageSize", 1.5 } } );
+    CHECK( badSize.payload.value( "reason" ) == "invalid_page_size" );
+    CHECK( badSize.payload.value( "fieldId" ) == "pageSize" );
     REQUIRE( executeAnalysisOperation( service, "release_analysis_job", { { "jobId", id } } ).ok );
-    CHECK( executeAnalysisOperation( service, "describe_dataset",
-                                     { { "jobId", id }, { "dataset", captureDatasetWire() } } )
-               .payload.value( "reason" )
-           == "job_expired" );
+    for ( const auto& operation : { "describe_dataset", "get_analysis_results" } ) {
+        const auto expired = executeAnalysisOperation(
+            service, operation, { { "jobId", id }, { "dataset", captureDatasetWire() } } );
+        CHECK( expired.payload.value( "reason" ) == "job_expired" );
+        CHECK( expired.payload.value( "fieldId" ) == "jobId" );
+    }
+    // The untyped operations keep their reason-only errors.
+    const auto untyped
+        = executeAnalysisOperation( service, "get_analysis_results", { { "jobId", id } } );
+    CHECK( untyped.payload.value( "reason" ) == "job_expired" );
+    CHECK_FALSE( untyped.payload.contains( "fieldId" ) );
 }
 
 TEST_CASE( "Analysis operation validation and cancellation remain deterministic",

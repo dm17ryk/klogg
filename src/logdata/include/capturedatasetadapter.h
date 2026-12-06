@@ -89,8 +89,11 @@ DataResult<DatasetDescriptor> describeCaptureDataset( const QVariantMap& jobStat
 // starting at `firstRow` (the position the page's request cursor resumes from). The schema is
 // supplied only when `firstPage`. Completion (state, complete, reason) is the results page's,
 // read with its rows and next cursor; historical and newerDataAvailable are the status's. The
-// next cursor's token is "<service cursor>|<selection>",
-// where the selection is the spec's query hash (subpattern and capture groups included).
+// next cursor's token is "<service cursor>|<selection>|<MAC>": the selection is the spec's
+// query hash (subpattern and capture groups included) and the MAC an HMAC-SHA256, under a random
+// per-process key, of "<service cursor>|<selection>|<job ID>". An empty results page with a next
+// cursor while a row exists at `firstRow` (that row alone exceeds the service page byte bound,
+// so paging cannot advance) is result_row_too_large at "cursor".
 DataResult<DatasetPage> decodeCaptureDatasetPage( const QVariantMap& jobStatus,
                                                   const QVariantMap& resultsPage,
                                                   const CaptureDatasetSpec&, bool firstPage,
@@ -109,6 +112,8 @@ DataResult<DatasetPage> readCaptureDatasetPage( const QVariantMap& jobStatus,
 qint64 captureValueJsonBytes( const FieldValue& );
 // Size of the page's compact UTF-8 JSON (encodeDatasetPage), as the transports write it.
 qint64 encodedCapturePageBytes( const DatasetPage& );
-// The service cursor of a typed cursor token: invalid_cursor for a malformed token,
-// stale_cursor when the token was issued for another capture selection.
-DataResult<QString> captureServiceCursor( const QString& token, const CaptureDatasetSpec& );
+// The service cursor of a typed cursor token of job `jobId`: invalid_cursor for a malformed or
+// forged token (MAC mismatch, including a token of another job or process), stale_cursor when a
+// genuine token was issued for another capture selection.
+DataResult<QString> captureServiceCursor( const QString& token, const QString& jobId,
+                                          const CaptureDatasetSpec& );
