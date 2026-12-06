@@ -387,6 +387,23 @@ void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* ou
     for ( const auto& key : unknownKeys( object, knownKeys ) ) {
         warn( QString( "Unknown process step property '%1'" ).arg( key ) );
     }
+    // Review round 8: the delay must be a whole number of milliseconds from 0, as the pack check
+    // requires. The caller reads the delay for every step kind, so a file keeps reading a bad one
+    // as 0. This is only a problem, not a loss of the step's own fields; an interactive input is
+    // refused on it.
+    if ( object.contains( "delay_ms" ) ) {
+        const auto delay = object.value( "delay_ms" );
+        if ( !delay.isDouble() || delay.toDouble() < 0
+             || delay.toDouble() != std::floor( delay.toDouble() )
+             || delay.toDouble() > std::numeric_limits<int>::max() ) {
+            if ( problems ) {
+                problems->push_back(
+                    QString( "Invalid process step delay_ms (it must be a whole number of "
+                             "milliseconds from 0) for %1." )
+                        .arg( context ) );
+            }
+        }
+    }
     if ( object.contains( "program" ) ) {
         const auto program = object.value( "program" );
         if ( program.isString() ) {

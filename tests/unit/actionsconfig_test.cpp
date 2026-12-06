@@ -1592,6 +1592,62 @@ TEST_CASE( "A definition map's lossy process step is refused, naming the field, 
     }
 }
 
+TEST_CASE( "A definition map refuses a process step's bad delay and a skip_if_running that is not "
+           "true or false (#259b review round 8)",
+           "[actionsconfig][responses][process][commander]" )
+{
+    // A map once coerced "500" to 500 and "no" to true, while the actions file and the pack check
+    // took neither.
+    const QVariantMap base{ { "kind", "process" }, { "program", "tool" } };
+    for ( const auto& delay : QVariantList{ QVariant( "500" ), QVariant( -1 ), QVariant( 1.5 ),
+                                            QVariant( 3000000000.0 ) } ) {
+        INFO( delay.toString().toStdString() );
+        auto step = base;
+        step.insert( "delay_ms", delay );
+        QString error;
+        responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+        INFO( error.toStdString() );
+        CHECK( error.contains( "delay_ms" ) );
+        CHECK( error.contains( "step 1" ) );
+        // A file keeps the step, reads the delay as before and warns about it.
+        QStringList warnings;
+        fileDecodedStep( step, &warnings );
+        CHECK( warnings.join( ' ' ).contains( "delay_ms" ) );
+    }
+    {
+        auto step = base;
+        step.insert( "delay_ms", 500 );
+        QString error;
+        const auto response
+            = responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+        INFO( error.toStdString() );
+        CHECK( error.isEmpty() );
+        REQUIRE( response.response.steps.size() == 1 );
+        CHECK( response.response.steps.front().delayMs == 500 );
+    }
+    for ( const auto& skip : QVariantList{ QVariant( "no" ), QVariant( "true" ), QVariant( 1 ) } ) {
+        INFO( skip.toString().toStdString() );
+        auto map = round7ResponseMap( base );
+        auto responseAction = map.value( "response" ).toMap();
+        responseAction.insert( "skip_if_running", skip );
+        map.insert( "response", responseAction );
+        QString error;
+        responseDefinitionFromVariantMap( map, &error );
+        CHECK( error.contains( "skip_if_running" ) );
+    }
+    for ( const bool skip : { true, false } ) {
+        auto map = round7ResponseMap( base );
+        auto responseAction = map.value( "response" ).toMap();
+        responseAction.insert( "skip_if_running", skip );
+        map.insert( "response", responseAction );
+        QString error;
+        const auto response = responseDefinitionFromVariantMap( map, &error );
+        INFO( error.toStdString() );
+        CHECK( error.isEmpty() );
+        CHECK( response.response.skipIfRunning == skip );
+    }
+}
+
 TEST_CASE( "Every valid process step shape reads the same from a map and after a save and reload "
            "(#259b review round 7)",
            "[actionsconfig][responses][process]" )

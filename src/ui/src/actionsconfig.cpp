@@ -2079,8 +2079,18 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     response.response.snapshot = responseAction.value( QStringLiteral( "snapshot" ), false ).toBool();
     response.response.stopCommunication
         = responseAction.value( QStringLiteral( "stop_communication" ), false ).toBool();
-    response.response.skipIfRunning
-        = responseAction.value( QStringLiteral( "skip_if_running" ), false ).toBool();
+    // Review round 8: skip_if_running is taken only as true or false, as the actions file and the
+    // pack check take it; anything else is refused, not coerced.
+    if ( responseAction.contains( QStringLiteral( "skip_if_running" ) ) ) {
+        const auto skipValue = responseAction.value( QStringLiteral( "skip_if_running" ) );
+        if ( skipValue.typeId() == QMetaType::Bool ) {
+            response.response.skipIfRunning = skipValue.toBool();
+        }
+        else {
+            stepProblems.push_back(
+                QStringLiteral( "Invalid skip_if_running (it must be true or false)." ) );
+        }
+    }
 
     const auto inlineActionMap = responseAction.value( QStringLiteral( "action" ) ).toMap();
     if ( !inlineActionMap.isEmpty() ) {

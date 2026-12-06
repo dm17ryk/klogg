@@ -721,6 +721,7 @@
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 0,
+                    "maximum": 2147483647,
                     "default": 30000,
                     "description": "While waiting: a program still running after this long is killed and the step fails. 0 waits without a limit."
                 },
