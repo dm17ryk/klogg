@@ -617,43 +617,49 @@ QMap<QString, QStringList> luaFailures( const QString& diagnostics, const QStrin
         if ( !found[ path ].contains( entry ) )
             found[ path ].append( entry );
     };
+    // A name Lua cut: `...<the end of the chunk name>:<line>: <message>`. The end may have lost the
+    // pack ID, the slash and part of the file name, so it is compared with the end of each whole
+    // `<pack id>/<file name>` (#290 review).
+    static const QRegularExpression cut( QStringLiteral( R"(\.\.\.(.+?):(\d+):\s*(.*)$)" ) );
     struct PackChunk {
         QString path;
-        QString pack;
-        QRegularExpression pattern;
+        QString name; // `<pack id>/<file name>`
+        QRegularExpression whole;
     };
     QVector<PackChunk> packChunks;
     for ( const auto& file : lua ) {
         if ( file.pack.isEmpty() )
             continue;
-        // `<id>/<name>:<line>: <message>`, the ID possibly cut to `...<end of the ID>`.
-        packChunks.append(
-            { file.path, file.pack,
-              QRegularExpression( QStringLiteral( R"((?:^|\s)(\.\.\.)?([a-z0-9._-]*)/)" )
-                                  + QRegularExpression::escape( QFileInfo( file.path ).fileName() )
-                                  + QStringLiteral( R"(:(\d+):\s*(.*)$)" ) ) } );
+        const auto name = file.pack + QLatin1Char( '/' ) + QFileInfo( file.path ).fileName();
+        packChunks.append( { file.path, name,
+                             QRegularExpression( QStringLiteral( R"((?:^|\s))" )
+                                                 + QRegularExpression::escape( name )
+                                                 + QStringLiteral( R"(:(\d+):\s*(.*)$)" ) ) } );
     }
     for ( const auto& raw : diagnostics.split( QLatin1Char( '\n' ) ) ) {
         const auto line = raw.trimmed();
-        // Which pack files the line names. Two files with the same name in one pack, or a cut ID
-        // that ends two packs' IDs, cannot be told apart: such a line marks no row.
+        // Which pack files the line names. Two files with the same name in one pack, or a cut
+        // name that ends two files' names, cannot be told apart: such a line marks no row.
         QStringList paths;
-        QRegularExpressionMatch named;
+        QString lineNumber;
+        QString message;
+        const auto shortened = cut.match( line );
         for ( const auto& chunk : packChunks ) {
-            const auto match = chunk.pattern.match( line );
-            if ( !match.hasMatch() )
-                continue;
-            const auto id = match.captured( 2 );
-            const bool shortened = !match.captured( 1 ).isEmpty();
-            if ( chunk.pack != id && !( shortened && chunk.pack.endsWith( id ) ) )
+            const auto match = chunk.whole.match( line );
+            const bool named = match.hasMatch()
+                               || ( shortened.hasMatch()
+                                    && chunk.name.endsWith( shortened.captured( 1 ) ) );
+            if ( !named )
                 continue;
             if ( !paths.contains( chunk.path ) )
                 paths.append( chunk.path );
-            named = match;
+            const auto& source = match.hasMatch() ? match : shortened;
+            lineNumber = source.captured( match.hasMatch() ? 1 : 2 );
+            message = source.captured( match.hasMatch() ? 2 : 3 );
         }
         if ( !paths.isEmpty() ) {
             if ( paths.size() == 1 )
-                add( paths.front(), named.captured( 3 ), named.captured( 4 ) );
+                add( paths.front(), lineNumber, message );
             continue;
         }
         const auto user = selected.match( line );

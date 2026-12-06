@@ -726,6 +726,14 @@ TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previe
         const auto found = previewroutes::luaFailures( "...ample.luapack/extra.lua:7: boom",
                                                        userLua, lua );
         CHECK( found.keys() == QStringList{ "C:/store/luapack/extra.lua" } );
+        // A file name longer than Lua's 56-character tail loses the ID and the slash too.
+        const QString longName = QString( 60, QLatin1Char( 'a' ) ) + ".lua";
+        auto withLong = lua;
+        withLong.append( { "C:/store/luapack/" + longName, {}, "org.example.luapack" } );
+        const auto tail = "..." + longName.right( 56 ) + ":3: boom";
+        CHECK( previewroutes::luaFailures( tail, userLua, withLong ).value(
+                   "C:/store/luapack/" + longName )
+               == QStringList{ "line 3: boom" } );
     }
     SECTION( "a line that fits two files marks neither" )
     {
