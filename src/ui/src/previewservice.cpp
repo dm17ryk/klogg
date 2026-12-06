@@ -627,6 +627,8 @@ public:
                  && failed.value( "state" ) == "failed" ) {
                 externalBackend_ = TsharkBackend;
                 fallbackCarrier_ = carrier;
+                // Its stage, times and diagnostics stay with the fallback, as an engine's do.
+                engineDetails_ = engineDetailsOf( failed );
                 fallBack( failed.value( "reason" ).toString() );
                 return;
             }

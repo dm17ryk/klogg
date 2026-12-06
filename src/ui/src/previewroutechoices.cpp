@@ -602,40 +602,67 @@ QVector<Warning> check( const QVariantMap& configuration, const Choices& choices
 QMap<QString, QStringList> luaFailures( const QString& diagnostics, const QStringList& userLua,
                                         const QVector<LuaFile>& lua )
 {
-    // `...\preview-<id>\selected-0.lua:3: message` (the user's files run from the session folder).
-    static const QRegularExpression selected(
-        QStringLiteral( R"(selected-(\d+)\.lua:(\d+):\s*(.*)$)" ) );
-    // `org.example.pack/content.lua:2: message`, possibly shortened to `...ample.pack/...`.
-    static const QRegularExpression packFile(
-        QStringLiteral( R"((\.\.\.)?([^\s/\\]*)/([^\s/\\:]+\.lua):(\d+):\s*(.*)$)" ) );
+    // The chunk names the preview worker gives TShark (message_decoder_preview_worker.py):
+    // - a pack file runs as exactly `<pack id>/<its file name>`; pack IDs are [a-z0-9._-], file
+    //   names keep their spaces and case;
+    // - the user's n-th file runs as `<workspace>/preview-<random>/selected-<n>.lua`.
+    // Lua cuts a long name to `...` and its last 56 characters, which always keep the
+    // `preview-<random>` folder of a user file. A pack file is matched first, as the whole chunk
+    // name, so a pack file called selected-0.lua is not taken for the user's first file.
+    static const QRegularExpression selected( QStringLiteral(
+        R"((?:^|[\s\\/])preview-[^\s\\/]+[\\/]selected-(\d+)\.lua:(\d+):\s*(.*)$)" ) );
     QMap<QString, QStringList> found;
     const auto add = [ &found ]( const QString& path, const QString& line, const QString& text ) {
         const auto entry = tr( "line %1: %2" ).arg( line, text.trimmed() );
         if ( !found[ path ].contains( entry ) )
             found[ path ].append( entry );
     };
+    struct PackChunk {
+        QString path;
+        QString pack;
+        QRegularExpression pattern;
+    };
+    QVector<PackChunk> packChunks;
+    for ( const auto& file : lua ) {
+        if ( file.pack.isEmpty() )
+            continue;
+        // `<id>/<name>:<line>: <message>`, the ID possibly cut to `...<end of the ID>`.
+        packChunks.append(
+            { file.path, file.pack,
+              QRegularExpression( QStringLiteral( R"((?:^|\s)(\.\.\.)?([a-z0-9._-]*)/)" )
+                                  + QRegularExpression::escape( QFileInfo( file.path ).fileName() )
+                                  + QStringLiteral( R"(:(\d+):\s*(.*)$)" ) ) } );
+    }
     for ( const auto& raw : diagnostics.split( QLatin1Char( '\n' ) ) ) {
         const auto line = raw.trimmed();
-        const auto user = selected.match( line );
-        if ( user.hasMatch() ) {
-            bool ok = false;
-            const auto index = user.captured( 1 ).toInt( &ok );
-            if ( ok && index >= 0 && index < userLua.size() )
-                add( userLua.at( index ), user.captured( 2 ), user.captured( 3 ) );
-            continue;
-        }
-        const auto pack = packFile.match( line );
-        if ( !pack.hasMatch() )
-            continue;
-        const bool shortened = !pack.captured( 1 ).isEmpty();
-        const auto id = pack.captured( 2 );
-        const auto name = pack.captured( 3 );
-        for ( const auto& file : lua ) {
-            if ( file.pack.isEmpty() || QFileInfo( file.path ).fileName() != name )
+        // Which pack files the line names. Two files with the same name in one pack, or a cut ID
+        // that ends two packs' IDs, cannot be told apart: such a line marks no row.
+        QStringList paths;
+        QRegularExpressionMatch named;
+        for ( const auto& chunk : packChunks ) {
+            const auto match = chunk.pattern.match( line );
+            if ( !match.hasMatch() )
                 continue;
-            if ( file.pack == id || ( shortened && file.pack.endsWith( id ) ) )
-                add( file.path, pack.captured( 4 ), pack.captured( 5 ) );
+            const auto id = match.captured( 2 );
+            const bool shortened = !match.captured( 1 ).isEmpty();
+            if ( chunk.pack != id && !( shortened && chunk.pack.endsWith( id ) ) )
+                continue;
+            if ( !paths.contains( chunk.path ) )
+                paths.append( chunk.path );
+            named = match;
         }
+        if ( !paths.isEmpty() ) {
+            if ( paths.size() == 1 )
+                add( paths.front(), named.captured( 3 ), named.captured( 4 ) );
+            continue;
+        }
+        const auto user = selected.match( line );
+        if ( !user.hasMatch() )
+            continue;
+        bool ok = false;
+        const auto index = user.captured( 1 ).toInt( &ok );
+        if ( ok && index >= 0 && index < userLua.size() )
+            add( userLua.at( index ), user.captured( 2 ), user.captured( 3 ) );
     }
     return found;
 }

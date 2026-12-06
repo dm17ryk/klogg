@@ -18,6 +18,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QStyle>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTemporaryFile>
@@ -662,14 +663,20 @@ TEST_CASE( "The Lua list shows the enabled packs' Lua files read-only", "[previe
 
 TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previewroutes]" )
 {
-    // #290: the worker loads the user's n-th file as selected-<n>.lua and a pack's file as
-    // <pack-id>/<file>; TShark names only the copy.
+    // #290: the worker loads the user's n-th file as <workspace>/preview-<random>/selected-<n>.lua
+    // and a pack's file as exactly <pack-id>/<file name>; TShark names only the copy.
     const QStringList userLua{ "C:/lua/first.lua", "C:/lua/second.lua" };
     const QVector<previewroutes::LuaFile> lua{
         { "C:/lua/first.lua", {}, {} },
         { "C:/store/luapack/content.lua", {}, "org.example.luapack" },
         { "C:/store/luapack/extra.lua", {}, "org.example.luapack" },
-        { "C:/store/other/content.lua", {}, "org.example.other" } };
+        { "C:/store/luapack/My Decoder.LUA", {}, "org.example.luapack" },
+        { "C:/store/luapack/selected-0.lua", {}, "org.example.luapack" },
+        { "C:/store/other/content.lua", {}, "org.example.other" },
+        { "C:/store/twins/a/same.lua", {}, "org.example.twins" },
+        { "C:/store/twins/b/same.lua", {}, "org.example.twins" },
+        { "C:/store/ab/shared.lua", {}, "org.one.ab" },
+        { "C:/store/cab/shared.lua", {}, "org.two.cab" } };
     SECTION( "a user file, by its index, from TShark's temporary path" )
     {
         const auto found = previewroutes::luaFailures(
@@ -680,15 +687,39 @@ TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previe
         REQUIRE( found.size() == 1 );
         CHECK( found.value( "C:/lua/second.lua" )
                == QStringList{ "line 3: unexpected symbol near 'x'" } );
+        // Lua cut the long path, Linux separators.
+        CHECK( previewroutes::luaFailures( "...e/work/preview-k2j3h4g5/selected-0.lua:4: e",
+                                           userLua, lua )
+                   .keys()
+               == QStringList{ "C:/lua/first.lua" } );
     }
-    SECTION( "a pack file, by pack ID and file name" )
+    SECTION( "a pack file, by pack ID and file name, keeping the whole error" )
     {
         const auto found = previewroutes::luaFailures(
             " org.example.luapack/content.lua:2: Proto_new: there cannot be two protocols with "
             "the same description",
             userLua, lua );
         REQUIRE( found.keys() == QStringList{ "C:/store/luapack/content.lua" } );
-        CHECK( found.first().first().startsWith( "line 2: Proto_new" ) );
+        CHECK( found.first()
+               == QStringList{ "line 2: Proto_new: there cannot be two protocols with the same "
+                               "description" } );
+    }
+    SECTION( "a pack file name with a space and an upper-case extension" )
+    {
+        CHECK( previewroutes::luaFailures( "org.example.luapack/My Decoder.LUA:5: boom", userLua,
+                                           lua )
+                   .keys()
+               == QStringList{ "C:/store/luapack/My Decoder.LUA" } );
+    }
+    SECTION( "a pack file called selected-0.lua is the pack's, not the user's first file" )
+    {
+        CHECK( previewroutes::luaFailures( "org.example.luapack/selected-0.lua:3: boom", userLua,
+                                           lua )
+                   .keys()
+               == QStringList{ "C:/store/luapack/selected-0.lua" } );
+        // selected-<n>.lua outside a preview session folder is no user file.
+        CHECK( previewroutes::luaFailures( "C:\\elsewhere\\selected-0.lua:3: boom", userLua, lua )
+                   .isEmpty() );
     }
     SECTION( "a pack file whose name Lua shortened" )
     {
@@ -696,9 +727,20 @@ TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previe
                                                        userLua, lua );
         CHECK( found.keys() == QStringList{ "C:/store/luapack/extra.lua" } );
     }
+    SECTION( "a line that fits two files marks neither" )
+    {
+        // Two files called same.lua in one pack: the chunk name holds only the file name.
+        CHECK( previewroutes::luaFailures( "org.example.twins/same.lua:1: e", userLua, lua )
+                   .isEmpty() );
+        // A cut ID that ends both org.one.ab and org.two.cab.
+        CHECK( previewroutes::luaFailures( "...ab/shared.lua:1: e", userLua, lua ).isEmpty() );
+        // The same cut name with more of the ID left is unique again.
+        CHECK( previewroutes::luaFailures( "...o.cab/shared.lua:1: e", userLua, lua ).keys()
+               == QStringList{ "C:/store/cab/shared.lua" } );
+    }
     SECTION( "nothing known: an index past the list, an unknown pack, no file at all" )
     {
-        CHECK( previewroutes::luaFailures( "x\\selected-5.lua:1: e\n"
+        CHECK( previewroutes::luaFailures( "x\\preview-1a2b\\selected-5.lua:1: e\n"
                                            "org.example.missing/content.lua:1: e\n"
                                            "Lua Error: private source\n",
                                            userLua, lua )
@@ -706,9 +748,10 @@ TEST_CASE( "TShark's Lua errors are matched to the Lua file they name", "[previe
     }
     SECTION( "the same line twice is listed once; two lines of a file are both listed" )
     {
-        const auto found = previewroutes::luaFailures(
-            "y\\selected-0.lua:1: a\ny\\selected-0.lua:1: a\ny\\selected-0.lua:9: b", userLua,
-            lua );
+        const auto found = previewroutes::luaFailures( "y\\preview-1a2b\\selected-0.lua:1: a\n"
+                                                       "y\\preview-1a2b\\selected-0.lua:1: a\n"
+                                                       "y\\preview-1a2b\\selected-0.lua:9: b",
+                                                       userLua, lua );
         CHECK( found.value( "C:/lua/first.lua" ) == QStringList{ "line 1: a", "line 9: b" } );
     }
 }
@@ -735,20 +778,27 @@ TEST_CASE( "The Lua list marks the file TShark reported a Lua error for", "[prev
     auto* scripts = dialog.findChild<QListWidget*>( "decoderLuaScripts" );
     REQUIRE( scripts );
     REQUIRE( scripts->count() == 2 );
-    const auto marked = [ & ]( int row ) { return !scripts->item( row )->icon().isNull(); };
+    // Marked means the style's warning icon, not just any icon.
+    const auto warning
+        = dialog.style()->standardIcon( QStyle::SP_MessageBoxWarning ).pixmap( 16 ).toImage();
+    const auto marked = [ & ]( int row ) {
+        const auto icon = scripts->item( row )->icon();
+        return !icon.isNull() && icon.pixmap( 16 ).toImage() == warning;
+    };
     CHECK_FALSE( marked( 0 ) );
     CHECK_FALSE( marked( 1 ) );
 
     SECTION( "a failure of an older revision is ignored" )
     {
-        settings.noteLuaFailure( "an-older-revision", "t\\selected-0.lua:2: boom" );
+        settings.noteLuaFailure( "an-older-revision", "t\\preview-1a2b\\selected-0.lua:2: boom" );
         CHECK( settings.luaFailure().isEmpty() );
         CHECK_FALSE( marked( 0 ) );
     }
     SECTION( "the user's file: icon and error, until the settings change" )
     {
         settings.noteLuaFailure( settings.revision(),
-                                 "Lua: Error during loading:\n t\\selected-0.lua:2: '=' expected" );
+                                 "Lua: Error during loading:\n"
+                                 " t\\preview-1a2b\\selected-0.lua:2: '=' expected" );
         CHECK( marked( 0 ) );
         CHECK_FALSE( marked( 1 ) );
         CHECK( scripts->item( 0 )->toolTip().contains( "line 2: '=' expected" ) );

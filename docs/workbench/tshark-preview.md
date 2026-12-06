@@ -308,9 +308,12 @@ not load next to the pack's.
 
 The TShark / Lua dialog marks the file a Lua error names (#290): its row in
 the Lua list gets a warning icon, and its tooltip the error lines
-("line 3: ..."). TShark names only the worker's copy, `selected-<n>.lua` for
-the user's n-th file or `<pack-id>/<file>` for a pack's, so the dialog maps it
-back to the file. The mark belongs to the settings revision it happened in:
+("line 3: ..."). TShark names only the worker's copy: exactly `<pack-id>/<file>`
+for a pack's file, and `preview-<random>/selected-<n>.lua` in the session
+folder for the user's n-th file. The dialog maps it back to the file, a pack
+file first. A line that fits two files (two files of one pack with the same
+name, or an ID Lua cut to a part two packs share) marks neither. The mark
+belongs to the settings revision it happened in:
 changing the settings or the packs, or an edit of a watched Lua file, clears
 it. An error that names no listed file (a decode error) shows only in the
 pane.
