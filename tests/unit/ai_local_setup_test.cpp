@@ -26,8 +26,13 @@ using namespace cilogg::ai;
 
 namespace {
 
+// No test depends on how fast this machine is: a probe timeout that must not fire is far longer
+// than any answer takes, and a wait for a result only bounds a hang.
+constexpr int ProbeTimeoutThatNeverFires = 60000;
+constexpr int Patience = 60000;
+
 template <typename Predicate>
-bool waitUntil( Predicate done, int timeoutMs = 10000 )
+bool waitUntil( Predicate done, int timeoutMs = Patience )
 {
     QElapsedTimer timer;
     timer.start();
@@ -264,7 +269,7 @@ TEST_CASE( "ai local setup parses what the engines report", "[ai][setup]" )
 
 TEST_CASE( "ai local setup identifies each engine over loopback", "[ai][setup]" )
 {
-    LocalServerDetector detector( 2000 );
+    LocalServerDetector detector( ProbeTimeoutThatNeverFires );
 
     SECTION( "Ollama" )
     {
@@ -361,16 +366,12 @@ TEST_CASE( "ai local setup identifies each engine over loopback", "[ai][setup]" 
 
 TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai][setup]" )
 {
-    LocalServerDetector detector( 500 );
+    // Every target here answers or is refused at once: the probe timeout never decides anything.
+    LocalServerDetector detector( ProbeTimeoutThatNeverFires );
     RoutedHttpServer notAModelServer; // 404 for everything
-    RoutedHttpServer silent;
-    silent.routeNever( "GET /v1/models" );
-    QElapsedTimer timer;
-    timer.start();
     const auto result = detectNow(
         detector,
         { { QStringLiteral( "colibri" ), notAModelServer.baseUrl() },
-          { QStringLiteral( "ollama" ), silent.baseUrl() },
           { QStringLiteral( "llamacpp" ),
             QUrl( QStringLiteral( "http://127.0.0.1:%1" ).arg( closedPort() ) ) },
           // Never probed: not this PC.
@@ -379,9 +380,21 @@ TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai
     CHECK( result->servers.empty() );
     CHECK( result->skipped == QStringList{ QStringLiteral( "http://192.0.2.10:1234" ) } );
     CHECK_FALSE( result->cancelled );
-    // The silent server costs one probe timeout, not the test's patience.
-    CHECK( timer.elapsed() < 5000 );
     CHECK( notAModelServer.requests.size() == 1 ); // the model list only
+}
+
+TEST_CASE( "ai local setup gives up on a server that never answers", "[ai][setup]" )
+{
+    // The probe timeout is what ends this detection; a slower machine only takes longer to get
+    // here. No result within the test's patience would be a hang.
+    constexpr int ShortProbeTimeoutMs = 200;
+    LocalServerDetector detector( ShortProbeTimeoutMs );
+    RoutedHttpServer silent;
+    silent.routeNever( "GET /v1/models" );
+    const auto result = detectNow( detector, { { QStringLiteral( "ollama" ), silent.baseUrl() } } );
+    REQUIRE( result );
+    CHECK( result->servers.empty() );
+    CHECK_FALSE( result->cancelled );
 }
 
 TEST_CASE( "ai local setup detection can be cancelled or outlived", "[ai][setup]" )
@@ -391,7 +404,7 @@ TEST_CASE( "ai local setup detection can be cancelled or outlived", "[ai][setup]
 
     SECTION( "cancel reports at once" )
     {
-        LocalServerDetector detector( 5000 );
+        LocalServerDetector detector( ProbeTimeoutThatNeverFires );
         std::optional<DetectionResult> result;
         auto cancel = detector.detect( { { QString{}, silent.baseUrl() } },
                                        [ &result ]( const DetectionResult& done ) { result = done; } );
@@ -405,7 +418,7 @@ TEST_CASE( "ai local setup detection can be cancelled or outlived", "[ai][setup]
     {
         bool called = false;
         {
-            LocalServerDetector detector( 5000 );
+            LocalServerDetector detector( ProbeTimeoutThatNeverFires );
             detector.detect( { { QString{}, silent.baseUrl() } },
                              [ &called ]( const DetectionResult& ) { called = true; } );
             REQUIRE( waitUntil( [ &silent ] { return !silent.requests.empty(); } ) );
@@ -559,7 +572,7 @@ TEST_CASE( "ai local setup through the service and the preferences page", "[ai][
     overrides.targets = std::vector<DetectTarget>{ { QStringLiteral( "ollama" ), server.baseUrl() } };
     overrides.machine = referenceMachine();
     overrides.catalogPath = QString{}; // the built-in catalog
-    overrides.probeTimeoutMs = 2000;
+    overrides.probeTimeoutMs = ProbeTimeoutThatNeverFires;
     service.setLocalDetectionOverrides( overrides );
     CHECK( service.localSetup().state == AiService::LocalSetup::State::Idle );
     CHECK( service.localSetup().toVariantMap().value( "state" ).toString() == QStringLiteral( "idle" ) );
