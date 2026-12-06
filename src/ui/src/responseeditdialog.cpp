@@ -749,6 +749,7 @@ protected:
 
     void setProcess( const ResponseProcessStep& process )
     {
+        shownProcess_ = process;
         processProgramEdit_->setText( process.program );
         // The step's own arguments, kept as they are unless the text is edited (#259b review
         // round 3): one per line, when that reads back the same; else each quoted and escaped, read
@@ -800,6 +801,7 @@ protected:
         process.filter.caseInsensitive = processFilterCaseCheck_->isChecked();
         process.filter.group = processFilterGroupEdit_->text().trimmed();
         process.stopOnFailure = processStopOnFailureCheck_->isChecked();
+        carryResponseProcessStepSource( &process, shownProcess_ );
         return process;
     }
 
@@ -1099,6 +1101,9 @@ protected:
     // The arguments setProcess showed, and the text it showed them as.
     QStringList shownArguments_;
     QString shownArgumentsText_;
+    // The step as it was shown (#259b review round 6): an unedited step keeps what only its
+    // source holds (a field this CILogg does not know).
+    ResponseProcessStep shownProcess_;
     QLineEdit* processWorkingDirectoryEdit_ = nullptr;
     QCheckBox* processWaitCheck_ = nullptr;
     QSpinBox* processTimeoutSpin_ = nullptr;

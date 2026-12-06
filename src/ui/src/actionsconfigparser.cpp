@@ -360,12 +360,18 @@ bool parseAction( const QJsonObject& object,
 }
 
 // A process step (#259b). Every field but the program has a default; a field of the wrong type is
-// a warning (a pack takes it as an error) and keeps its default. False, with a warning, when the
-// step has no program: it is left out.
-bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStringList* warnings,
+// a warning (a pack takes it as an error) and keeps its default. Review round 6: the step is always
+// kept. One the fields do not carry whole (no program, a field this CILogg does not know or could
+// not read) or that the safety rules refuse keeps its object as it was read (source), so a save
+// writes it back unchanged; a refused one, or one without a program, also makes its whole response
+// refuse to run (responseProcessRefusal), with a warning here: dropping it would let the response's
+// other steps run without the step that guarded them.
+void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStringList* warnings,
                        const QString& context )
 {
-    const auto warn = [ warnings, &context ]( const QString& what ) {
+    bool lossy = false;
+    const auto warn = [ warnings, &context, &lossy ]( const QString& what ) {
+        lossy = true;
         if ( warnings ) {
             warnings->push_back( QString( "%1 for %2." ).arg( what, context ) );
         }
@@ -376,14 +382,12 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
                                       "capture",        "capture_stderr",
                                       "filter",         "stop_on_failure" };
     for ( const auto& key : unknownKeys( object, knownKeys ) ) {
-        warn( QString( "Unknown process step property '%1'" ).arg( key ) );
+        warn( QString( "Unknown process step property '%1' (kept as it is)" ).arg( key ) );
     }
     const auto program = object.value( "program" );
-    if ( !program.isString() || program.toString().trimmed().isEmpty() ) {
-        warn( QStringLiteral( "Missing program in process step" ) );
-        return false;
+    if ( program.isString() ) {
+        out->program = program.toString();
     }
-    out->program = program.toString();
     if ( object.contains( "arguments" ) ) {
         const auto arguments = object.value( "arguments" );
         bool allText = arguments.isArray();
@@ -417,17 +421,6 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
         }
     };
     text( "working_directory", &out->workingDirectory );
-    // A step that may not run as written (a placeholder in its program or working directory, a
-    // quoted program, or cmd.exe / a batch file with a placeholder in its arguments) is left out
-    // with a warning, as one without a program is (independent review of #259b).
-    const auto refusesToRun = [ & ] {
-        const auto refusal = responseProcessStepRefusal( *out );
-        if ( refusal.isEmpty() ) {
-            return true;
-        }
-        warn( refusal.chopped( 1 ) ); // without its full stop: the warning adds its own
-        return false;
-    };
     flag( object, "wait", &out->wait );
     flag( object, "capture", &out->capture );
     flag( object, "capture_stderr", &out->captureStderr );
@@ -443,15 +436,14 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
             warn( QStringLiteral( "Invalid process step timeout_ms" ) );
         }
     }
-    if ( object.contains( "filter" ) ) {
-        if ( !object.value( "filter" ).isObject() ) {
-            warn( QStringLiteral( "Invalid process step filter" ) );
-            return refusesToRun();
-        }
+    if ( object.contains( "filter" ) && !object.value( "filter" ).isObject() ) {
+        warn( QStringLiteral( "Invalid process step filter" ) );
+    }
+    else if ( object.contains( "filter" ) ) {
         const auto filter = object.value( "filter" ).toObject();
         const QSet<QString> filterKeys = { "pattern", "invert", "case_insensitive", "group" };
         for ( const auto& key : unknownKeys( filter, filterKeys ) ) {
-            warn( QString( "Unknown process step filter property '%1'" ).arg( key ) );
+            warn( QString( "Unknown process step filter property '%1' (kept as it is)" ).arg( key ) );
         }
         if ( filter.contains( "pattern" ) ) {
             if ( filter.value( "pattern" ).isString() ) {
@@ -480,7 +472,17 @@ bool parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
             }
         }
     }
-    return refusesToRun();
+    // A step that may not run as written (no program, a placeholder in its program or working
+    // directory, a quoted program, a shape Windows rewrites, or cmd.exe / a batch file with a
+    // placeholder in its arguments): kept, and its response runs none of its steps.
+    if ( const auto refusal = responseProcessStepRefusal( *out ); !refusal.isEmpty() ) {
+        warn( QStringLiteral( "%1 The step is kept, and the response runs none of its steps until "
+                              "it is fixed" )
+                  .arg( refusal ) );
+    }
+    if ( lossy ) {
+        keepResponseProcessStepSource( out, object.toVariantMap() );
+    }
 }
 
 bool parseResponse( const QJsonObject& object,
@@ -688,12 +690,11 @@ bool parseResponse( const QJsonObject& object,
                     continue;
                 }
                 if ( step.isProcess() ) {
-                    if ( parseProcessStep( stepObj, &step.process, warnings,
-                                           QString( "response '%1' step %2" )
-                                               .arg( out->name )
-                                               .arg( stepIndex ) ) ) {
-                        out->response.steps.push_back( step );
-                    }
+                    parseProcessStep( stepObj, &step.process, warnings,
+                                      QString( "response '%1' step %2" )
+                                          .arg( out->name )
+                                          .arg( stepIndex ) );
+                    out->response.steps.push_back( step );
                     continue;
                 }
                 if ( stepObj.value( "action_id" ).isDouble() ) {

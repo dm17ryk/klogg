@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QPointer>
@@ -30,6 +31,7 @@
 #include "persistentinfo.h"
 #include "processstepcases.h"
 #include "processstepsafety.h"
+#include "responsestablemodel.h"
 #include "serialcaptureworker.h"
 
 namespace {
@@ -1865,11 +1867,15 @@ TEST_CASE( "Destroying the session while a waiting program runs neither crashes 
     CHECK_FALSE( keptOutput().contains( QStringLiteral( "LATE" ) ) );
 }
 
-TEST_CASE( "A process step that may not run as written fails without starting (#259b review)",
+TEST_CASE( "A process step that may not run as written keeps its whole response from running "
+           "(#259b review)",
            "[serial][session][actions][actionruntime][responses][process]" )
 {
-    // The validation refuses these; a step that still reaches the runtime (an older file, a pack
-    // read another way) fails at once, and its program and working directory are never resolved.
+    // The validation refuses these; a step that still reaches the runtime (an older file, which
+    // the parser now keeps the step of, a pack read another way) starts nothing, and its program
+    // and working directory are never resolved. Review round 6: the response's other steps do not
+    // run either, earlier or later, whatever "stop on failure" says: the refused step may be the
+    // guard they depend on.
     using cilogg::diagnostics::ActivityJournal;
     ScopedActionsState restore;
     ActionsManager::instance().setAutoResponsesEnabled( true );
@@ -1919,7 +1925,8 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
     }
     step.process.stopOnFailure = stop;
     auto response = testResponse( 7523 );
-    response.response.steps = { step, inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
+    response.response.steps = { inlineResponseStep( QStringLiteral( "BEFORE" ), 0 ), step,
+                                inlineResponseStep( QStringLiteral( "AFTER" ), 0 ) };
     ScopedProcessApproval approval( response );
     StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_REFUSED" ) ) );
     StreamSessionTestAccess::openConnection( session );
@@ -1927,20 +1934,22 @@ TEST_CASE( "A process step that may not run as written fails without starting (#
     // The match offers the fixture itself as ${1}: it is still not run.
     const QMap<QString, QString> captures{ { QStringLiteral( "1" ),
                                              QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) } };
-    QString error;
-    CHECK( executeResponseDefinition( &session, response, captures, &error,
-                                      QStringLiteral( "\" & calc & \"" ) )
-           == !stop );
-    if ( stop ) {
+    for ( int match = 0; match < 2; ++match ) {
+        CAPTURE( match );
+        QString error;
+        CHECK_FALSE( executeResponseDefinition( &session, response, captures, &error,
+                                                QStringLiteral( "\" & calc & \"" ) ) );
         CHECK( error.contains( "refused" ) );
     }
     REQUIRE( waitForActionTimers() );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
-    const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
-    REQUIRE( failed.size() == 1 );
-    CHECK( failed.front().data.value( "refused" ).toBool() );
+    CHECK( responseEntries( QStringLiteral( "process_failed" ) ).isEmpty() );
+    // Journaled once per response, as an unapproved one is, not on every match.
+    const auto refused = responseEntries( QStringLiteral( "process_refused" ) );
+    REQUIRE( refused.size() == 1 );
+    CHECK( refused.front().data.value( "refusal" ).toString().startsWith( "step 2 " ) );
     CHECK( session.findChildren<QProcess*>().isEmpty() );
-    CHECK( journaledSends().size() == ( stop ? 0 : 1 ) );
+    CHECK( journaledSends().isEmpty() );
 }
 
 TEST_CASE( "A process step keeps its last kept lines and counts the dropped ones (#259b review)",
@@ -2306,13 +2315,14 @@ TEST_CASE( "A process step with a control character in its program or folder sta
             ScopedProcessApproval approval( response );
             ActivityJournal::clear();
             QString error;
-            CHECK( executeResponseDefinition( &session, response, {}, &error ) );
-            const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
-            REQUIRE( failed.size() == 1 );
-            CHECK( failed.front().data.value( "refused" ).toBool() );
-            CHECK( failed.front().text.contains( QStringLiteral( "control character" ) ) );
+            // Review round 6: refused before any step, the later send included.
+            CHECK_FALSE( executeResponseDefinition( &session, response, {}, &error ) );
+            const auto refused = responseEntries( QStringLiteral( "process_refused" ) );
+            REQUIRE( refused.size() == 1 );
+            CHECK( refused.front().text.contains( QStringLiteral( "control character" ) ) );
             CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
             CHECK( session.findChildren<QProcess*>().isEmpty() );
+            CHECK( journaledSends().isEmpty() );
         }
     }
 }
@@ -2347,19 +2357,21 @@ TEST_CASE( "A batch file followed by a tab in the program is refused before Wind
         ScopedProcessApproval approval( response );
         ActivityJournal::clear();
         QString error;
-        CHECK( executeResponseDefinition( &session, response, {}, &error ) );
+        const auto ran = executeResponseDefinition( &session, response, {}, &error );
         REQUIRE( waitForPrograms( session ) );
+        return ran;
     };
 
-    run( batch + QLatin1Char( '\t' ) + QStringLiteral( "foo" ) );
+    // Review round 6: refused when the response fires, before any step.
+    CHECK_FALSE( run( batch + QLatin1Char( '\t' ) + QStringLiteral( "foo" ) ) );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
-    const auto refused = responseEntries( QStringLiteral( "process_failed" ) );
+    const auto refused = responseEntries( QStringLiteral( "process_refused" ) );
     REQUIRE( refused.size() == 1 );
-    CHECK( refused.front().data.value( "refused" ).toBool() );
+    CHECK( refused.front().text.contains( QStringLiteral( "control character" ) ) );
     CHECK_FALSE( QFile::exists( marker ) );
 
     // The same batch file without the tab runs (the marker shows the check above would see it).
-    run( batch );
+    CHECK( run( batch ) );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
     REQUIRE( QTest::qWaitFor( [ &marker ] { return QFile::exists( marker ); }, 15000 ) );
 }
@@ -2454,6 +2466,12 @@ TEST_CASE( "A process step's program resolves to the file the platform would run
     REQUIRE( QFile::copy( fixture.absoluteFilePath(), folder.filePath( QStringLiteral( "tool" ) ) ) );
     CHECK( sameFile( resolvedProgram( QStringLiteral( "./tool" ), folder.path() ),
                      folder.filePath( QStringLiteral( "tool" ) ) ) );
+    // Review round 6: "./" and "../" programs are allowed, against the working directory.
+    REQUIRE( QDir( folder.path() ).mkpath( QStringLiteral( "sub" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "../tool" ), folder.filePath( "sub" ) ),
+                     folder.filePath( QStringLiteral( "tool" ) ) ) );
+    CHECK( cilogg::plugins::processstep::refusal( QStringLiteral( "../tool" ), {}, {} )
+           == cilogg::plugins::processstep::Refusal::None );
     // Only Windows runs a batch file through cmd.exe.
     CHECK_FALSE( cilogg::plugins::processstep::resolvedParsesOwnArguments(
         folder.filePath( QStringLiteral( "tool" ) ) ) );
@@ -2779,3 +2797,393 @@ TEST_CASE( "A load that fails keeps every approval", "[actions][responses][proce
     CHECK( manager.processesApproved( response ) );
     CHECK_FALSE( settings.contains( keyOf( 7582 ) ) );
 }
+
+namespace {
+// An actions file (version 5) with these responses (id, steps), each matching "READY".
+QByteArray actionsFile( const QVector<QPair<int, QJsonArray>>& responses )
+{
+    QJsonArray list;
+    for ( const auto& response : responses ) {
+        list.append( QJsonObject{
+            { "id", response.first },
+            { "name", QStringLiteral( "Round 6 response %1" ).arg( response.first ) },
+            { "enabled", true },
+            { "hidden", false },
+            { "match", QJsonObject{ { "type", "string" }, { "value", "READY" } } },
+            { "response", QJsonObject{ { "steps", response.second } } } } );
+    }
+    return QJsonDocument( QJsonObject{ { "version", 5 },
+                                       { "actions", QJsonArray{} },
+                                       { "responses", list } } )
+        .toJson( QJsonDocument::Compact );
+}
+
+// Step `index` of response `id` as the actions file on disk now holds it (its compact JSON): the
+// parser keeps such a step's object as it read it.
+QByteArray savedStep( int id, int index )
+{
+    const auto loaded = ActionsRepository().load();
+    for ( const auto& response : loaded.responses ) {
+        if ( response.id == id && index < response.response.steps.size() ) {
+            return QJsonDocument( QJsonObject::fromVariantMap(
+                                      response.response.steps.at( index ).process.source ) )
+                .toJson( QJsonDocument::Compact );
+        }
+    }
+    return {};
+}
+
+QJsonObject firstStepOf( const ResponseDefinition& response )
+{
+    return QJsonObject::fromVariantMap( responseDefinitionToVariantMap( response )
+                                            .value( "response" )
+                                            .toMap()
+                                            .value( "steps" )
+                                            .toList()
+                                            .front()
+                                            .toMap() );
+}
+} // namespace
+
+TEST_CASE( "A refused process step is kept at load, keeps its response from running, and survives "
+           "a save (#259b review round 6)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // A response guarded by a program ("back up first, then erase"): when the safety rules refuse
+    // the program, leaving the step out would let the ERASE run on every match, and the next save
+    // would delete the guard for good. It is kept, as written, and the response runs nothing.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    const QJsonObject refusedStep{ { "kind", "process" },
+                                   { "program", "C:\\tools\\backup.bat." },
+                                   { "wait", true },
+                                   { "stop_on_failure", true } };
+    const QJsonObject eraseStep{ { "kind", "inline" },
+                                 { "delay_ms", 0 },
+                                 { "action", QJsonObject{ { "type", "string" },
+                                                          { "value", "ERASE" } } } };
+    // A step with fields this CILogg does not know (a newer CILogg's): kept as it is too.
+    const QJsonObject futureStep{ { "kind", "process" },
+                                  { "program", "tool.exe" },
+                                  { "arguments", QJsonArray{ "--fixed" } },
+                                  { "future_option", QJsonObject{ { "level", 3 } } },
+                                  { "filter", QJsonObject{ { "pattern", "x" }, { "later", true } } } };
+    // A step without a program cannot be represented: kept as read, and its response refused.
+    const QJsonObject noProgramStep{ { "kind", "process" }, { "arguments", QJsonArray{ "a" } } };
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto path = folder.filePath( QStringLiteral( "round6.json" ) );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( actionsFile( { { 7590, QJsonArray{ refusedStep, eraseStep } },
+                                   { 7591, QJsonArray{ futureStep } },
+                                   { 7592, QJsonArray{ eraseStep, noProgramStep } } } ) );
+    }
+    const auto imported = manager.importFromFile( path );
+    REQUIRE( imported.ok );
+    const auto warnings = imported.warnings.join( '\n' );
+    CHECK( warnings.contains( "must be a plain path" ) );
+    CHECK( warnings.contains( "future_option" ) );
+    CHECK( warnings.contains( "needs a program" ) );
+
+    // Kept with all its fields.
+    const auto* guarded = manager.findResponseById( 7590 );
+    REQUIRE( guarded != nullptr );
+    REQUIRE( guarded->response.steps.size() == 2 );
+    const auto& kept = guarded->response.steps.front();
+    CHECK( kept.isProcess() );
+    CHECK( kept.process.program == QStringLiteral( "C:\\tools\\backup.bat." ) );
+    CHECK( kept.process.wait );
+    CHECK( kept.process.stopOnFailure );
+    CHECK( responseProcessRefusal( *guarded ).contains( "must be a plain path" ) );
+    REQUIRE( manager.findResponseById( 7591 ) != nullptr );
+    REQUIRE( manager.findResponseById( 7592 ) != nullptr );
+    CHECK( responseProcessRefusal( *manager.findResponseById( 7591 ) ).isEmpty() );
+    CHECK( responseProcessRefusal( *manager.findResponseById( 7592 ) ).contains( "needs a program" ) );
+
+    // On a match nothing is sent, whatever its approval, and the journal says it was refused.
+    ScopedProcessApproval approval( *guarded );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_ROUND6" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    for ( const int id : { 7590, 7592 } ) {
+        CAPTURE( id );
+        QString error;
+        CHECK_FALSE( executeResponseDefinition( &session, *manager.findResponseById( id ), {},
+                                                &error, QStringLiteral( "READY" ) ) );
+        CHECK( error.contains( "refused" ) );
+    }
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().isEmpty() );
+    CHECK( responseEntries( QStringLiteral( "process_refused" ) ).size() == 2 );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+
+    // The responses list says it cannot run, and why.
+    {
+        ResponsesTableModel model;
+        model.refresh();
+        bool found = false;
+        for ( int row = 0; row < model.rowCount(); ++row ) {
+            if ( model.data( model.index( row, 0 ), ResponsesTableModel::ResponseIdRole ).toInt()
+                 != 7590 ) {
+                continue;
+            }
+            found = true;
+            CHECK( model.data( model.index( row, 2 ), Qt::DisplayRole )
+                       .toString()
+                       .contains( "[cannot run" ) );
+            CHECK( model.data( model.index( row, 2 ), Qt::ToolTipRole )
+                       .toString()
+                       .contains( "Cannot run" ) );
+        }
+        CHECK( found );
+    }
+
+    // Saving another response keeps each step in the file as it was (its JSON), and a load reads
+    // it back the same.
+    const auto compact = []( const QJsonObject& object ) {
+        return QJsonDocument( object ).toJson( QJsonDocument::Compact );
+    };
+    auto other = testResponse( 7593 );
+    other.response.comment = QStringLiteral( "another response" );
+    QString error;
+    REQUIRE( manager.createResponse( other, &error ) );
+    CHECK( savedStep( 7590, 0 ) == compact( refusedStep ) );
+    CHECK( savedStep( 7591, 0 ) == compact( futureStep ) );
+    CHECK( savedStep( 7592, 1 ) == compact( noProgramStep ) );
+    manager.loadFromRepository();
+    REQUIRE( manager.findResponseById( 7590 ) != nullptr );
+    CHECK( manager.findResponseById( 7590 )->response.steps.size() == 2 );
+    CHECK_FALSE( responseProcessRefusal( *manager.findResponseById( 7590 ) ).isEmpty() );
+    // A delay changed elsewhere is written; the rest of the step stays as read.
+    REQUIRE( manager.findResponseById( 7591 ) != nullptr );
+    auto delayed = *manager.findResponseById( 7591 );
+    delayed.response.steps.front().delayMs = 25;
+    const auto delayedStep = firstStepOf( delayed );
+    CHECK( delayedStep.value( "delay_ms" ).toInt() == 25 );
+    CHECK( delayedStep.value( "future_option" ).toObject().value( "level" ).toInt() == 3 );
+    // Once its fields are edited, the step is written from them.
+    auto edited = *manager.findResponseById( 7591 );
+    edited.response.steps.front().process.arguments = { QStringLiteral( "--other" ) };
+    const auto editedStep = firstStepOf( edited );
+    CHECK_FALSE( editedStep.contains( "future_option" ) );
+    CHECK( editedStep.value( "arguments" ).toArray() == QJsonArray{ "--other" } );
+    // An editor that rebuilds an unedited step keeps its source; an edited one does not.
+    auto rebuilt = manager.findResponseById( 7591 )->response.steps.front().process;
+    rebuilt.source.clear();
+    rebuilt.sourceFields.clear();
+    carryResponseProcessStepSource( &rebuilt,
+                                    manager.findResponseById( 7591 )->response.steps.front().process );
+    CHECK( rebuilt.source.contains( "future_option" ) );
+    auto changed = rebuilt;
+    changed.source.clear();
+    changed.wait = !changed.wait;
+    carryResponseProcessStepSource( &changed,
+                                    manager.findResponseById( 7591 )->response.steps.front().process );
+    CHECK( changed.source.isEmpty() );
+    // Through a definition map (Commander, the JSON view), a refused step stays refused and kept.
+    QString mapError;
+    const auto throughMap = responseDefinitionFromVariantMap(
+        responseDefinitionToVariantMap( *manager.findResponseById( 7590 ) ), &mapError );
+    CHECK_FALSE( responseProcessRefusal( throughMap ).isEmpty() );
+    CHECK( firstStepOf( throughMap ) == refusedStep );
+    // A program that is not text is no program there either.
+    auto numbered = futureStep.toVariantMap();
+    numbered.insert( "program", 5 );
+    auto mapped = responseDefinitionToVariantMap( *manager.findResponseById( 7591 ) );
+    auto mappedResponse = mapped.value( "response" ).toMap();
+    mappedResponse.insert( "steps", QVariantList{ numbered } );
+    mapped.insert( "response", mappedResponse );
+    const auto numberedResponse = responseDefinitionFromVariantMap( mapped, &mapError );
+    CHECK( responseProcessRefusal( numberedResponse ).contains( "needs a program" ) );
+    CHECK( firstStepOf( numberedResponse ).value( "program" ).toInt() == 5 );
+}
+
+TEST_CASE( "The step's journal summary names the file its program resolved to (#259b review "
+           "round 6)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    // The approval covers the command as written (a PATH change may make it another file), so
+    // the summary of each step says which file ran.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const QFileInfo fixture( QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    ScopedPathFolder path( fixture.absolutePath() );
+    auto step = fixtureStep( { QStringLiteral( "--print" ), QStringLiteral( "x" ) } );
+    step.process.program = fixture.fileName();
+    auto response = testResponse( 7594 );
+    response.response.steps = { step };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_PROCESS_SUMMARY" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( waitForPrograms( session ) );
+    REQUIRE( QTest::qWaitFor(
+        [] { return !responseEntries( QStringLiteral( "process_exited" ) ).isEmpty(); }, 15000 ) );
+    const auto exited = responseEntries( QStringLiteral( "process_exited" ) );
+    REQUIRE( exited.size() == 1 );
+    CHECK( exited.front().data.value( "program" ).toString() == fixture.fileName() );
+    CHECK( sameFile( exited.front().data.value( "resolvedProgram" ).toString(),
+                     fixture.absoluteFilePath() ) );
+}
+
+#ifdef Q_OS_WIN
+namespace {
+// Sets (or, with an empty value, removes) an environment variable for a scope.
+class ScopedEnvironment {
+public:
+    ScopedEnvironment( const char* name, const QByteArray& value )
+        : name_( name )
+        , had_( qEnvironmentVariableIsSet( name ) )
+        , saved_( qgetenv( name ) )
+    {
+        if ( value.isEmpty() ) {
+            qunsetenv( name );
+        }
+        else {
+            qputenv( name, value );
+        }
+    }
+    ~ScopedEnvironment()
+    {
+        if ( had_ ) {
+            qputenv( name_, saved_ );
+        }
+        else {
+            qunsetenv( name_ );
+        }
+    }
+    ScopedEnvironment( const ScopedEnvironment& ) = delete;
+    ScopedEnvironment& operator=( const ScopedEnvironment& ) = delete;
+
+private:
+    const char* name_;
+    bool had_;
+    QByteArray saved_;
+};
+} // namespace
+
+TEST_CASE( "A dot-relative or extensionless program resolves as CreateProcess resolves it (#259b "
+           "review round 6)",
+           "[actionruntime][responses][process]" )
+{
+    // Probed with CreateProcessW (no application name): ".\x.exe" and "..\x.exe" are taken
+    // against the current folder only; a program with a folder that is not searched (drive,
+    // rooted, UNC or dot-relative) and no extension is the file as written if there is one, else
+    // the file with ".exe"; a searched one ("sub\tool") only ever gets ".exe".
+    using cilogg::plugins::processstep::resolvedProgram;
+    const QFileInfo fixture( QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    QTemporaryDir folder;
+    QTemporaryDir elsewhere;
+    REQUIRE( folder.isValid() );
+    REQUIRE( elsewhere.isValid() );
+    const QDir base( folder.path() );
+    REQUIRE( base.mkpath( QStringLiteral( "sub" ) ) );
+    for ( const auto* name : { "round6tool.exe", "both", "both.exe", "onlyexe.exe", "onlybare",
+                               "sub/subtool.exe", "sub/subbare" } ) {
+        REQUIRE( QFile::copy( fixture.absoluteFilePath(), base.filePath( QLatin1String( name ) ) ) );
+    }
+    REQUIRE( QFile::copy( fixture.absoluteFilePath(),
+                          QDir( elsewhere.path() ).filePath( QStringLiteral( "pathonly6.exe" ) ) ) );
+    const auto in = [ &base ]( const char* name ) { return base.filePath( QLatin1String( name ) ); };
+    const auto native = [ &base ]( const char* name ) {
+        return QDir::toNativeSeparators( base.filePath( QLatin1String( name ) ) );
+    };
+
+    // Drive-absolute without an extension: the exact file first, then ".exe".
+    CHECK( sameFile( resolvedProgram( native( "both" ), {} ), in( "both" ) ) );
+    CHECK( sameFile( resolvedProgram( native( "onlyexe" ), {} ), in( "onlyexe.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( native( "onlybare" ), {} ), in( "onlybare" ) ) );
+
+    const auto current = QDir::currentPath();
+    const auto restoreCurrent = qScopeGuard( [ &current ] { QDir::setCurrent( current ); } );
+    REQUIRE( QDir::setCurrent( folder.path() ) );
+    ScopedPathFolder path( elsewhere.path() );
+    // Rooted (no drive, so on the current folder's drive): the same.
+    CHECK( sameFile( resolvedProgram( native( "both" ).mid( 2 ), {} ), in( "both" ) ) );
+    CHECK( sameFile( resolvedProgram( native( "onlyexe" ).mid( 2 ), {} ), in( "onlyexe.exe" ) ) );
+    // Dot-relative: against the current folder, with either separator; not searched.
+    CHECK( sameFile( resolvedProgram( QStringLiteral( ".\\round6tool.exe" ), {} ),
+                     in( "round6tool.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "./round6tool.exe" ), {} ),
+                     in( "round6tool.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( ".\\both" ), {} ), in( "both" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( ".\\onlyexe" ), {} ), in( "onlyexe.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( ".\\sub\\subtool.exe" ), {} ),
+                     in( "sub/subtool.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "..\\" ) + QDir( folder.path() ).dirName()
+                                          + QStringLiteral( "\\round6tool.exe" ),
+                                      {} ),
+                     in( "round6tool.exe" ) ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "sub\\..\\round6tool.exe" ), {} ),
+                     in( "round6tool.exe" ) ) );
+    CHECK( resolvedProgram( QStringLiteral( ".\\pathonly6.exe" ), {} ).isEmpty() );
+    CHECK_FALSE( resolvedProgram( QStringLiteral( "pathonly6.exe" ), {} ).isEmpty() );
+    // The working directory plays no part.
+    CHECK( resolvedProgram( QStringLiteral( ".\\pathonly6.exe" ), elsewhere.path() ).isEmpty() );
+    // A searched program with a folder and no extension gets ".exe" only.
+    CHECK( resolvedProgram( QStringLiteral( "sub\\subbare" ), {} ).isEmpty() );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "sub\\subtool" ), {} ),
+                     in( "sub/subtool.exe" ) ) );
+    // With NoDefaultCurrentDirectoryInExePath set, a program with a folder is still looked for in
+    // the current folder, written with '/' too (QProcess turns it into '\' before CreateProcess,
+    // and NeedCurrentDirectoryForExePathW looks for a '\'), while a bare name is not.
+    {
+        ScopedEnvironment noCurrent( "NoDefaultCurrentDirectoryInExePath", "1" );
+        CHECK( sameFile( resolvedProgram( QStringLiteral( "sub/subtool.exe" ), {} ),
+                         in( "sub/subtool.exe" ) ) );
+        CHECK( sameFile( resolvedProgram( QStringLiteral( "sub\\subtool.exe" ), {} ),
+                         in( "sub/subtool.exe" ) ) );
+        CHECK( resolvedProgram( QStringLiteral( "round6tool.exe" ), {} ).isEmpty() );
+    }
+    {
+        ScopedEnvironment withCurrent( "NoDefaultCurrentDirectoryInExePath", {} );
+        CHECK( sameFile( resolvedProgram( QStringLiteral( "round6tool.exe" ), {} ),
+                         in( "round6tool.exe" ) ) );
+    }
+}
+#endif
+
+#ifdef Q_OS_DARWIN
+TEST_CASE( "On macOS an application bundle resolves to its executable, as QProcess runs it "
+           "(#259b review round 6)",
+           "[actionruntime][responses][process]" )
+{
+    using cilogg::plugins::processstep::resolvedProgram;
+    const QFileInfo fixture( QStringLiteral( RESPONSE_PROCESS_FIXTURE_PATH ) );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto bundle = QDir( folder.path() ).filePath( QStringLiteral( "Round6.app" ) );
+    REQUIRE( QDir().mkpath( bundle + QStringLiteral( "/Contents/MacOS" ) ) );
+    {
+        QFile plist( bundle + QStringLiteral( "/Contents/Info.plist" ) );
+        REQUIRE( plist.open( QIODevice::WriteOnly ) );
+        plist.write( R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>round6tool</string>
+  <key>CFBundleIdentifier</key><string>org.cilogg.tests.round6</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict>
+</plist>
+)" );
+    }
+    const auto executable = bundle + QStringLiteral( "/Contents/MacOS/round6tool" );
+    REQUIRE( QFile::copy( fixture.absoluteFilePath(), executable ) );
+    REQUIRE( QFile::setPermissions( executable, QFile::permissions( executable )
+                                                    | QFileDevice::ExeOwner | QFileDevice::ExeUser ) );
+    CHECK( sameFile( resolvedProgram( bundle, {} ), executable ) );
+    CHECK( sameFile( resolvedProgram( QStringLiteral( "./Round6.app" ), folder.path() ),
+                     executable ) );
+    // Another folder is not a program.
+    CHECK( resolvedProgram( bundle + QStringLiteral( "/Contents" ), {} ).isEmpty() );
+}
+#endif

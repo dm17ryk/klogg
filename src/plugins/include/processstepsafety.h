@@ -23,12 +23,14 @@
 //   NTFS stream of notes.txt, which would be checked as notes.txt; no real program needs one;
 // - the program has a plain shape (review round 5, ProgramShape): once trimmed, it does not end in
 //   a separator ('\' or '/'), has no empty component ("C:\x\\run.bat"; the leading "\\" of a UNC
-//   path or of a "\\?\" or "\\.\" prefix is not one), no "." or ".." component, and no component
-//   that ends in a dot or a space. Windows rewrites each of those before it opens the file (it
-//   drops a component's trailing dots and spaces, folds "." and "..", merges separators), so
-//   "C:\x\run.bat\." runs C:\x\run.bat while the text's file name, after its last separator, is
-//   empty. With them refused, Windows changes nothing in the path but '/' into '\', so the file
-//   name checked below is the one Windows opens: the class of rewrites is closed, not one case;
+//   path or of a "\\?\" or "\\.\" prefix is not one), its last component is not "." or "..", and
+//   no component ends in a dot or a space, except a "." or ".." folder before the last component
+//   (review round 6: "./run.sh", "../bin/tool", "C:\x\..\cmd.exe"), which only moves the folder;
+//   after a "\\?\" or "\\.\" prefix not even those. Windows rewrites each refused shape before it
+//   opens the file (it drops a component's trailing dots and spaces, folds "." and "..", merges
+//   separators), so "C:\x\run.bat\." runs C:\x\run.bat while the text's file name, after its
+//   last separator, is empty. With them refused, the file name checked below is the one Windows
+//   opens: the class of rewrites is closed, not one case;
 // - a program that reads its own arguments as a command line (cmd / cmd.exe, a .bat or a .cmd
 //   file, which Windows runs through cmd.exe and which QProcess does not quote for) holds no
 //   placeholder in its arguments.
@@ -65,8 +67,9 @@ bool holdsNonDriveColon( const QString& program );
 
 // Whether `program` (trimmed) has a shape Windows would rewrite before it opens the file: it ends
 // in a separator, or after its root (a drive "C:" or "C:\", a leading separator, a UNC "\\", or a
-// "\\?\" or "\\.\" prefix with an optional drive) it is empty or has an empty component, a "." or
-// ".." component, or a component that ends in a dot or a space.
+// "\\?\" or "\\.\" prefix with an optional drive) it is empty or has an empty component, a last
+// component "." or "..", or a component that ends in a dot or a space other than a "." or ".."
+// folder before the last component (allowed without a "\\?\" or "\\.\" prefix, review round 6).
 bool holdsAmbiguousShape( const QString& program );
 
 // The program trimmed and without trailing dots, spaces and separators (what is left of the path
@@ -85,18 +88,26 @@ Refusal refusal( const QString& program, const QString& workingDirectory,
 
 // The file a step's program (trimmed) runs, as an absolute path, resolved the way the platform's
 // process start resolves it, or an empty string when there is no such file:
-// - Windows (CreateProcess with no application name, as QProcess calls it): ".exe" is appended
-//   when the file name has no extension, and nothing else; a relative program ("tool.exe",
+// - Windows (CreateProcess with no application name, as QProcess calls it, '/' turned into '\';
+//   probed with CreateProcessW in review rounds 5 and 6): a relative program ("tool.exe",
 //   "sub\tool.exe") is looked for in CILogg's own folder, the current folder (unless
-//   NoDefaultCurrentDirectoryInExePath is set), the system folder, the 16-bit system folder, the
-//   Windows folder and then the PATH folders, in this order; a drive-relative ("C:tool.exe") or
-//   rooted ("\tools\tool.exe") one is made absolute against the current folder; the working
-//   directory plays no part. QStandardPaths::findExecutable is not used there: it searches only
-//   PATH and tries every PATHEXT extension (.bat, .cmd, ...), so "run" could be found as run.bat
-//   while Windows runs run.exe or nothing.
+//   NoDefaultCurrentDirectoryInExePath is set and the program holds no '\'), the system folder,
+//   the 16-bit system folder, the Windows folder and then the PATH folders, in this order, with
+//   ".exe" appended when its file name has no extension; a drive-absolute, drive-relative
+//   ("C:tool.exe"), rooted ("\tools\tool.exe"), UNC or dot-relative (".\tool.exe",
+//   "..\bin\tool.exe") one is that one file, made absolute against the current folder, and
+//   without an extension it is the file as written if there is one, else the file with ".exe".
+//   The working directory plays no part. QStandardPaths::findExecutable is not used there: it
+//   searches only PATH and tries every PATHEXT extension (.bat, .cmd, ...), so "run" could be
+//   found as run.bat while Windows runs run.exe or nothing.
 // - Elsewhere (as QProcess resolves it): a name without '/' through QStandardPaths::findExecutable
-//   (PATH), and a path with '/' against the working directory (the child's current folder when
-//   execve runs), or CILogg's current folder when there is none.
+//   (PATH), and a path with '/' (".\run.sh" and "../bin/tool" too) against the working directory
+//   (the child's current folder when execve runs), or CILogg's current folder when there is none.
+//   On macOS a "<name>.app" bundle folder resolves to its executable (CFBundle, as QProcess).
+//
+// The approval covers the command as written, not this file (review round 6, as a shell's
+// command does): a PATH change, or a tool.exe put in CILogg's folder or the current folder, runs
+// under the same approval. An absolute program path avoids that; the journal records the file.
 QString resolvedProgram( const QString& program, const QString& workingDirectory );
 
 // Whether `resolvedPath` (from resolvedProgram), or the file it links to (its canonical path), is

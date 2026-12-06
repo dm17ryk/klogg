@@ -985,12 +985,17 @@ step's program and working directory may hold no placeholder and no control char
 format character (Unicode Cc, Cf) or whitespace other than a plain space (Windows ends an unquoted
 program at a tab, so `run.bat<TAB>x` would run `run.bat`), its program no quote and no colon
 other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), its program
-must be a plain path (no trailing `\` or `/`, no empty, `.` or `..` part, no part ending in a dot
-or a space: Windows would rewrite `run.bat\.` into `run.bat`), nor may the arguments of cmd.exe
-or a batch file (`.bat`, `.cmd`, also drive-relative as `C:cmd.exe`) hold a placeholder: the
-store refuses such a pack, by the same rule as Edit Response. Just before a program starts,
-CILogg resolves it to the file that will run, checks that file (and the file it links to) again,
-and starts it by that absolute path. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
+must be a plain path (no trailing `\`, `/`, `.` or `..` part, no empty part, no part ending in a
+dot or a space but a `.` or `..` folder before the file name, as in `./run.sh` or
+`C:\x\..\cmd.exe`, which is allowed outside a `\\?\` or `\\.\` path: Windows would rewrite
+`run.bat\.` into `run.bat`), nor may the arguments of cmd.exe or a batch file (`.bat`, `.cmd`,
+also drive-relative as `C:cmd.exe`) hold a placeholder: the store refuses such a pack, by the same
+rule as Edit Response. (The user's own actions file keeps such a step as written, with a warning,
+and its response runs none of its steps; a pack is refused whole instead.) Just before a program
+starts, CILogg resolves it to the file that will run, checks that file (and the file it links to)
+again, and starts it by that absolute path; the journal names that file (`resolvedProgram`). The
+trust, like a user's approval, covers the commands as written: a program named without a folder
+is found along `PATH` when it runs, so a pack's programs are best given as absolute paths. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
 programs do not run until it is trusted in the GUI. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action

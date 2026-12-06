@@ -138,6 +138,9 @@ class ActionsManager : public QObject {
     // after, until an approval is given or the configuration (the user's or the packs') is loaded
     // again: the runtime logs a response it refuses once, not on every line it matches.
     bool takeUnapprovedReport( const ResponseDefinition& response );
+    // The same for a response that may not run because a process step is refused (#259b review
+    // round 6, responseProcessRefusal).
+    bool takeRefusedReport( const ResponseDefinition& response );
 
   Q_SIGNALS:
     void actionsChanged();
@@ -177,7 +180,8 @@ class ActionsManager : public QObject {
     QVector<ListedResponse> packResponses_;
     quint64 packGeneration_ = 0;
     bool autoResponsesEnabled_ = true;
-    // The unapproved responses already reported ("<id>:<fingerprint>").
+    // The unapproved responses already reported ("<id>:<fingerprint>"), and the refused ones
+    // ("refused:<id>:<fingerprint>").
     QSet<QString> reportedUnapproved_;
 };
 

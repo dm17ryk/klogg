@@ -838,8 +838,9 @@ TEST_CASE( "Process steps are validated and the parser warns about bad fields (#
     CHECK( error.contains( "filter" ) );
     CHECK_FALSE( validateResponseProcessStep( process, &error ) );
 
-    // The parser: a step without a program is left out with a warning; a field of the wrong type
-    // or an unknown one is a warning (a pack takes it as an error).
+    // The parser: a step without a program is kept as it was read, with a warning, and its
+    // response refuses to run (review round 6); a field of the wrong type or an unknown one is a
+    // warning (a pack takes it as an error).
     const auto parse = []( const char* step ) {
         return ActionsConfigParser().parseJson(
             QByteArray( R"({"version":5,"actions":[],"responses":[{"id":1,"name":"r",)"
@@ -848,8 +849,12 @@ TEST_CASE( "Process steps are validated and the parser warns about bad fields (#
     };
     const auto noProgram = parse( R"({"kind":"process","arguments":["a"]})" );
     CHECK_FALSE( noProgram.warnings.isEmpty() );
-    CHECK( ( noProgram.responses.isEmpty()
-             || noProgram.responses.front().response.steps.isEmpty() ) );
+    REQUIRE( noProgram.responses.size() == 1 );
+    REQUIRE( noProgram.responses.front().response.steps.size() == 1 );
+    CHECK( noProgram.responses.front().response.steps.front().process.program.isEmpty() );
+    CHECK( noProgram.responses.front().response.steps.front().process.source.value( "arguments" )
+           == QVariantList{ QStringLiteral( "a" ) } );
+    CHECK( responseProcessRefusal( noProgram.responses.front() ).contains( "needs a program" ) );
     CHECK_FALSE( parse( R"({"kind":"process","program":"t","arguments":"a b"})" ).warnings.isEmpty() );
     CHECK_FALSE( parse( R"({"kind":"process","program":"t","timeout_ms":-5})" ).warnings.isEmpty() );
     CHECK_FALSE( parse( R"({"kind":"process","program":"t","wait":"yes"})" ).warnings.isEmpty() );
@@ -972,7 +977,9 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK( validateResponseProcessStep( process, &error ) );
     CHECK( responseProcessStepRefusal( original ).isEmpty() );
 
-    // The parser leaves each such step out with a warning, as one without a program.
+    // The parser keeps each such step as it was read, with a warning, as one without a program,
+    // and its response refuses to run (review round 6: left out, the response's other steps would
+    // run without it).
     const auto parse = []( const char* step ) {
         return ActionsConfigParser().parseJson(
             QByteArray( R"({"version":5,"actions":[],"responses":[{"id":1,"name":"r",)"
@@ -991,8 +998,12 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
         const auto& steps = parsed.responses.front().response.steps;
         const bool batchWithoutPlaceholder
             = QByteArray( refused ).contains( R"("arguments":["a"])" );
-        // A batch file without placeholders is kept (the warning is its filter's).
-        CHECK( steps.size() == ( batchWithoutPlaceholder ? 1 : 0 ) );
+        REQUIRE( steps.size() == 1 );
+        // Kept as read either way; a batch file without placeholders may run (the warning is its
+        // filter's).
+        CHECK_FALSE( steps.front().process.source.isEmpty() );
+        CHECK( responseProcessRefusal( parsed.responses.front() ).isEmpty()
+               == batchWithoutPlaceholder );
     }
     const auto plainBatch = parse( R"({"kind":"process","program":"x.bat","arguments":["a"]})" );
     CHECK( plainBatch.warnings.isEmpty() );
@@ -1000,48 +1011,57 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
     CHECK( plainBatch.responses.front().response.steps.size() == 1 );
 
     // Review round 2, the same table through the parser: an interpreter with a placeholder
-    // argument and a quoted program are left out with a warning; the others are kept.
+    // argument and a quoted program are kept as read with a warning, and their response refuses
+    // to run (review round 6); the others run.
     const auto parseProgram = [ &parse ]( const char* program, const QString& argument ) {
         const QJsonObject step{ { "kind", "process" },
                                 { "program", QString::fromLatin1( program ) },
                                 { "arguments", QJsonArray{ argument } } };
         return parse( QJsonDocument( step ).toJson( QJsonDocument::Compact ).constData() );
     };
-    const auto keptSteps = []( const ActionsParseResult& parsed ) -> qsizetype {
-        return parsed.responses.size() == 1 ? parsed.responses.front().response.steps.size() : -1;
+    // The one step kept, as read, and its response refused; or kept and runnable.
+    const auto refusedAndKept = []( const ActionsParseResult& parsed ) {
+        return parsed.responses.size() == 1 && parsed.responses.front().response.steps.size() == 1
+               && !parsed.responses.front().response.steps.front().process.source.isEmpty()
+               && !responseProcessRefusal( parsed.responses.front() ).isEmpty();
+    };
+    const auto runnable = []( const ActionsParseResult& parsed ) {
+        return parsed.responses.size() == 1 && parsed.responses.front().response.steps.size() == 1
+               && parsed.responses.front().response.steps.front().process.source.isEmpty()
+               && responseProcessRefusal( parsed.responses.front() ).isEmpty();
     };
     for ( const auto* interpreter : processstepcases::Interpreters ) {
         CAPTURE( interpreter );
         const auto refused = parseProgram( interpreter, QStringLiteral( "${line}" ) );
         CHECK_FALSE( refused.warnings.isEmpty() );
-        CHECK( keptSteps( refused ) == 0 );
+        CHECK( refusedAndKept( refused ) );
         const auto fixed = parseProgram( interpreter, QStringLiteral( "/c" ) );
         CHECK( fixed.warnings.isEmpty() );
-        CHECK( keptSteps( fixed ) == 1 );
+        CHECK( runnable( fixed ) );
     }
     for ( const auto* other : processstepcases::Plain ) {
         CAPTURE( other );
         const auto parsed = parseProgram( other, QStringLiteral( "${line}" ) );
         CHECK( parsed.warnings.isEmpty() );
-        CHECK( keptSteps( parsed ) == 1 );
+        CHECK( runnable( parsed ) );
     }
     for ( const auto* quoted : processstepcases::Quoted ) {
         CAPTURE( quoted );
         const auto parsed = parseProgram( quoted, QStringLiteral( "--fixed" ) );
         CHECK_FALSE( parsed.warnings.isEmpty() );
-        CHECK( keptSteps( parsed ) == 0 );
+        CHECK( refusedAndKept( parsed ) );
     }
     for ( const auto* stream : processstepcases::Streams ) {
         CAPTURE( stream );
         const auto parsed = parseProgram( stream, QStringLiteral( "--fixed" ) );
         CHECK_FALSE( parsed.warnings.isEmpty() );
-        CHECK( keptSteps( parsed ) == 0 );
+        CHECK( refusedAndKept( parsed ) );
     }
     for ( const auto* shape : processstepcases::Shapes ) {
         CAPTURE( shape );
         const auto parsed = parseProgram( shape, QStringLiteral( "--fixed" ) );
         CHECK( parsed.warnings.join( "\n" ).contains( "must be a plain path" ) );
-        CHECK( keptSteps( parsed ) == 0 );
+        CHECK( refusedAndKept( parsed ) );
     }
     // Review round 4: through the parser, from the file's JSON text (a NUL as "\u0000" included),
     // as the program and as the working directory.
@@ -1060,12 +1080,12 @@ TEST_CASE( "A process step's program and working directory take no placeholder, 
                                          : parseText( text, QString{} );
             CHECK_FALSE( parsed.warnings.isEmpty() );
             CHECK( parsed.warnings.join( "\n" ).contains( "control character" ) );
-            CHECK( keptSteps( parsed ) == 0 );
+            CHECK( refusedAndKept( parsed ) );
         }
     }
     const auto nul = parse( R"({"kind":"process","program":"run.bat\u0000foo"})" );
     CHECK_FALSE( nul.warnings.isEmpty() );
-    CHECK( keptSteps( nul ) == 0 );
+    CHECK( refusedAndKept( nul ) );
 }
 
 TEST_CASE( "A process step's filter group must fit an int, as the pack check takes it",

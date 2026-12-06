@@ -125,6 +125,26 @@ ResponseProcessStep processStepFromVariantMap( const QVariantMap& map )
         = filter.value( QStringLiteral( "case_insensitive" ), false ).toBool();
     process.filter.group = filter.value( QStringLiteral( "group" ) ).toString();
     process.stopOnFailure = map.value( QStringLiteral( "stop_on_failure" ), false ).toBool();
+    // Review round 6: a step the fields above do not carry whole (a program that is not text, a
+    // key this CILogg does not know) or that may not run keeps the map it came from, as the
+    // actions file parser keeps its object, so writing it back loses nothing.
+    static const QStringList knownKeys
+        = { QStringLiteral( "kind" ),           QStringLiteral( "delay_ms" ),
+            QStringLiteral( "program" ),        QStringLiteral( "arguments" ),
+            QStringLiteral( "working_directory" ), QStringLiteral( "wait" ),
+            QStringLiteral( "timeout_ms" ),     QStringLiteral( "capture" ),
+            QStringLiteral( "capture_stderr" ), QStringLiteral( "filter" ),
+            QStringLiteral( "stop_on_failure" ) };
+    const auto programValue = map.value( QStringLiteral( "program" ) );
+    if ( programValue.isValid() && programValue.typeId() != QMetaType::QString ) {
+        process.program.clear();
+    }
+    const bool unknownKey = std::any_of( map.keyBegin(), map.keyEnd(), []( const QString& key ) {
+        return !knownKeys.contains( key );
+    } );
+    if ( unknownKey || !responseProcessStepRefusal( process ).isEmpty() ) {
+        keepResponseProcessStepSource( &process, map );
+    }
     return process;
 }
 
@@ -1256,6 +1276,10 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
     // Independent review of #259b (rounds 1 and 2): the approval covers the step as written, so
     // what runs must not come from the log. One rule, shared with the pack check.
     using cilogg::plugins::processstep::Refusal;
+    // Review round 6: a step without a program (the parser keeps one) runs nothing at all.
+    if ( process.program.trimmed().isEmpty() ) {
+        return QStringLiteral( "Response process step needs a program." );
+    }
     switch ( cilogg::plugins::processstep::refusal( process.program, process.workingDirectory,
                                                     process.arguments ) ) {
     case Refusal::None:
@@ -1280,9 +1304,9 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
         // Review round 5: Windows drops trailing dots and spaces and folds "." and "..", so
         // "C:\x\run.bat\." would run run.bat while its file name reads as empty.
         return QStringLiteral( "Response process step program must be a plain path: it may not end "
-                               "in \\ or /, hold an empty, \".\" or \"..\" part, or a part that "
-                               "ends in a dot or a space (Windows changes such a path before it "
-                               "runs it)." );
+                               "in \\, / or a \".\" or \"..\" part, hold an empty part, or a part "
+                               "that ends in a dot or a space other than a \".\" or \"..\" folder "
+                               "(Windows changes such a path before it runs it)." );
     case Refusal::WorkingDirectoryPlaceholder:
         return QStringLiteral(
             "Response process step working directory may not hold a placeholder (${...})." );
@@ -1298,6 +1322,44 @@ QString responseProcessStepRefusal( const ResponseProcessStep& process )
                                "whose arguments may not hold a placeholder (${...})." );
     }
     return {};
+}
+
+QString responseProcessRefusal( const ResponseDefinition& response )
+{
+    const auto steps = effectiveResponseSteps( response.response );
+    for ( qsizetype index = 0; index < steps.size(); ++index ) {
+        const auto& step = steps.at( index );
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        if ( const auto refusal = responseProcessStepRefusal( step.process ); !refusal.isEmpty() ) {
+            return QStringLiteral( "step %1 (%2): %3" )
+                .arg( QString::number( index + 1 ), responseProcessShownPath( step.process.program ),
+                      refusal );
+        }
+    }
+    return {};
+}
+
+void keepResponseProcessStepSource( ResponseProcessStep* process, const QVariantMap& source )
+{
+    process->source = source;
+    process->sourceFields.clear();
+    processStepToVariantMap( *process, &process->sourceFields );
+}
+
+void carryResponseProcessStepSource( ResponseProcessStep* edited,
+                                     const ResponseProcessStep& original )
+{
+    if ( original.source.isEmpty() ) {
+        return;
+    }
+    QVariantMap fields;
+    processStepToVariantMap( *edited, &fields );
+    if ( fields == original.sourceFields ) {
+        edited->source = original.source;
+        edited->sourceFields = original.sourceFields;
+    }
 }
 
 QRegularExpression responseProcessFilterRegex( const ResponseProcessFilter& filter )
@@ -1807,7 +1869,19 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
             continue;
         }
         if ( step.isProcess() ) {
-            processStepToVariantMap( step.process, &stepMap );
+            // Review round 6: a step kept as it was read (refused, without a program, or with
+            // fields this CILogg does not know) is written back as it was while it is unchanged.
+            QVariantMap fields;
+            processStepToVariantMap( step.process, &fields );
+            if ( !step.process.source.isEmpty() && fields == step.process.sourceFields ) {
+                auto kept = step.process.source;
+                if ( kept.value( QStringLiteral( "delay_ms" ), 0 ).toInt() != step.delayMs ) {
+                    kept.insert( QStringLiteral( "delay_ms" ), step.delayMs );
+                }
+                steps.push_back( kept );
+                continue;
+            }
+            stepMap.insert( fields );
             steps.push_back( stepMap );
             continue;
         }

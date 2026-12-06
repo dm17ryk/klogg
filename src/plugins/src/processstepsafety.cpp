@@ -16,6 +16,10 @@
 #include <windows.h>
 #endif
 
+#ifdef Q_OS_DARWIN
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 namespace cilogg::plugins::processstep {
 
 namespace {
@@ -108,10 +112,66 @@ bool isAmbiguousComponent( QStringView component )
            || component.back() == QLatin1Char( ' ' );
 }
 
-// The absolute path of `path` when it names a file (not a folder), else an empty string.
+// Whether a component is "." or ".." (review round 6: allowed before the last component).
+bool isDotComponent( QStringView component )
+{
+    return component == QLatin1String( "." ) || component == QLatin1String( ".." );
+}
+
+#ifdef Q_OS_DARWIN
+// The executable of the application bundle `bundlePath` (an absolute "<name>.app" folder), as
+// QProcess resolves one (qprocess_unix.cpp, resolveExecutable: CFBundleCopyExecutableURL made
+// absolute), or an empty string.
+QString bundleExecutable( const QString& bundlePath )
+{
+    const CFStringRef pathText = bundlePath.toCFString();
+    if ( pathText == nullptr ) {
+        return {};
+    }
+    const CFURLRef bundleUrl
+        = CFURLCreateWithFileSystemPath( kCFAllocatorDefault, pathText, kCFURLPOSIXPathStyle, true );
+    CFRelease( pathText );
+    if ( bundleUrl == nullptr ) {
+        return {};
+    }
+    const CFBundleRef bundle = CFBundleCreate( kCFAllocatorDefault, bundleUrl );
+    CFRelease( bundleUrl );
+    if ( bundle == nullptr ) {
+        return {};
+    }
+    const CFURLRef executableUrl = CFBundleCopyExecutableURL( bundle );
+    CFRelease( bundle );
+    if ( executableUrl == nullptr ) {
+        return {};
+    }
+    const CFURLRef absoluteUrl = CFURLCopyAbsoluteURL( executableUrl );
+    CFRelease( executableUrl );
+    if ( absoluteUrl == nullptr ) {
+        return {};
+    }
+    const CFStringRef executablePath = CFURLCopyFileSystemPath( absoluteUrl, kCFURLPOSIXPathStyle );
+    CFRelease( absoluteUrl );
+    if ( executablePath == nullptr ) {
+        return {};
+    }
+    const auto executable = QString::fromCFString( executablePath );
+    CFRelease( executablePath );
+    return executable;
+}
+#endif
+
+// The absolute path of `path` when it names a file (not a folder), else an empty string. On macOS
+// an application bundle folder ("<name>.app") names its executable, as QProcess runs it (review
+// round 6).
 QString existingFile( const QString& path )
 {
     const QFileInfo info( path );
+#ifdef Q_OS_DARWIN
+    if ( info.isDir() && path.endsWith( QLatin1String( ".app" ) ) ) {
+        const QFileInfo executable( bundleExecutable( info.absoluteFilePath() ) );
+        return executable.isFile() ? executable.absoluteFilePath() : QString{};
+    }
+#endif
     return info.isFile() ? info.absoluteFilePath() : QString{};
 }
 
@@ -119,6 +179,21 @@ QString existingFile( const QString& path )
 bool hasExtension( const QString& path )
 {
     return path.mid( fileNameStart( path ) ).contains( QLatin1Char( '.' ) );
+}
+
+// Whether the trimmed `path` starts, after no root, with a "." or ".." component (".\x.exe",
+// "../bin/tool"): CreateProcess takes such a program against the current folder only (review
+// round 6, probed).
+bool isDotRelative( const QString& path )
+{
+    if ( rootLength( path ) != 0 ) {
+        return false;
+    }
+    qsizetype end = 0;
+    while ( end < path.size() && !isSeparator( path.at( end ) ) ) {
+        ++end;
+    }
+    return end < path.size() && isDotComponent( QStringView( path ).left( end ) );
 }
 
 QString fromWindowsCall( UINT( WINAPI* call )( LPWSTR, UINT ) )
@@ -140,7 +215,10 @@ QStringList windowsSearchFolders( const QString& program )
     if ( QCoreApplication::instance() != nullptr ) {
         folders.append( QCoreApplication::applicationDirPath() );
     }
-    if ( NeedCurrentDirectoryForExePathW( reinterpret_cast<LPCWSTR>( program.utf16() ) ) ) {
+    // QProcess turns every '/' of the program into '\' before CreateProcess sees it, and the
+    // function looks for a '\' only (review round 6).
+    const auto native = QDir::toNativeSeparators( program );
+    if ( NeedCurrentDirectoryForExePathW( reinterpret_cast<LPCWSTR>( native.utf16() ) ) ) {
         folders.append( QDir::currentPath() );
     }
     const auto system = fromWindowsCall( &GetSystemDirectoryW );
@@ -193,15 +271,27 @@ QString resolvedWindowsProgram( QString path )
             return {};
         }
     }
+    // UNC, drive-absolute, drive-relative ("C:x"), rooted ("\x") or dot-relative (".\x", "..\x",
+    // against the current folder): that one file only. Without an extension, the file as written
+    // first, then with ".exe" (review round 6, probed: CreateProcess does so for a program with a
+    // folder that it does not search).
+    if ( startsWithDrive( path ) || ( !path.isEmpty() && isSeparator( path.at( 0 ) ) )
+         || isDotRelative( path ) ) {
+        const auto full = fullWindowsPath( path );
+        if ( full.isEmpty() ) {
+            return {};
+        }
+        const auto exact = existingFile( full );
+        if ( !exact.isEmpty() || hasExtension( path ) ) {
+            return exact;
+        }
+        return existingFile( full + QStringLiteral( ".exe" ) );
+    }
+    // Relative, with or without folders ("tool.exe", "sub\tool.exe"): searched, and without an
+    // extension only with ".exe" appended (probed: "sub\tool" never runs a file named "tool").
     if ( !hasExtension( path ) ) {
         path += QStringLiteral( ".exe" );
     }
-    // UNC, drive-absolute, drive-relative ("C:x") or rooted ("\x"): that one file only.
-    if ( startsWithDrive( path ) || ( !path.isEmpty() && isSeparator( path.at( 0 ) ) ) ) {
-        const auto full = fullWindowsPath( path );
-        return full.isEmpty() ? QString{} : existingFile( full );
-    }
-    // Relative, with or without folders ("tool.exe", "sub\tool.exe"): searched.
     for ( const auto& folder : windowsSearchFolders( path ) ) {
         const auto found = existingFile( QDir( folder ).filePath( path ) );
         if ( !found.isEmpty() ) {
@@ -269,11 +359,18 @@ bool holdsAmbiguousShape( const QString& program )
     if ( rest.isEmpty() ) {
         return true;
     }
+    // Review round 6: a "." or ".." folder before the last component only moves the folder
+    // ("./run.sh", "../bin/tool", "a/../b/tool.exe"); the file name stays the last component. Not
+    // after a "\\?\" or "\\.\" prefix, where Windows may take them literally.
+    const bool dotFoldersAllowed = !hasDevicePrefix( path );
     qsizetype start = 0;
     for ( qsizetype index = 0; index <= rest.size(); ++index ) {
         if ( index == rest.size() || isSeparator( rest.at( index ) ) ) {
+            const auto component = rest.mid( start, index - start );
+            const bool last = index == rest.size();
             // A trailing separator leaves an empty last component.
-            if ( isAmbiguousComponent( rest.mid( start, index - start ) ) ) {
+            if ( isAmbiguousComponent( component )
+                 && !( dotFoldersAllowed && !last && isDotComponent( component ) ) ) {
                 return true;
             }
             start = index + 1;

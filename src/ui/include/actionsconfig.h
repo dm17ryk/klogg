@@ -149,6 +149,15 @@ struct ResponseProcessStep {
     ResponseProcessFilter filter;
     // A failure (a start that fails, an exit code other than 0, a timeout) ends the run.
     bool stopOnFailure = false;
+    // #259b review round 6: the step's object as the actions file (or a definition map) held it,
+    // kept when the fields above do not carry all of it: the safety rules refuse the step, it has
+    // no program, or it holds a field this CILogg does not know or could not read. A save writes
+    // it back as it was while the fields are still the ones read from it (sourceFields, their
+    // processStepToVariantMap form), so a save never loses the step, nor the guard it is, nor
+    // what a newer CILogg wrote; once the step is edited it is written from its fields. Empty for
+    // a step the fields carry whole.
+    QVariantMap source;
+    QVariantMap sourceFields;
 };
 
 // The output line a filter keeps, in `kept` (the whole line, or its group's text), or false.
@@ -167,11 +176,24 @@ bool responseProcessTextHasPlaceholder( const QString& text );
 // after trailing dots and spaces are stripped. QProcess does not quote for cmd.exe's rules, so
 // text from the log could add commands there.
 bool responseProcessProgramParsesOwnArguments( const QString& program );
-// Why a process step may not run as written (a placeholder in its program or working directory,
-// a quote or a colon other than the drive's in its program, or a command interpreter with a
-// placeholder in its arguments), or an empty string. The validation, the actions file parser and the runtime all refuse such a step;
-// the pack check uses the same rule (processstepsafety.h).
+// Why a process step may not run as written (no program, a placeholder in its program or working
+// directory, a quote or a colon other than the drive's in its program, a shape Windows rewrites,
+// or a command interpreter with a placeholder in its arguments), or an empty string. The
+// validation and the runtime refuse such a step, and the actions file parser keeps it with a
+// warning (review round 6) so the runtime refuses its whole response; the pack check uses the
+// same rule (processstepsafety.h).
 QString responseProcessStepRefusal( const ResponseProcessStep& process );
+struct ResponseDefinition;
+// #259b review round 6: why `response` may not run at all, or an empty string: the first of its
+// process steps the safety rules refuse ("step <n> (<program>): <reason>"). Such a response runs
+// none of its steps, earlier ones included: the step may be the guard the others depend on.
+QString responseProcessRefusal( const ResponseDefinition& response );
+// Keeps `source` (a process step's object, as read) on `process`, with the fields it was read as.
+void keepResponseProcessStepSource( ResponseProcessStep* process, const QVariantMap& source );
+// Gives `edited` the source of `original` when the edit left every field as it was, so an
+// editor that rebuilds a step does not drop what only the source holds.
+void carryResponseProcessStepSource( ResponseProcessStep* edited,
+                                     const ResponseProcessStep& original );
 // `text` with each ${name} replaced by its value; a name without one is added to `missing` and
 // left as it is. Only the ${name} form: an argument may hold braces of its own.
 QString resolveResponseProcessText( const QString& text, const QMap<QString, QString>& values,

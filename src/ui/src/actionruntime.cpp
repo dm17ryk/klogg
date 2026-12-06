@@ -556,6 +556,9 @@ namespace {
 struct ResponseProcessResult {
     int stepIndex = -1;
     QString program;
+    // The file the program resolved to and started as (#259b review round 6: the approval covers
+    // the command as written, so the step's journal summary says which file ran).
+    QString resolvedProgram;
     bool finished = false;
     bool failed = false;
     int exitCode = -1;
@@ -834,6 +837,7 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
     ResponseProcessResult initial;
     initial.stepIndex = index;
     initial.program = spec.program;
+    initial.resolvedProgram = resolved;
     run->processResults.push_back( initial );
 
     auto* process = new QProcess( run->session.data() );
@@ -937,6 +941,7 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
         // The step's one journal entry: its line counts, its exit code and its last kept lines.
         const QVariantMap data{ { QStringLiteral( "step" ), index },
                                 { QStringLiteral( "program" ), result.program },
+                                { QStringLiteral( "resolvedProgram" ), result.resolvedProgram },
                                 { QStringLiteral( "exitCode" ), exitCode },
                                 { QStringLiteral( "keptLines" ),
                                   static_cast<int>( result.keptLines.size() ) },
@@ -1184,6 +1189,28 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             .arg( QString::number( response.id ), response.name, session->sourceDisplayName() ),
         { { QStringLiteral( "responseId" ), response.id },
           { QStringLiteral( "captureNames" ), QStringList( captures.keys() ) } } );
+
+    // #259b review round 6: a process step the safety rules refuse (kept by the parser so a save
+    // never loses it) means the response cannot run as its author meant: that step may be the
+    // guard its other steps depend on. None of its steps runs, earlier ones included, whatever
+    // "stop on failure" says and whatever its approval; logged once, as an unapproved response is.
+    if ( const auto refusal = responseProcessRefusal( response ); !refusal.isEmpty() ) {
+        if ( ActionsManager::instance().takeRefusedReport( response ) ) {
+            LOG_WARNING << "Response id=" << response.id
+                        << " not run: a process step is refused: " << refusal.toStdString();
+            cilogg::diagnostics::ActivityJournal::record(
+                QStringLiteral( "response" ),
+                QStringLiteral( "Response %1 \"%2\" not run: its %3" )
+                    .arg( QString::number( response.id ), response.name, refusal ),
+                { { QStringLiteral( "responseId" ), response.id },
+                  { QStringLiteral( "outcome" ), QStringLiteral( "process_refused" ) },
+                  { QStringLiteral( "refusal" ), refusal } } );
+        }
+        setError( errorMessage,
+                  QObject::tr( "The response was not run: a process step is refused (%1)" )
+                      .arg( refusal ) );
+        return false;
+    }
 
     // Every step, saved action, inline (#259) or process (#259b), in order; a legacy inline
     // action not yet normalized into the steps is the first.

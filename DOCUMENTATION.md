@@ -152,34 +152,58 @@ never through a shell (unless the program is one), with its arguments as a list:
   other than a plain space (a tab, a line break, a non-breaking space, U+2028, ...): CILogg quotes
   a program only when it holds a space, and Windows ends the program at a tab as at a space (and
   the whole command line at a NUL), so `C:\x\run.bat<TAB>x` would run `run.bat`.
-- The program must be a **plain path**: it may not end in `\` or `/`, nor hold an empty part
-  (`C:\x\\run.bat`; the leading `\\` of a network path or of a `\\?\` prefix is not one), a `.` or
-  `..` part, or a part that ends in a dot or a space (`run.bat.`, `C:\a.\tool.exe`,
-  `run.bat .`). Windows changes such a path before it opens the file (it drops the trailing dots
-  and spaces, folds `.` and `..`, merges the separators), so `C:\x\run.bat\.` would run `run.bat`
-  while the name CILogg checks is empty. With these refused, the file name CILogg checks is the one
-  Windows opens. Spaces around the whole program are ignored; spaces inside a path are fine
+- The program must be a **plain path**: it may not end in `\`, `/` or a `.` or `..` part, nor
+  hold an empty part (`C:\x\\run.bat`; the leading `\\` of a network path or of a `\\?\` prefix is
+  not one), or a part that ends in a dot or a space (`run.bat.`, `C:\a.\tool.exe`, `run.bat .`).
+  Windows changes such a path before it opens the file (it drops the trailing dots and spaces,
+  folds `.` and `..`, merges the separators), so `C:\x\run.bat\.` would run `run.bat` while the
+  name CILogg checks is empty. A `.` or `..` folder before the file name only moves the folder, so
+  it is allowed (`./run.sh`, `../bin/tool`, `C:\x\..\cmd.exe`, which is cmd.exe), except after a
+  `\\?\` or `\\.\` prefix. With these refused, the file name CILogg checks is the one Windows
+  opens. Spaces around the whole program are ignored; spaces inside a path are fine
   (`C:\Program Files\tool.exe`). The working directory keeps its own, looser rule (no
   placeholder, no control character): Windows and the other systems only change into it, so its
   shape decides nothing about which program runs.
 - **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
   runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
   arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
-  other commands. `C:cmd.exe` (drive-relative) is still cmd.exe. Edit Response, the actions file
-  (the step is left out with a warning), the pack checks and the schema refuse such a step, by one
-  rule, and a step that still reaches the runtime fails without starting anything
-  (`process_failed`, `refused`). `cmd.exe` with fixed arguments is allowed.
+  other commands. `C:cmd.exe` (drive-relative) is still cmd.exe. `cmd.exe` with fixed arguments
+  is allowed.
+- **A step the rules refuse keeps its whole response from running.** Edit Response, the pack
+  checks and the schema refuse such a step (each rule above, by one rule). The actions file keeps
+  it as it is written, with a warning in the log (the load and the import log every warning of
+  the file): left out, the response's other steps (a send of `ERASE` that a backup program was
+  meant to guard, say) would run on every match, and the next save would delete the step for
+  good. A step without a program, or with a field this CILogg does not know or cannot read, is
+  kept as written too. Such a response runs **none of its steps**, earlier ones included, whatever
+  **Stop on failure** says and whatever its approval: it is logged once (`process_refused` in the
+  journal, with the step and the reason), as a response that is not allowed is. The Responses
+  window marks it "[cannot run: a process step is refused]" and its tooltip says why; Edit
+  Response shows the step and saves the response only once the step is fixed. Saving any other
+  response writes the kept step back exactly as the file had it.
 - Just before a program starts, CILogg **resolves it to the file that will run** and starts that
   file by its absolute path, so what was checked is what runs. On Windows it looks for it as
-  Windows does: `.exe` is added to a name without an extension (and nothing else: `notify` is never
-  `notify.bat`), and a relative program is looked for in CILogg's folder, the current folder, the
-  system folders, the Windows folder and then `PATH`; the working directory plays no part. On Linux
-  and macOS a name without `/` is looked up in `PATH`, and a path with `/` is relative to the
-  working directory. The resolved file, and the file it links to, are checked again for cmd.exe or
-  a batch file (a link named `tool.exe` to `cmd.exe` takes no placeholder argument either; this
-  check is Windows only, where batch files run through cmd.exe). A program that is not found fails
-  its step as a failed start (`process_failed`, "failed to start"). The journal's
-  `process_started` entry names the file (`resolvedProgram`).
+  Windows does (checked against CreateProcess itself): a bare name or a relative path (`tool`,
+  `sub\tool.exe`) is looked for in CILogg's folder, the current folder (unless
+  `NoDefaultCurrentDirectoryInExePath` is set and the program holds no `\`; `/` counts as `\`, as
+  QProcess passes it), the system folders, the Windows folder and then `PATH`, with `.exe` added
+  when its name has no extension (and nothing else: `notify` is never `notify.bat`, and `sub\tool`
+  never a file named `tool`). A program with a drive, a leading `\`, a network path or a leading
+  `.\` or `..\` is that one file, against the current folder; without an extension it is the file
+  as written when there is one, else the file with `.exe`. The working directory plays no part.
+  On Linux and macOS a name without `/` is looked up in `PATH`, and a path with `/` (`./run.sh`,
+  `../bin/tool`) is relative to the working directory; on macOS an application bundle
+  (`Tool.app`) runs its executable, as QProcess runs it. The resolved file, and the file it links
+  to, are checked again for cmd.exe or a batch file (a link named `tool.exe` to `cmd.exe` takes no
+  placeholder argument either; this check is Windows only, where batch files run through
+  cmd.exe), and the step fails without starting anything (`process_failed`, `refused`). A program
+  that is not found fails its step as a failed start (`process_failed`, "failed to start"). The
+  journal's `process_started` entry and the step's summary entry (`process_exited` /
+  `process_failed`) name the file (`resolvedProgram`).
+- **The approval covers the command as written, not the file it finds**, as a command typed in a
+  shell does. A change of `PATH`, or a `tool.exe` put into CILogg's folder or the current folder,
+  makes `tool.exe` another file, and it runs under the same approval. Use an **absolute program
+  path** (`C:\Tools\tool.exe`) for a program that matters; the journal records which file ran.
 - A program that treats an argument as code, such as `powershell -Command ${line}` or
   `python -c ${line}`, runs the log's text as code: that is what such a template does, by design,
   and approving the response approves it. Pass the text as data instead (for example a script file

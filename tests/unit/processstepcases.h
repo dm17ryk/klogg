@@ -4,7 +4,8 @@
 // schema) must agree on. A command interpreter (cmd / cmd.exe, a .bat or .cmd file) may not take a
 // placeholder in its arguments; a quoted program, one with a colon other than its drive's (an
 // NTFS stream), and one whose shape Windows would rewrite (round 5: a trailing separator, an
-// empty, "." or ".." component, a component ending in a dot or a space) are refused whatever
+// empty component, a last "." or ".." component, a component ending in a dot or a space other
+// than a "." or ".." folder before the file name, which round 6 allows) are refused whatever
 // their arguments. A program is trimmed first: leading and trailing spaces of the whole text are
 // not part of it.
 namespace processstepcases {
@@ -29,6 +30,10 @@ constexpr const char* Interpreters[] = {
     "\\\\?\\C:\\tools\\run.bat",
     "\\\\.\\C:\\Windows\\System32\\cmd.exe",
     "\\\\?\\C:cmd.exe",
+    // Review round 6: "." and ".." folders before the file name only move the folder.
+    "C:\\x\\..\\cmd.exe",
+    ".\\run.bat",
+    "../tools/run.cmd",
 };
 
 // Programs that do not: their arguments may hold placeholders.
@@ -56,6 +61,15 @@ constexpr const char* Plain[] = {
     ".hidden.exe",
     "C:\\x\\.tools\\tool.exe",
     "\\\\?\\UNC\\server\\share\\tool.exe",
+    // Review round 6: a "." or ".." folder before the file name (a program in the working
+    // directory on Linux and macOS, or next to CILogg's current folder).
+    "./run.sh",
+    "../bin/tool",
+    "..\\tool.exe",
+    "tools/./run.exe",
+    "a/../b/tool.exe",
+    "C:\\x\\.\\tool.exe",
+    "\\\\server\\share\\..\\tool.exe",
 };
 
 // Review round 5: programs whose shape Windows rewrites before it opens the file (it drops a
@@ -67,8 +81,6 @@ constexpr const char* Shapes[] = {
     "run.bat\\.\\.",
     "run.bat.\\.",
     "C:\\Windows\\System32\\cmd.exe\\.",
-    "C:\\x\\..\\cmd.exe",
-    ".\\run.bat",
     "C:\\x\\\\run.bat",
     "C:\\x\\run.bat\\",
     "run.bat .",
@@ -81,8 +93,6 @@ constexpr const char* Shapes[] = {
     // More of the same class.
     "C:\\a \\tool.exe",
     "tools//run.exe",
-    "..\\tool.exe",
-    "tools/./run.exe",
     "C:",
     "C:\\",
     "/",
@@ -91,6 +101,19 @@ constexpr const char* Shapes[] = {
     "\\\\?\\",
     "\\\\.\\C:\\x\\..\\cmd.exe",
     "\\\\?\\C:\\tools\\run.bat\\.",
+    // Review round 6: still refused: a "." or ".." last part, a folder ending in a dot or a space
+    // other than "." and "..", and "." or ".." after a "\\?\" or "\\.\" prefix.
+    ".",
+    "..",
+    "./",
+    "tools/..",
+    "tools\\.",
+    "../",
+    "C:\\x\\...\\tool.exe",
+    ". \\tool.exe",
+    "\\\\?\\C:\\x\\.\\tool.exe",
+    "\\\\?\\C:\\x\\..\\tool.exe",
+    "//?/C:/x/../tool.exe",
 };
 
 // Shapes whose file name, once Windows drops what it ignores, is an interpreter: the helper still

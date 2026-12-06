@@ -238,8 +238,14 @@ void ActionsManager::loadFromRepository()
     if ( !result.errors.isEmpty() ) {
         LOG_WARNING << "Failed to load actions: " << result.errors.join( "; " ).toStdString();
     }
+    // #259b review round 6: what the file held that CILogg could not take as written (a process
+    // step kept but refused, an unknown field kept as it is, ...) is logged, one line each.
+    for ( const auto& warning : result.warnings ) {
+        LOG_WARNING << "Actions file: " << warning.toStdString();
+    }
     actions_ = result.actions;
     responses_ = result.responses;
+    reportedUnapproved_.clear();
     normalizeActionDefinitions( &actions_ );
     normalizeResponseDefinitions( &responses_ );
     // Approvals of responses no longer in the set (edited away outside CILogg, say) go with them,
@@ -328,6 +334,10 @@ ActionsImportResult ActionsManager::importFromFile( const QString& path )
     const auto parsed = parser.parseFile( path );
     result.errors = parsed.errors;
     result.warnings = parsed.warnings;
+    for ( const auto& warning : parsed.warnings ) {
+        LOG_WARNING << "Imported actions file " << path.toStdString() << ": "
+                    << warning.toStdString();
+    }
     if ( !parsed.errors.isEmpty() ) {
         return result;
     }
@@ -1146,6 +1156,17 @@ bool ActionsManager::takeUnapprovedReport( const ResponseDefinition& response )
 {
     const auto key = QStringLiteral( "%1:%2" ).arg( QString::number( response.id ),
                                                     responseProcessFingerprint( response ) );
+    if ( reportedUnapproved_.contains( key ) ) {
+        return false;
+    }
+    reportedUnapproved_.insert( key );
+    return true;
+}
+
+bool ActionsManager::takeRefusedReport( const ResponseDefinition& response )
+{
+    const auto key = QStringLiteral( "refused:%1:%2" )
+                         .arg( QString::number( response.id ), responseProcessFingerprint( response ) );
     if ( reportedUnapproved_.contains( key ) ) {
         return false;
     }
