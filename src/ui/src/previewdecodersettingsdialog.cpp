@@ -27,6 +27,8 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -194,6 +196,65 @@ private:
     Source source_;
 };
 
+// #291: the route's own Timeout (ms) and Max size (KiB) columns, after the others; empty for the
+// request's value.
+int timeoutColumn( bool protocol )
+{
+    return protocol ? EncodingColumn + 1 : EncodingColumn;
+}
+int resultLimitColumn( bool protocol )
+{
+    return timeoutColumn( protocol ) + 1;
+}
+int routeColumns( bool protocol )
+{
+    return resultLimitColumn( protocol ) + 1;
+}
+
+// #291: a budget cell's editor: digits only, empty for the default; the range is checked on Apply.
+class BudgetDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QWidget* createEditor( QWidget* parent, const QStyleOptionViewItem&,
+                           const QModelIndex& ) const override
+    {
+        auto* edit = new QLineEdit( parent );
+        edit->setObjectName( "decoderRouteBudgetEditor" );
+        edit->setValidator(
+            new QRegularExpressionValidator( QRegularExpression( "[0-9]{0,6}" ), edit ) );
+        edit->setPlaceholderText( QObject::tr( "default" ) );
+        return edit;
+    }
+};
+
+// #291: a budget cell's value into `route`, or false with `error` set when it is not a number in
+// its range.
+bool readBudget( const QString& routeName, const QString& text, const QString& key,
+                 QVariantMap* route, QString* error )
+{
+    const auto trimmed = text.trimmed();
+    if ( trimmed.isEmpty() )
+        return true;
+    bool ok = false;
+    const int value = trimmed.toInt( &ok );
+    if ( !ok || !PreviewDecoderSettings::isRouteBudget( key, value ) ) {
+        *error = key == QLatin1String( "timeoutMs" )
+                     ? QObject::tr( "Route %1: Timeout (ms) must be %2 to %3, or empty for the "
+                                    "default." )
+                           .arg( routeName )
+                           .arg( PreviewDecoderSettings::RouteTimeoutMinMs )
+                           .arg( PreviewDecoderSettings::RouteTimeoutMaxMs )
+                     : QObject::tr( "Route %1: Max size (KiB) must be %2 to %3, or empty for the "
+                                    "default." )
+                           .arg( routeName )
+                           .arg( PreviewDecoderSettings::RouteResultLimitMinKiB )
+                           .arg( PreviewDecoderSettings::RouteResultLimitMaxKiB );
+        return false;
+    }
+    ( *route )[ key ] = value;
+    return true;
+}
+
 QVariantMap routes( QTableWidget* table, bool protocol, QString* error )
 {
     QVariantMap result;
@@ -220,6 +281,10 @@ QVariantMap routes( QTableWidget* table, bool protocol, QString* error )
             route = { { "dissector", target }, { "protocol", text( 2 ) } };
         if ( protocol && !text( EncodingColumn ).isEmpty() )
             route[ "inputEncoding" ] = text( EncodingColumn );
+        if ( !readBudget( name, text( timeoutColumn( protocol ) ), "timeoutMs", &route, error )
+             || !readBudget( name, text( resultLimitColumn( protocol ) ), "resultLimitKiB", &route,
+                             error ) )
+            return {};
         result[ name ] = route;
     }
     return result;
@@ -235,9 +300,14 @@ void populate( QTableWidget* table, const QVariantMap& values, bool protocol )
         const auto target = route.contains( "python" )
                                 ? PythonPrefix + route.value( "python" ).toString()
                                 : route.value( "dissector" ).toString();
-        const QStringList cells{ it.key(), target, route.value( "protocol" ).toString(),
-                                 route.value( "inputEncoding" ).toString() };
-        for ( int column = 0; column < ( protocol ? 4 : 3 ); ++column ) {
+        QStringList cells{ it.key(), target, route.value( "protocol" ).toString() };
+        if ( protocol )
+            cells << route.value( "inputEncoding" ).toString();
+        // #291: the route's own budget, empty for the default.
+        for ( const auto* key : { "timeoutMs", "resultLimitKiB" } )
+            cells << ( route.contains( key ) ? QString::number( route.value( key ).toInt() )
+                                             : QString() );
+        for ( int column = 0; column < routeColumns( protocol ); ++column ) {
             auto* item = new QTableWidgetItem( cells[ column ] );
             if ( column == 1 )
                 item->setData( PreviousDissectorRole, target );
@@ -497,14 +567,27 @@ QTableWidget* PreviewDecoderSettingsDialog::routeTable( QTabWidget* tabs, const 
 {
     auto* page = new QWidget( tabs );
     auto* box = new QVBoxLayout( page );
-    auto* table = new QTableWidget( 0, protocol ? 4 : 3, page );
+    auto* table = new QTableWidget( 0, routeColumns( protocol ), page );
     identity( table, name, title );
     QStringList headers{ protocol ? tr( "Assembly protocol" ) : tr( "Preview definition" ),
                          tr( "Named dissector or python:<pack>/<decoder>" ),
                          tr( "PDML protocol (optional)" ) };
     if ( protocol )
         headers << tr( "Encoding (utf8/hex/base64)" );
+    headers << tr( "Timeout (ms)" ) << tr( "Max size (KiB)" );
     table->setHorizontalHeaderLabels( headers );
+    // #291: the route's own budget, for every preview through it (the previewer, hover, the
+    // command line and MCP) unless the request sets one.
+    table->horizontalHeaderItem( timeoutColumn( protocol ) )
+        ->setToolTip( tr( "How long a preview through this route may take, %1 to %2 ms. Empty: "
+                          "the request's timeout (3000 ms unless it sets one)." )
+                          .arg( PreviewDecoderSettings::RouteTimeoutMinMs )
+                          .arg( PreviewDecoderSettings::RouteTimeoutMaxMs ) );
+    table->horizontalHeaderItem( resultLimitColumn( protocol ) )
+        ->setToolTip( tr( "The largest TShark / Lua result through this route, %1 to %2 KiB. "
+                          "Empty: the request's limit (1024 KiB unless it sets one)." )
+                          .arg( PreviewDecoderSettings::RouteResultLimitMinKiB )
+                          .arg( PreviewDecoderSettings::RouteResultLimitMaxKiB ) );
     table->horizontalHeaderItem( 0 )->setToolTip(
         protocol ? tr( "A protocol message assembly gives messages." )
                  : tr( "A preview definition: one of yours or of an enabled pack." ) );
@@ -515,6 +598,10 @@ QTableWidget* PreviewDecoderSettingsDialog::routeTable( QTabWidget* tabs, const 
         tr( "The PDML protocol to show; empty shows every decoded protocol. It follows the "
             "dissector until you choose another." ) );
     table->horizontalHeader()->setSectionResizeMode( QHeaderView::Stretch );
+    for ( const int column : { timeoutColumn( protocol ), resultLimitColumn( protocol ) } ) {
+        table->horizontalHeader()->setSectionResizeMode( column, QHeaderView::ResizeToContents );
+        table->setItemDelegateForColumn( column, new BudgetDelegate( table ) );
+    }
     table->setItemDelegate( new RouteChoiceDelegate(
         [ this, table ]( const QModelIndex& index ) {
             return cellChoices( table, index.row(), index.column() );
@@ -1111,7 +1198,7 @@ bool PreviewDecoderSettingsDialog::apply()
     for ( auto* table : { previewRoutes_, protocolRoutes_ } ) {
         const auto index = table->currentIndex();
         if ( auto* editor = table->indexWidget( index ) )
-            table->itemDelegate()->setModelData( editor, table->model(), index );
+            table->itemDelegateForIndex( index )->setModelData( editor, table->model(), index );
     }
     QString error;
     const auto preview = routes( previewRoutes_, false, &error );

@@ -96,6 +96,11 @@ QByteArray readExact( QFile& input, int count )
 }
 } // namespace
 
+QString PreviewService::routeKey( const QString& protocol, const QString& previewName )
+{
+    return protocol.isEmpty() ? QStringLiteral( "preview:" ) + previewName
+                              : QStringLiteral( "protocol:" ) + protocol;
+}
 QByteArray PreviewService::definitions()
 {
     static QByteArray cached;
@@ -288,6 +293,52 @@ QVariantMap routeFor( const QVariantMap& config, const QVariantMap& options, con
                                    : options.value( "inputEncoding" );
     return route;
 }
+// #291: a route without its budget, as the selector's copy of it is compared with the host's.
+QVariantMap withoutBudget( QVariantMap route )
+{
+    route.remove( "timeoutMs" );
+    route.remove( "resultLimitKiB" );
+    return route;
+}
+// #291: `key`'s value in a route or remembered budget, or 0 when it has none (or an invalid one).
+int budgetValue( const QVariantMap& budget, const QString& key )
+{
+    const auto value = budget.value( key );
+    return PreviewDecoderSettings::isRouteBudget( key, value ) ? static_cast<int>( value.toDouble() )
+                                                               : 0;
+}
+// #291: the request's budget before its route is known: its fixed one, or the largest any route
+// or remembered budget that could apply to it could give (its assembled protocol's; a preview's,
+// of the preview it names or, naming none, of any), so the selector never ends a request its
+// route would allow. A request that resolves no route goes back to its own (selected()).
+int largestTimeout( const QVariantMap& config, const PreviewEvaluationRequest& request )
+{
+    if ( request.timeoutFixed )
+        return request.timeoutMs;
+    const auto applies = [ &request ]( const QString& protocol, const QString& preview ) {
+        return protocol.isEmpty()
+                   ? request.previewName.isEmpty() || request.previewName == preview
+                   : protocol == request.assemblyProtocol;
+    };
+    int largest = request.timeoutMs;
+    const auto previews = config.value( "previewRoutes" ).toMap();
+    for ( auto route = previews.cbegin(); route != previews.cend(); ++route )
+        if ( applies( {}, route.key() ) )
+            largest = qMax( largest, budgetValue( route.value().toMap(), "timeoutMs" ) );
+    const auto protocols = config.value( "protocolRoutes" ).toMap();
+    for ( auto route = protocols.cbegin(); route != protocols.cend(); ++route )
+        if ( applies( route.key(), {} ) )
+            largest = qMax( largest, budgetValue( route.value().toMap(), "timeoutMs" ) );
+    for ( auto budget = request.rememberedBudgets.cbegin();
+          budget != request.rememberedBudgets.cend(); ++budget ) {
+        const auto& key = budget.key();
+        const bool protocol = key.startsWith( QLatin1String( "protocol:" ) );
+        const auto name = key.mid( key.indexOf( ':' ) + 1 );
+        if ( key.indexOf( ':' ) > 0 && applies( protocol ? name : QString(), protocol ? QString() : name ) )
+            largest = qMax( largest, budgetValue( budget.value().toMap(), "timeoutMs" ) );
+    }
+    return largest;
+}
 QVariantMap optionsFor( const PreviewEvaluationRequest& request )
 {
     return { { "decoder", request.decoder },
@@ -315,7 +366,13 @@ public:
         digest_ = QString::fromLatin1(
             QCryptographicHash::hash( request_.definitions, QCryptographicHash::Sha256 ).toHex() );
         elapsed_.start();
-        deadlineMs_ = request_.timeoutMs;
+        deadlineMs_ = largestTimeout( config_, request_ );
+        // The budget before a route applies (a JSON preview's, or a failure's before the route).
+        budget_ = { { "timeoutMs", request_.timeoutMs },
+                    { "resultLimitKiB", request_.resultLimitKiB },
+                    { "source", request_.timeoutFixed ? "request" : "default" },
+                    { "resultLimitSource", request_.resultLimitFixed ? "request" : "default" },
+                    { "route", QString() } };
         evaluations.insert( process_, this );
         timer_.setSingleShot( true );
         connect( &timer_, &QTimer::timeout, this, [ this ] { expire(); } );
@@ -418,10 +475,10 @@ public:
             process_->closeWriteChannel();
         } );
         if ( !fallback_ )
-            timer_.start( request_.timeoutMs );
+            timer_.start( static_cast<int>( qMax<qint64>( 0, deadlineMs_ - elapsed_.elapsed() ) ) );
         LOG_DEBUG << "Preview selector starting id=" << id_ << " decoder=" << request_.decoder
                   << " input_bytes=" << request_.text.toUtf8().size()
-                  << " timeout_ms=" << request_.timeoutMs;
+                  << " timeout_ms=" << deadlineMs_;
         process_->start( request_.executable.isEmpty() ? QCoreApplication::applicationFilePath()
                                                        : request_.executable,
                          { "--internal-preview-worker" } );
@@ -530,6 +587,7 @@ public:
         result[ "definitionsSha256" ] = digest_;
         result[ "decoderRevision" ] = snapshot_.revision;
         result[ "elapsedMs" ] = elapsed_.elapsed();
+        result[ "budget" ] = budget_;
         if ( fallback_ ) {
             result[ "preferredBackend" ] = fallbackFrom_;
             result[ "decoderAttempts" ] = QVariantList{ fallbackFrom_, "json_preview" };
@@ -611,6 +669,10 @@ public:
         }
         const auto result = document.object().toVariantMap();
         if ( result.value( "backend" ) != "tshark_carrier" ) {
+            // #291: no route applies (a JSON preview, or a failure before one): the request's own
+            // deadline, not the largest a route could have given.
+            if ( !fallback_ )
+                deadlineMs_ = request_.timeoutMs;
             auto failed = result;
             // The carrier of a route whose input the selector could not prepare; internal only.
             const auto carrier = failed.take( "carrierName" ).toString();
@@ -636,14 +698,16 @@ public:
         const auto encoded = result.value( "payloadBase64" );
         const auto payload = QByteArray::fromBase64( encoded.toString().toLatin1() );
         if ( carrierName.userType() != QMetaType::QString || route.isEmpty()
-             || route != result.value( "route" ).toMap() || encoded.userType() != QMetaType::QString
+             || withoutBudget( route ) != withoutBudget( result.value( "route" ).toMap() )
+             || encoded.userType() != QMetaType::QString
              || payload.isEmpty() || payload.size() > 65536
              || QString::fromLatin1( payload.toBase64() ) != encoded.toString() ) {
             finish( failure( "worker_protocol_error" ) );
             return;
         }
         selectedPreviewName_ = result.value( "previewName" ).toString();
-        const int remaining = request_.timeoutMs - static_cast<int>( elapsed_.elapsed() );
+        applyRouteBudget( route, carrierName.toString() );
+        const int remaining = static_cast<int>( deadlineMs_ - elapsed_.elapsed() );
         if ( remaining <= 0 ) {
             // A TShark route whose carrier came after the deadline: Automatic shows JSON (#182).
             if ( !python && fallsBack() ) {
@@ -707,12 +771,58 @@ public:
             profile[ key ] = snapshot_.configuration.value( key );
         profile[ "dissector" ] = route.value( "dissector" );
         profile[ "protocol" ] = route.value( "protocol" );
-        TsharkPreviewClient::instance().evaluate( sessionOwner_, profile, payload, remaining, id_,
-                                                  std::move( delivered ),
-                                                  request_.resultLimitKiB * 1024 );
+        TsharkPreviewClient::instance().evaluate(
+            sessionOwner_, profile, payload, remaining, id_, std::move( delivered ),
+            budget_.value( "resultLimitKiB" ).toInt() * 1024 );
     }
 
 private:
+    // #291: the budget of the route the request resolved to (`route`, for preview `carrier` or
+    // the assembled protocol): the caller's fixed value, the previewer's remembered one for the
+    // route, the route's own, or the request's. The deadline follows the timeout from here on.
+    void applyRouteBudget( const QVariantMap& route, const QString& carrier )
+    {
+        const auto options = optionsFor( request_ );
+        // No key for a direct request (no carrier preview, no protocol route): nothing to remember.
+        const auto key = !protocolRouteFor( config_, options ).isEmpty()
+                             ? PreviewService::routeKey( request_.assemblyProtocol, {} )
+                         : carrier.isEmpty() ? QString()
+                                             : PreviewService::routeKey( {}, carrier );
+        const auto remembered = request_.rememberedBudgets.value( key ).toMap();
+        QString source = QStringLiteral( "default" );
+        const auto pick = [ & ]( const QString& name, bool fixed, int requested ) {
+            if ( fixed ) {
+                source = QStringLiteral( "request" );
+                return requested;
+            }
+            if ( const int value = budgetValue( remembered, name ) ) {
+                source = QStringLiteral( "remembered" );
+                return value;
+            }
+            if ( const int value = budgetValue( route, name ) ) {
+                source = QStringLiteral( "route" );
+                return value;
+            }
+            return requested;
+        };
+        const int timeout = pick( "timeoutMs", request_.timeoutFixed, request_.timeoutMs );
+        const auto timeoutSource = source;
+        source = QStringLiteral( "default" );
+        const int limit
+            = pick( "resultLimitKiB", request_.resultLimitFixed, request_.resultLimitKiB );
+        budget_ = { { "timeoutMs", timeout },
+                    { "resultLimitKiB", limit },
+                    { "source", timeoutSource },
+                    { "resultLimitSource", source },
+                    { "route", key } };
+        deadlineMs_ = timeout;
+        const auto remaining = deadlineMs_ - elapsed_.elapsed();
+        if ( remaining > 0 )
+            timer_.start( static_cast<int>( remaining ) );
+        LOG_DEBUG << "Preview route budget id=" << id_ << " route=" << key
+                  << " timeout_ms=" << timeout << " source=" << timeoutSource
+                  << " result_limit_kib=" << limit;
+    }
     // Whether a failure now still falls back to JSON: Automatic mode, once, and not after a stop
     // (cancellation, a configuration change or the request's own deadline) or with settings that
     // changed since the request started.
@@ -778,6 +888,8 @@ private:
     qint64 diagnostics_ = 0;
     // The failed engine's stage, stage times and diagnostics, for the JSON fallback's result.
     QVariantMap engineDetails_;
+    // #291: the budget that applied, as the result's `budget` gives it.
+    QVariantMap budget_;
     // Counts the stages (selection and engine, then the JSON fallback).
     int stage_ = 0;
     // The request's deadline, from its start: its budget, or later for a JSON fallback.
