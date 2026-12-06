@@ -38,7 +38,8 @@ wchar_t lastRecord[ PathCapacity ] = {};
 thread_local ThrowSite windowsThrow;
 constexpr DWORD MsvcExceptionCode = 0xE06D7363; // a C++ throw
 constexpr DWORD CrashWaitMs = 5 * 60 * 1000;    // a full-memory dump can take minutes
-constexpr ULONG OverflowStackGuarantee = 64 * 1024; // #315: the stack a stack overflow's handler keeps
+// #315: the stack a stack overflow's handler keeps.
+constexpr ULONG OverflowStackGuarantee = 64 * 1024;
 
 constexpr auto SmallDump
     = static_cast<MINIDUMP_TYPE>( MiniDumpNormal | MiniDumpWithThreadInfo
