@@ -1320,9 +1320,10 @@ QPushButton* ResponseEditDialog::addButton( const QString& text, const QString& 
 
 void ResponseEditDialog::editAsJson()
 {
-    if ( !collect() ) {
-        return;
-    }
+    // Not validated here (#259b review round 7): a response the validation refuses (a kept step
+    // the safety rules refuse, say) must open, to be fixed as text. Apply validates the text, and
+    // OK in the form validates the form.
+    readForm();
     // The id and the place in the list are not the text's to change.
     const auto id = response_.id;
     const auto order = response_.order;
@@ -1389,6 +1390,17 @@ bool ResponseEditDialog::processesAllowed() const
 
 bool ResponseEditDialog::collect()
 {
+    readForm();
+    QString errorMessage;
+    if ( !validateResponseDefinition( response_, &errorMessage ) ) {
+        QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
+        return false;
+    }
+    return true;
+}
+
+void ResponseEditDialog::readForm()
+{
     response_.name = nameEdit_->text().trimmed();
     response_.description = descriptionEdit_->toPlainText().trimmed();
     bool ok = false;
@@ -1430,13 +1442,6 @@ bool ResponseEditDialog::collect()
     response_.response.snapshot = snapshotCheck_->isChecked();
     response_.response.stopCommunication = stopCommunicationCheck_->isChecked();
     response_.response.skipIfRunning = skipIfRunningCheck_->isChecked();
-
-    QString errorMessage;
-    if ( !validateResponseDefinition( response_, &errorMessage ) ) {
-        QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
-        return false;
-    }
-    return true;
 }
 
 bool askResponseProcessApproval( QWidget* parent, const ResponseDefinition& response,

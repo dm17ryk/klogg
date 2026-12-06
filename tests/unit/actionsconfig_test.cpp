@@ -1472,3 +1472,199 @@ TEST_CASE( "An actions file older than version 5 may not hold process steps or s
                            .toArray();
     CHECK( kinds == QJsonArray{ "inline", "process" } );
 }
+
+namespace {
+// A response with this one process step, as Commander, the CLI, Python or the JSON view hands it
+// to responseDefinitionFromVariantMap.
+QVariantMap round7ResponseMap( const QVariantMap& step )
+{
+    return { { "id", 61 },
+             { "name", "round 7" },
+             { "match", QVariantMap{ { "type", "string" }, { "value", "READY" } } },
+             { "response", QVariantMap{ { "steps", QVariantList{ step } } } } };
+}
+
+// The same response in an actions file (version 5).
+QByteArray round7ActionsFile( const QVariantMap& step )
+{
+    return QJsonDocument(
+               QJsonObject{ { "version", 5 },
+                            { "actions", QJsonArray{} },
+                            { "responses", QJsonArray{ QJsonObject::fromVariantMap(
+                                               round7ResponseMap( step ) ) } } } )
+        .toJson();
+}
+
+// Every field of a decoded process step, its kept source included, as JSON (so a number read as
+// an int and one read as a double compare equal).
+QJsonObject decodedStep( const ResponseProcessStep& process )
+{
+    return QJsonObject{ { "program", process.program },
+                        { "arguments", QJsonArray::fromStringList( process.arguments ) },
+                        { "working_directory", process.workingDirectory },
+                        { "wait", process.wait },
+                        { "timeout_ms", process.timeoutMs },
+                        { "capture", process.capture },
+                        { "capture_stderr", process.captureStderr },
+                        { "pattern", process.filter.pattern },
+                        { "invert", process.filter.invert },
+                        { "case_insensitive", process.filter.caseInsensitive },
+                        { "group", process.filter.group },
+                        { "stop_on_failure", process.stopOnFailure },
+                        { "source", QJsonObject::fromVariantMap( process.source ) },
+                        { "source_fields", QJsonObject::fromVariantMap( process.sourceFields ) } };
+}
+
+// The step as an actions file load decodes it (the load keeps its response).
+QJsonObject fileDecodedStep( const QVariantMap& step, QStringList* warnings )
+{
+    const auto parsed = ActionsConfigParser().parseJson( round7ActionsFile( step ) );
+    *warnings = parsed.warnings;
+    REQUIRE( parsed.errors.isEmpty() );
+    REQUIRE( parsed.responses.size() == 1 );
+    REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+    return decodedStep( parsed.responses.front().response.steps.front().process );
+}
+} // namespace
+
+TEST_CASE( "A definition map's lossy process step is refused, naming the field, and decodes as a "
+           "file load does (#259b review round 7)",
+           "[actionsconfig][responses][process][commander]" )
+{
+    // Commander, the CLI, Python and the JSON view once coerced "true" to true, "5000" to 5000 and
+    // ["a", 5] to strings, and dropped an unknown filter key, while a reload of the saved file
+    // read the step otherwise: what was approved was not what ran.
+    struct Lossy {
+        const char* label;
+        QVariantMap step;
+        QStringList named;
+    };
+    const QVariantMap base{ { "kind", "process" }, { "program", "tool" } };
+    const auto with = [ &base ]( const QVariantMap& more ) {
+        auto step = base;
+        step.insert( more );
+        return step;
+    };
+    const QVector<Lossy> cases = {
+        { "a flag as text, and an unknown key",
+          with( { { "stop_on_failure", "true" }, { "later", 1 } } ),
+          { "stop_on_failure", "property 'later'" } },
+        { "an unknown filter key",
+          with( { { "filter", QVariantMap{ { "pattern", "x" }, { "later", true } } } } ),
+          { "filter property 'later'" } },
+        { "an argument that is not text",
+          with( { { "arguments", QVariantList{ "a", 5 } } } ),
+          { "arguments" } },
+        { "a timeout that is not a number", with( { { "timeout_ms", "abc" } } ), { "timeout_ms" } },
+        { "a timeout as text", with( { { "timeout_ms", "5000" } } ), { "timeout_ms" } },
+        { "a negative timeout", with( { { "timeout_ms", -1 } } ), { "timeout_ms" } },
+        { "wait as text", with( { { "wait", "false" } } ), { "wait" } },
+        { "capture as a number", with( { { "capture", 1 } } ), { "capture" } },
+        { "a filter flag as text",
+          with( { { "filter", QVariantMap{ { "invert", "yes" } } } } ),
+          { "filter.invert" } },
+        { "a filter group that is not a whole number",
+          with( { { "filter", QVariantMap{ { "group", 1.5 } } } } ),
+          { "filter.group" } },
+        { "a program that is not text", with( { { "program", 5 } } ), { "program" } },
+        { "a working directory that is not text",
+          with( { { "working_directory", QVariantList{ "C:/" } } } ),
+          { "working_directory" } },
+    };
+    for ( const auto& lossy : cases ) {
+        INFO( lossy.label );
+        QString error;
+        const auto response
+            = responseDefinitionFromVariantMap( round7ResponseMap( lossy.step ), &error );
+        INFO( error.toStdString() );
+        CHECK_FALSE( error.isEmpty() );
+        for ( const auto& name : lossy.named ) {
+            CHECK( error.contains( name ) );
+        }
+        CHECK( error.contains( "step 1" ) );
+        // The same decoding as the file loader's, which keeps the step and its JSON.
+        QStringList warnings;
+        const auto fromFile = fileDecodedStep( lossy.step, &warnings );
+        CHECK_FALSE( warnings.isEmpty() );
+        REQUIRE( response.response.steps.size() == 1 );
+        CHECK( decodedStep( response.response.steps.front().process ) == fromFile );
+        CHECK_FALSE( response.response.steps.front().process.source.isEmpty() );
+    }
+}
+
+TEST_CASE( "Every valid process step shape reads the same from a map and after a save and reload "
+           "(#259b review round 7)",
+           "[actionsconfig][responses][process]" )
+{
+    // Qt turns a map's int into a JSON number (a double): a whole one is a timeout or a group.
+    const QVariantMap base{ { "kind", "process" }, { "program", "tool.exe" } };
+    const auto with = [ &base ]( const QVariantMap& more ) {
+        auto step = base;
+        step.insert( more );
+        return step;
+    };
+    const auto fromJson = []( const char* json ) {
+        return QJsonDocument::fromJson( QByteArray( json ) ).object().toVariantMap();
+    };
+    const QVector<QVariantMap> shapes = {
+        base,
+        with( { { "delay_ms", 25 },
+                { "arguments", QStringList{ "--port", "${port}", "two words" } },
+                { "working_directory", "C:/work" },
+                { "wait", false },
+                { "timeout_ms", 0 },
+                { "capture", true },
+                { "capture_stderr", true },
+                { "filter", QVariantMap{ { "pattern", "^OK (\\d+)" },
+                                         { "invert", false },
+                                         { "case_insensitive", true },
+                                         { "group", "1" } } },
+                { "stop_on_failure", true } } ),
+        with( { { "timeout_ms", 5000 } } ),
+        with( { { "timeout_ms", qlonglong( 5000 ) } } ),
+        with( { { "timeout_ms", 5000.0 } } ),
+        with( { { "timeout_ms", std::numeric_limits<int>::max() } } ),
+        with( { { "arguments", QVariantList{ "a", "b" } } } ),
+        with( { { "arguments", QStringList{ QString(), "a\nb" } } } ),
+        with( { { "arguments", QVariantList{} } } ),
+        with( { { "capture", true }, { "filter", QVariantMap{ { "group", 2 } } } } ),
+        with( { { "capture", true },
+                { "filter", QVariantMap{ { "pattern", "(?<id>\\d+)" }, { "group", "id" } } } } ),
+        with( { { "filter", QVariantMap{} } } ),
+        // As the CLI and Python send it: parsed from JSON text.
+        fromJson( R"({ "kind": "process", "program": "tool", "arguments": [ "x" ],
+                       "timeout_ms": 1500, "wait": true, "filter": { "group": 0 } })" ),
+    };
+    for ( qsizetype index = 0; index < shapes.size(); ++index ) {
+        CAPTURE( index );
+        const auto& shape = shapes.at( index );
+        QString error;
+        const auto response = responseDefinitionFromVariantMap( round7ResponseMap( shape ), &error );
+        INFO( error.toStdString() );
+        REQUIRE( error.isEmpty() );
+        REQUIRE( response.response.steps.size() == 1 );
+        const auto& process = response.response.steps.front().process;
+        CHECK( process.source.isEmpty() );
+        // The file loader reads the same map the same way, without a warning.
+        QStringList warnings;
+        CHECK( decodedStep( process ) == fileDecodedStep( shape, &warnings ) );
+        CHECK( warnings.isEmpty() );
+        // Saved and reloaded: identical fields.
+        const auto parsed = ActionsConfigParser().parseJson(
+            ActionsRepository::serialize( {}, { response } ) );
+        INFO( parsed.warnings.join( "; " ).toStdString() );
+        REQUIRE( parsed.errors.isEmpty() );
+        CHECK( parsed.warnings.isEmpty() );
+        REQUIRE( parsed.responses.size() == 1 );
+        REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+        const auto& reloaded = parsed.responses.front().response.steps.front();
+        CHECK( decodedStep( reloaded.process ) == decodedStep( process ) );
+        CHECK( reloaded.delayMs == response.response.steps.front().delayMs );
+        // And through the map again (the JSON view, Commander's get then update).
+        const auto again = responseDefinitionFromVariantMap(
+            responseDefinitionToVariantMap( parsed.responses.front() ), &error );
+        REQUIRE( error.isEmpty() );
+        REQUIRE( again.response.steps.size() == 1 );
+        CHECK( decodedStep( again.response.steps.front().process ) == decodedStep( process ) );
+    }
+}

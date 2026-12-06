@@ -22,7 +22,14 @@
 #include <QTableView>
 #include <algorithm>
 
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+
 #include "actionsmanager.h"
+#include "actionsrepository.h"
 #include "actionsresponseswindow.h"
 #include "responseeditdialog.h"
 
@@ -540,4 +547,189 @@ TEST_CASE( "The approval question shows every space of a command (#259b review r
     } );
     CHECK_FALSE( askResponseProcessApproval( nullptr, response, QStringLiteral( "Edit Response" ) ) );
     CHECK( asked );
+}
+
+namespace {
+// Restores the actions and responses a test replaced.
+class ScopedResponses {
+  public:
+    ScopedResponses()
+        : actions_( ActionsManager::instance().actions() )
+        , responses_( ActionsManager::instance().responses() )
+    {
+    }
+    ~ScopedResponses()
+    {
+        CHECK( ActionsManager::instance().importFromDefinitions( actions_, responses_ ).ok );
+    }
+    ScopedResponses( const ScopedResponses& ) = delete;
+    ScopedResponses& operator=( const ScopedResponses& ) = delete;
+
+  private:
+    QVector<ActionDefinition> actions_;
+    QVector<ResponseDefinition> responses_;
+};
+
+// Imports an actions file (version 5) with response `id`, matching "READY", whose only step is
+// `step`; the import saves it to the actions file.
+void importProcessResponse( int id, const QJsonObject& step )
+{
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto path = folder.filePath( QStringLiteral( "round7.json" ) );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        const QJsonObject response{
+            { "id", id },
+            { "name", QStringLiteral( "Round 7 response %1" ).arg( id ) },
+            { "enabled", true },
+            { "hidden", false },
+            { "match", QJsonObject{ { "type", "string" }, { "value", "READY" } } },
+            { "response", QJsonObject{ { "steps", QJsonArray{ step } } } } };
+        file.write( QJsonDocument( QJsonObject{ { "version", 5 },
+                                                { "actions", QJsonArray{} },
+                                                { "responses", QJsonArray{ response } } } )
+                        .toJson() );
+    }
+    const auto imported = ActionsManager::instance().importFromFile( path );
+    REQUIRE( imported.ok );
+    REQUIRE( ActionsManager::instance().findResponseById( id ) != nullptr );
+}
+
+// The first step of response `id` as the actions file on disk holds it, read back by the loader.
+ResponseActionStep savedFirstStep( int id )
+{
+    const auto loaded = ActionsRepository().load();
+    for ( const auto& response : loaded.responses ) {
+        if ( response.id == id && !response.response.steps.isEmpty() ) {
+            return response.response.steps.front();
+        }
+    }
+    FAIL( "the response is not in the actions file" );
+    return {};
+}
+
+// Answers the next message box (not the approval question) with OK, keeping its text.
+void answerNextWarning( QString* text )
+{
+    auto* timer = new QTimer;
+    auto* clock = new QElapsedTimer;
+    clock->start();
+    timer->setInterval( 20 );
+    QObject::connect( timer, &QTimer::timeout, [ timer, clock, text ] {
+        auto* box = qobject_cast<QMessageBox*>( QApplication::activeModalWidget() );
+        const bool found = box != nullptr;
+        if ( found || clock->elapsed() > 10000 ) {
+            timer->stop();
+            timer->deleteLater();
+            delete clock;
+            if ( found ) {
+                *text = box->text();
+                box->accept();
+            }
+        }
+    } );
+    timer->start();
+}
+
+void answerApprovalNo()
+{
+    whenOpen( QStringLiteral( "responseProcessApprovalBox" ), []( QWidget* box ) {
+        qobject_cast<QMessageBox*>( box )->button( QMessageBox::No )->click();
+    } );
+}
+} // namespace
+
+TEST_CASE( "Apply in Edit as JSON refuses a lossy process step it did not change, and the file "
+           "keeps it (#259b review round 7)",
+           "[actions][ui][responses][process][responseeditdialog]" )
+{
+    // The JSON view once turned "wait": "false" into false and "timeout_ms": "abc" into 0, and
+    // dropped an unknown filter key, on an Apply with no edit.
+    ScopedResponses restore;
+    const QJsonObject lossyStep{ { "kind", "process" },
+                                 { "program", "tool.exe" },
+                                 { "wait", "false" },
+                                 { "timeout_ms", "abc" },
+                                 { "filter", QJsonObject{ { "pattern", "x" }, { "later", true } } } };
+    importProcessResponse( 7620, lossyStep );
+    const auto original = savedFirstStep( 7620 ).process.source;
+    REQUIRE( QJsonObject::fromVariantMap( original ) == lossyStep );
+
+    ResponseEditDialog dialog;
+    dialog.setResponse( *ActionsManager::instance().findResponseById( 7620 ), {} );
+    dialog.show();
+    QString refusal;
+    bool shown = false;
+    whenOpen( QStringLiteral( "jsonTextEditor" ), [ &refusal, &shown ]( QWidget* editor ) {
+        auto* text = childOf<QPlainTextEdit>( editor, "jsonTextEditorText" );
+        // The step as the file holds it.
+        shown = text->toPlainText().contains( "\"later\"" )
+                && text->toPlainText().contains( "\"abc\"" );
+        answerNextWarning( &refusal );
+        childOf<QPushButton>( editor, "jsonTextEditorApply" )->click();
+        CHECK( editor->isVisible() );
+        childOf<QPushButton>( editor, "jsonTextEditorCancel" )->click();
+    } );
+    childOf<QPushButton>( &dialog, "responseEditJsonButton" )->click();
+    CHECK( shown );
+    INFO( refusal.toStdString() );
+    CHECK( refusal.contains( "wait" ) );
+    CHECK( refusal.contains( "timeout_ms" ) );
+    CHECK( refusal.contains( "filter property 'later'" ) );
+
+    // OK in the form, and the save: the step in the file is as it was.
+    answerApprovalNo();
+    static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
+    REQUIRE( dialog.result() == QDialog::Accepted );
+    QString error;
+    REQUIRE( ActionsManager::instance().updateResponse( 7620, dialog.response(), &error ) );
+    CHECK( QJsonObject::fromVariantMap( savedFirstStep( 7620 ).process.source ) == lossyStep );
+}
+
+TEST_CASE( "A response with a refused process step opens in Edit as JSON, and the step fixed there "
+           "is saved (#259b review round 7)",
+           "[actions][ui][responses][process][responseeditdialog]" )
+{
+    // Edit as JSON once validated the form first, so the step that kept the response from running
+    // could not be fixed there.
+    ScopedResponses restore;
+    const QJsonObject refusedStep{ { "kind", "process" },
+                                   { "program", "C:\\tools\\backup.bat." },
+                                   { "wait", true },
+                                   { "stop_on_failure", true } };
+    importProcessResponse( 7621, refusedStep );
+    REQUIRE_FALSE(
+        responseProcessRefusal( *ActionsManager::instance().findResponseById( 7621 ) ).isEmpty() );
+
+    ResponseEditDialog dialog;
+    dialog.setResponse( *ActionsManager::instance().findResponseById( 7621 ), {} );
+    dialog.show();
+    bool opened = false;
+    whenOpen( QStringLiteral( "jsonTextEditor" ), [ &opened ]( QWidget* editor ) {
+        opened = true;
+        auto* text = childOf<QPlainTextEdit>( editor, "jsonTextEditorText" );
+        CHECK( text->toPlainText().contains( "backup.bat." ) );
+        text->setPlainText( text->toPlainText().replace( "backup.bat.", "backup.exe" ) );
+        childOf<QPushButton>( editor, "jsonTextEditorApply" )->click();
+    } );
+    childOf<QPushButton>( &dialog, "responseEditJsonButton" )->click();
+    REQUIRE( opened );
+
+    answerApprovalNo();
+    static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
+    REQUIRE( dialog.result() == QDialog::Accepted );
+    const auto fixed = dialog.response();
+    REQUIRE( fixed.response.steps.size() == 1 );
+    CHECK( fixed.response.steps.front().process.program == QStringLiteral( "C:\\tools\\backup.exe" ) );
+    CHECK( fixed.response.steps.front().process.wait );
+    CHECK( fixed.response.steps.front().process.stopOnFailure );
+    CHECK( responseProcessRefusal( fixed ).isEmpty() );
+    QString error;
+    REQUIRE( ActionsManager::instance().updateResponse( 7621, fixed, &error ) );
+    const auto saved = savedFirstStep( 7621 );
+    CHECK( saved.process.program == QStringLiteral( "C:\\tools\\backup.exe" ) );
+    CHECK( saved.process.source.isEmpty() );
+    CHECK( responseProcessStepRefusal( saved.process ).isEmpty() );
 }

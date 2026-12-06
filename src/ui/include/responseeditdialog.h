@@ -46,9 +46,12 @@ class ResponseEditDialog : public QDialog {
     bool eventFilter( QObject* watched, QEvent* event ) override;
 
   private:
+    // Reads the form into response_, without validating it.
+    void readForm();
     // Reads the form into response_; false (after saying why) when it is not a valid response.
     bool collect();
-    // Edit as JSON: the form's response as JSON text; Apply loads the edited text into the form.
+    // Edit as JSON: the form's response as JSON text, valid or not (#259b review round 7: a kept
+    // refused step is fixed there); Apply validates the edited text and loads it into the form.
     void editAsJson();
     void populateFromResponse( const ResponseDefinition& response );
     void setLiteralEditors( const ResponseMatchDefinition& match );

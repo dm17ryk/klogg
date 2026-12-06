@@ -1825,3 +1825,70 @@ TEST_CASE( "pane_operations_cli: pane commands parse, round trip and are discove
         CHECK( commanderActionToString( *parsed ) == action );
     }
 }
+
+TEST_CASE( "Commander create_response and update_response refuse a lossy process step, naming the "
+           "field, and store and approve nothing (#259b review round 7)",
+           "[commander][actions][responses][process]" )
+{
+    // Once the step was approved as Commander coerced it ("true" as true), while a reload of the
+    // saved file read it otherwise (false): what ran was not what was approved.
+    auto& manager = ActionsManager::instance();
+    const auto ownActions = manager.actions();
+    const auto ownResponses = manager.responses();
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    const auto definition = []( int id, const QVariantMap& more ) {
+        QVariantMap step{ { "kind", "process" }, { "program", "tool" } };
+        step.insert( more );
+        return QVariantMap{ { "id", id },
+                            { "name", QStringLiteral( "r%1" ).arg( id ) },
+                            { "match", QVariantMap{ { "type", "string" }, { "value", "X" } } },
+                            { "response", QVariantMap{ { "steps", QVariantList{ step } } } },
+                            { "approve_processes", true } };
+    };
+    const auto save = []( CommanderAction action, int id, const QVariantMap& payload ) {
+        CommanderRequest request;
+        request.action = action;
+        if ( action == CommanderAction::UpdateResponse ) {
+            request.entityId = id;
+        }
+        request.definitionPayload = payload;
+        return executeResponseSaveRequest( request );
+    };
+    const QVector<QPair<QVariantMap, QStringList>> lossy = {
+        { { { "stop_on_failure", "true" }, { "later", 1 } }, { "stop_on_failure", "'later'" } },
+        { { { "filter", QVariantMap{ { "pattern", "x" }, { "later", true } } } },
+          { "filter property 'later'" } },
+        { { { "arguments", QVariantList{ "a", 5 } } }, { "arguments" } },
+        { { { "timeout_ms", "abc" } }, { "timeout_ms" } },
+        { { { "wait", "false" } }, { "wait" } },
+    };
+    // A valid response to update.
+    REQUIRE( save( CommanderAction::CreateResponse, 7611, definition( 7611, {} ) ).ok() );
+    REQUIRE( manager.findResponseById( 7611 ) != nullptr );
+    const auto stored = *manager.findResponseById( 7611 );
+    for ( const auto& one : lossy ) {
+        INFO( QJsonDocument( QJsonObject::fromVariantMap( one.first ) ).toJson().toStdString() );
+        const auto created = save( CommanderAction::CreateResponse, 7612,
+                                   definition( 7612, one.first ) );
+        INFO( created.message.toStdString() );
+        CHECK_FALSE( created.ok() );
+        CHECK( created.code == CommanderResultCode::InvalidRequest );
+        for ( const auto& name : one.second ) {
+            CHECK( created.message.contains( name ) );
+        }
+        CHECK( manager.findResponseById( 7612 ) == nullptr );
+        // Nothing approved either: not the step as written, nor as a coercion would read it.
+        CHECK_FALSE( manager.processesApproved(
+            responseDefinitionFromVariantMap( definition( 7612, one.first ) ) ) );
+
+        const auto updated = save( CommanderAction::UpdateResponse, 7611,
+                                   definition( 7611, one.first ) );
+        CHECK_FALSE( updated.ok() );
+        CHECK( updated.code == CommanderResultCode::InvalidRequest );
+        REQUIRE( manager.findResponseById( 7611 ) != nullptr );
+        CHECK( responseDefinitionToVariantMap( *manager.findResponseById( 7611 ) )
+               == responseDefinitionToVariantMap( stored ) );
+        CHECK( manager.processesApproved( stored ) ); // the saved one stays as it was
+    }
+    REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
+}

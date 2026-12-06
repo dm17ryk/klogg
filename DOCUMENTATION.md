@@ -181,6 +181,17 @@ never through a shell (unless the program is one), with its arguments as a list:
   window marks it "[cannot run: a process step is refused]" and its tooltip says why; Edit
   Response shows the step and saves the response only once the step is fixed. Saving any other
   response writes the kept step back exactly as the file had it.
+- **What you type or send is checked strictly; a file is kept as it is.** Commander, CLI, Python
+  and MCP `create_response` / `update_response`, **Apply** in **Edit as JSON…**, a pack
+  response's form and the pack edit prompt read a process step with the same reader as the
+  actions file, so a step means the same in each. A property it does not know (in the step or in
+  its `filter`) or one of the wrong type is an error that names it, and nothing is saved or
+  approved: a string where `true`/`false` belongs (`"wait": "false"`), a `timeout_ms` that is not
+  a whole number from 0 (`"abc"`, `"5000"`), arguments that are not all strings (`["a", 5]`), a
+  program that is not text. Write `5000`, not `"5000"`. Only the actions file is lenient, as
+  above: it keeps such a step as written, with a warning. **Edit as JSON…** opens whatever the
+  form holds, a refused step included, so the step can be fixed there; **Apply** checks the text,
+  and **OK** checks the form.
 - Just before a program starts, CILogg **resolves it to the file that will run** and starts that
   file by its absolute path, so what was checked is what runs. On Windows it looks for it as
   Windows does (checked against CreateProcess itself): a bare name or a relative path (`tool`,

@@ -8,6 +8,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+class QJsonObject;
+
 struct ActionSequenceResult {
     bool ok = false;
     QByteArray bytes;
@@ -190,6 +192,18 @@ struct ResponseDefinition;
 QString responseProcessRefusal( const ResponseDefinition& response );
 // Keeps `source` (a process step's object, as read) on `process`, with the fields it was read as.
 void keepResponseProcessStepSource( ResponseProcessStep* process, const QVariantMap& source );
+// #259b review round 7: the one reader of a process step's object, for the actions file and for a
+// definition map (Commander, the CLI, Python, the JSON view, a pack form, the pack edit prompt)
+// alike, so every path decodes a step the same: its fields (each with its default when absent),
+// and its source (keepResponseProcessStepSource) when the fields do not carry the object whole.
+// Each property this CILogg does not know, and each one of the wrong type (a string where a flag,
+// a number or a list of strings belongs), is added to `problems` as "<what> for <context>" and
+// keeps its default. A step the safety rules refuse (responseProcessStepRefusal) keeps its source
+// too, without a problem: the caller says why it may not run. The actions file loader takes the
+// problems as warnings and keeps the step; an interactive input takes them as errors and saves
+// nothing (responseDefinitionFromVariantMap).
+void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* out,
+                              QStringList* problems, const QString& context );
 // Gives `edited` the source of `original` when the edit left every field as it was, so an
 // editor that rebuilds a step does not drop what only the source holds.
 void carryResponseProcessStepSource( ResponseProcessStep* edited,
@@ -334,5 +348,10 @@ QVariantMap actionDefinitionToVariantMap( const ActionDefinition& action );
 QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response );
 ActionDefinition actionDefinitionFromVariantMap( const QVariantMap& map,
                                                 QString* errorMessage = nullptr );
+// A response from a definition map: Commander / CLI / Python create_response and update_response,
+// the response editor's JSON view, a pack response's form and the pack edit prompt. Its process
+// steps are read by readResponseProcessStep, as the actions file is; a property one of them does
+// not know or holds with the wrong type sets `errorMessage` naming it (#259b review round 7), and
+// the caller saves nothing. The step is still decoded as a file load would decode it.
 ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
                                                     QString* errorMessage = nullptr );

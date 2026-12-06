@@ -103,48 +103,16 @@ void processStepToVariantMap( const ResponseProcessStep& process, QVariantMap* m
     map->insert( QStringLiteral( "stop_on_failure" ), process.stopOnFailure );
 }
 
-// The fields of a process step map, each with its default when absent.
-ResponseProcessStep processStepFromVariantMap( const QVariantMap& map )
+// A process step map, read by the actions file's own reader (#259b review round 7) on its JSON
+// form, so a definition map decodes a step exactly as a file load does: the same fields, the
+// same defaults and the same source. QJsonObject::fromVariantMap keeps the types a map holds (an
+// int becomes a JSON number, which a timeout takes; a string stays a string, which a flag does
+// not take). Each problem is added to `problems`.
+ResponseProcessStep processStepFromVariantMap( const QVariantMap& map, QStringList* problems,
+                                               const QString& context )
 {
     ResponseProcessStep process;
-    process.program = map.value( QStringLiteral( "program" ) ).toString();
-    for ( const auto& argument : map.value( QStringLiteral( "arguments" ) ).toList() ) {
-        process.arguments.append( argument.toString() );
-    }
-    process.workingDirectory = map.value( QStringLiteral( "working_directory" ) ).toString();
-    process.wait = map.value( QStringLiteral( "wait" ), true ).toBool();
-    process.timeoutMs
-        = map.value( QStringLiteral( "timeout_ms" ), ResponseProcessStep::DefaultTimeoutMs )
-              .toInt();
-    process.capture = map.value( QStringLiteral( "capture" ), false ).toBool();
-    process.captureStderr = map.value( QStringLiteral( "capture_stderr" ), false ).toBool();
-    const auto filter = map.value( QStringLiteral( "filter" ) ).toMap();
-    process.filter.pattern = filter.value( QStringLiteral( "pattern" ) ).toString();
-    process.filter.invert = filter.value( QStringLiteral( "invert" ), false ).toBool();
-    process.filter.caseInsensitive
-        = filter.value( QStringLiteral( "case_insensitive" ), false ).toBool();
-    process.filter.group = filter.value( QStringLiteral( "group" ) ).toString();
-    process.stopOnFailure = map.value( QStringLiteral( "stop_on_failure" ), false ).toBool();
-    // Review round 6: a step the fields above do not carry whole (a program that is not text, a
-    // key this CILogg does not know) or that may not run keeps the map it came from, as the
-    // actions file parser keeps its object, so writing it back loses nothing.
-    static const QStringList knownKeys
-        = { QStringLiteral( "kind" ),           QStringLiteral( "delay_ms" ),
-            QStringLiteral( "program" ),        QStringLiteral( "arguments" ),
-            QStringLiteral( "working_directory" ), QStringLiteral( "wait" ),
-            QStringLiteral( "timeout_ms" ),     QStringLiteral( "capture" ),
-            QStringLiteral( "capture_stderr" ), QStringLiteral( "filter" ),
-            QStringLiteral( "stop_on_failure" ) };
-    const auto programValue = map.value( QStringLiteral( "program" ) );
-    if ( programValue.isValid() && programValue.typeId() != QMetaType::QString ) {
-        process.program.clear();
-    }
-    const bool unknownKey = std::any_of( map.keyBegin(), map.keyEnd(), []( const QString& key ) {
-        return !knownKeys.contains( key );
-    } );
-    if ( unknownKey || !responseProcessStepRefusal( process ).isEmpty() ) {
-        keepResponseProcessStepSource( &process, map );
-    }
+    readResponseProcessStep( QJsonObject::fromVariantMap( map ), &process, problems, context );
     return process;
 }
 
@@ -2061,8 +2029,12 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
               .toBool();
     response.response.actionId = responseAction.value( QStringLiteral( "action_id" ), -1 ).toInt();
     const auto stepsList = responseAction.value( QStringLiteral( "steps" ) ).toList();
-    for ( const auto& stepValue : stepsList ) {
-        const auto stepMap = stepValue.toMap();
+    // Review round 7: a process step's problems (a property this CILogg does not know, one of
+    // the wrong type) refuse the definition, each named: an interactive input is not saved with
+    // content the fields would drop or change.
+    QStringList stepProblems;
+    for ( qsizetype stepIndex = 0; stepIndex < stepsList.size(); ++stepIndex ) {
+        const auto stepMap = stepsList.at( stepIndex ).toMap();
         ResponseActionStep step;
         // A step without a kind runs a saved action, as before step kinds (#259).
         bool kindOk = true;
@@ -2086,7 +2058,9 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
             }
         }
         else if ( step.isProcess() ) {
-            step.process = processStepFromVariantMap( stepMap );
+            step.process = processStepFromVariantMap(
+                stepMap, &stepProblems,
+                QStringLiteral( "step %1" ).arg( QString::number( stepIndex + 1 ) ) );
         }
         else {
             step.actionId = stepMap.value( QStringLiteral( "action_id" ), -1 ).toInt();
@@ -2125,6 +2099,10 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     QString validationError;
     if ( !validateResponseDefinition( response, &validationError ) ) {
         setError( errorMessage, validationError );
+    }
+    // Last, so the field that is wrong is what the caller reports.
+    if ( !stepProblems.isEmpty() ) {
+        setError( errorMessage, stepProblems.join( QLatin1Char( ' ' ) ) );
     }
 
     return response;

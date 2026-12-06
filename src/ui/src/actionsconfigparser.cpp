@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include <QFile>
 #include <QJsonArray>
@@ -359,21 +360,23 @@ bool parseAction( const QJsonObject& object,
     return true;
 }
 
-// A process step (#259b). Every field but the program has a default; a field of the wrong type is
-// a warning (a pack takes it as an error) and keeps its default. Review round 6: the step is always
-// kept. One the fields do not carry whole (no program, a field this CILogg does not know or could
-// not read) or that the safety rules refuse keeps its object as it was read (source), so a save
-// writes it back unchanged; a refused one, or one without a program, also makes its whole response
-// refuse to run (responseProcessRefusal), with a warning here: dropping it would let the response's
-// other steps run without the step that guarded them.
-void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStringList* warnings,
-                       const QString& context )
+} // namespace
+
+// A process step (#259b). Every field but the program has a default; a property this CILogg does
+// not know, or one of the wrong type, is a problem (a warning in a file, which a pack takes as an
+// error; an error for an interactive input) and keeps its default. Review round 6: the step is
+// always kept. One the fields do not carry whole (a property this CILogg does not know or could not
+// read) or that the safety rules refuse (no program among them) keeps its object as it was read
+// (source), so a save writes it back unchanged. Review round 7: the definition map reader
+// (responseDefinitionFromVariantMap) uses this same reader.
+void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* out,
+                              QStringList* problems, const QString& context )
 {
     bool lossy = false;
-    const auto warn = [ warnings, &context, &lossy ]( const QString& what ) {
+    const auto warn = [ problems, &context, &lossy ]( const QString& what ) {
         lossy = true;
-        if ( warnings ) {
-            warnings->push_back( QString( "%1 for %2." ).arg( what, context ) );
+        if ( problems ) {
+            problems->push_back( QString( "%1 for %2." ).arg( what, context ) );
         }
     };
     const QSet<QString> knownKeys = { "kind",           "delay_ms", "program",
@@ -382,11 +385,16 @@ void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
                                       "capture",        "capture_stderr",
                                       "filter",         "stop_on_failure" };
     for ( const auto& key : unknownKeys( object, knownKeys ) ) {
-        warn( QString( "Unknown process step property '%1' (kept as it is)" ).arg( key ) );
+        warn( QString( "Unknown process step property '%1'" ).arg( key ) );
     }
-    const auto program = object.value( "program" );
-    if ( program.isString() ) {
-        out->program = program.toString();
+    if ( object.contains( "program" ) ) {
+        const auto program = object.value( "program" );
+        if ( program.isString() ) {
+            out->program = program.toString();
+        }
+        else {
+            warn( QStringLiteral( "Invalid process step program (it must be text)" ) );
+        }
     }
     if ( object.contains( "arguments" ) ) {
         const auto arguments = object.value( "arguments" );
@@ -406,25 +414,28 @@ void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
                 *value = object.value( key ).toString();
             }
             else {
-                warn( QString( "Invalid process step %1" ).arg( QLatin1String( key ) ) );
+                warn( QString( "Invalid process step %1 (it must be text)" )
+                          .arg( QLatin1String( key ) ) );
             }
         }
     };
-    const auto flag = [ & ]( const QJsonObject& from, const char* key, bool* value ) {
+    const auto flag = [ & ]( const QJsonObject& from, const char* prefix, const char* key,
+                             bool* value ) {
         if ( from.contains( key ) ) {
             if ( from.value( key ).isBool() ) {
                 *value = from.value( key ).toBool();
             }
             else {
-                warn( QString( "Invalid process step %1" ).arg( QLatin1String( key ) ) );
+                warn( QString( "Invalid process step %1%2 (it must be true or false)" )
+                          .arg( QLatin1String( prefix ), QLatin1String( key ) ) );
             }
         }
     };
     text( "working_directory", &out->workingDirectory );
-    flag( object, "wait", &out->wait );
-    flag( object, "capture", &out->capture );
-    flag( object, "capture_stderr", &out->captureStderr );
-    flag( object, "stop_on_failure", &out->stopOnFailure );
+    flag( object, "", "wait", &out->wait );
+    flag( object, "", "capture", &out->capture );
+    flag( object, "", "capture_stderr", &out->captureStderr );
+    flag( object, "", "stop_on_failure", &out->stopOnFailure );
     if ( object.contains( "timeout_ms" ) ) {
         const auto timeout = object.value( "timeout_ms" );
         if ( timeout.isDouble() && timeout.toDouble() >= 0
@@ -433,28 +444,29 @@ void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
             out->timeoutMs = timeout.toInt();
         }
         else {
-            warn( QStringLiteral( "Invalid process step timeout_ms" ) );
+            warn( QStringLiteral( "Invalid process step timeout_ms (it must be a whole number of "
+                                  "milliseconds from 0)" ) );
         }
     }
     if ( object.contains( "filter" ) && !object.value( "filter" ).isObject() ) {
-        warn( QStringLiteral( "Invalid process step filter" ) );
+        warn( QStringLiteral( "Invalid process step filter (it must be an object)" ) );
     }
     else if ( object.contains( "filter" ) ) {
         const auto filter = object.value( "filter" ).toObject();
         const QSet<QString> filterKeys = { "pattern", "invert", "case_insensitive", "group" };
         for ( const auto& key : unknownKeys( filter, filterKeys ) ) {
-            warn( QString( "Unknown process step filter property '%1' (kept as it is)" ).arg( key ) );
+            warn( QString( "Unknown process step filter property '%1'" ).arg( key ) );
         }
         if ( filter.contains( "pattern" ) ) {
             if ( filter.value( "pattern" ).isString() ) {
                 out->filter.pattern = filter.value( "pattern" ).toString();
             }
             else {
-                warn( QStringLiteral( "Invalid process step filter pattern" ) );
+                warn( QStringLiteral( "Invalid process step filter.pattern (it must be text)" ) );
             }
         }
-        flag( filter, "invert", &out->filter.invert );
-        flag( filter, "case_insensitive", &out->filter.caseInsensitive );
+        flag( filter, "filter.", "invert", &out->filter.invert );
+        flag( filter, "filter.", "case_insensitive", &out->filter.caseInsensitive );
         // The group by its number or its name.
         if ( filter.contains( "group" ) ) {
             const auto group = filter.value( "group" );
@@ -468,20 +480,39 @@ void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStr
                 out->filter.group = QString::number( group.toInt() );
             }
             else {
-                warn( QStringLiteral( "Invalid process step filter group" ) );
+                warn( QStringLiteral( "Invalid process step filter.group (it must be a name or a "
+                                      "whole number from 0)" ) );
             }
         }
     }
-    // A step that may not run as written (no program, a placeholder in its program or working
-    // directory, a quoted program, a shape Windows rewrites, or cmd.exe / a batch file with a
-    // placeholder in its arguments): kept, and its response runs none of its steps.
-    if ( const auto refusal = responseProcessStepRefusal( *out ); !refusal.isEmpty() ) {
-        warn( QStringLiteral( "%1 The step is kept, and the response runs none of its steps until "
-                              "it is fixed" )
-                  .arg( refusal ) );
-    }
-    if ( lossy ) {
+    // A step that may not run as written keeps its object too; the caller says why.
+    if ( lossy || !responseProcessStepRefusal( *out ).isEmpty() ) {
         keepResponseProcessStepSource( out, object.toVariantMap() );
+    }
+}
+
+namespace {
+// A process step in the actions file: kept whatever it holds (review round 6), with a warning for
+// each problem. One that may not run as written (no program, a placeholder in its program or
+// working directory, a quoted program, a shape Windows rewrites, or cmd.exe / a batch file with a
+// placeholder in its arguments) also makes its whole response refuse to run
+// (responseProcessRefusal), with a warning: dropping it would let the response's other steps run
+// without the step that guarded them.
+void parseProcessStep( const QJsonObject& object, ResponseProcessStep* out, QStringList* warnings,
+                       const QString& context )
+{
+    QStringList problems;
+    readResponseProcessStep( object, out, &problems, context );
+    if ( warnings == nullptr ) {
+        return;
+    }
+    for ( const auto& problem : std::as_const( problems ) ) {
+        warnings->push_back( problem + QStringLiteral( " The step is kept as it is." ) );
+    }
+    if ( const auto refusal = responseProcessStepRefusal( *out ); !refusal.isEmpty() ) {
+        warnings->push_back( QString( "%1 The step is kept, and the response runs none of its "
+                                      "steps until it is fixed, for %2." )
+                                 .arg( refusal, context ) );
     }
 }
 
