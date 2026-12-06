@@ -1,7 +1,8 @@
 // Copyright (C) 2026 CILogg contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Ask AI (#261): the dock, the context menu entry and the ai_ask / ai_history / ai_cancel commands.
+// Ask AI (#261): the dock, the context menu entry and the ai_ask / ai_history / ai_cancel commands;
+// ai_detect_local, the local setup help (#311).
 // The lines are read through the same frozen analysis scopes Regex Lab uses; nothing is sent
 // without `send`, and nothing changes the source.
 #include "aiaskdock.h"
@@ -180,6 +181,25 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
                                        { "enabled", service.isEnabled() },
                                        { "total", static_cast<int>(
                                                       service.history().entries().size() ) } } );
+    }
+
+    if ( request.action == CommanderAction::AiDetectLocal ) {
+        // Local setup help (#311): available while AI is off, since it is how a local provider
+        // gets set up. Probes run only on this request, against loopback addresses only.
+        const auto refreshValue = arguments.value( "refresh", false );
+        if ( refreshValue.typeId() != QMetaType::Bool ) {
+            return aiFailure( "invalid_refresh", tr( "refresh must be true or false." ) );
+        }
+        const auto state = service.localSetup().state;
+        bool started = false;
+        if ( refreshValue.toBool() || state == AiService::LocalSetup::State::Idle ) {
+            started = service.startLocalDetection();
+        }
+        auto payload = service.localSetup().toVariantMap();
+        payload.insert( "started", started );
+        LOG_INFO << "AI local setup detection requested started=" << started
+                 << " state=" << payload.value( "state" ).toString();
+        return commanderSuccess( {}, payload );
     }
 
     if ( request.action == CommanderAction::AiCancel ) {

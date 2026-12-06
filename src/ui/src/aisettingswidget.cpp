@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -22,7 +23,6 @@ using namespace cilogg::ai;
 
 namespace {
 constexpr int MaxTokensLimit = 128000;
-const char* TestPrompt = "Reply with the single word OK.";
 const QString CustomRulePrefix = QStringLiteral( "custom " );
 const QString CustomReplacement = QStringLiteral( "<REDACTED>" );
 
@@ -72,6 +72,10 @@ AiSettingsWidget::AiSettingsWidget( QWidget* parent, std::shared_ptr<AiKeyStore>
         = AiConfiguration::isInitialized() ? AiConfiguration::get() : AiConfiguration::getSynced();
     load( configuration.settings() );
     loadAsk( configuration.askSettings() );
+    // A detection started here, by a command or by an earlier visit of the page.
+    connect( &AiService::instance(), &AiService::localSetupChanged, this,
+             &AiSettingsWidget::showLocalSetup );
+    showLocalSetup();
 }
 
 AiSettingsWidget::~AiSettingsWidget()
@@ -134,6 +138,8 @@ void AiSettingsWidget::build()
     localDecideBox_->setObjectName( QStringLiteral( "aiLocalDecideBox" ) );
     local->addRow( QString{}, localDecideBox_ );
     layout->addWidget( localGroup_ );
+
+    buildLocalSetup( layout );
 
     cloudGroup_ = new QGroupBox( tr( "Cloud" ) );
     auto* cloud = new QFormLayout( cloudGroup_ );
@@ -202,8 +208,9 @@ void AiSettingsWidget::build()
     auto* buttons = new QHBoxLayout;
     testButton_ = new QPushButton( tr( "Test connection" ) );
     testButton_->setObjectName( QStringLiteral( "aiTestButton" ) );
-    testButton_->setToolTip( tr( "Sends a one-line prompt (\"%1\") to the provider." )
-                                 .arg( QLatin1String( TestPrompt ) ) );
+    testButton_->setToolTip( tr( "Sends a short prompt (\"%1\") to the provider and reports how "
+                                 "long the answer took." )
+                                 .arg( speedTestRequest().messages.front().text ) );
     forgetKeyButton_ = new QPushButton( tr( "Forget stored key" ) );
     forgetKeyButton_->setObjectName( QStringLiteral( "aiForgetKeyButton" ) );
     buttons->addWidget( testButton_ );
@@ -445,6 +452,8 @@ void AiSettingsWidget::updateState()
     const auto settings = current();
     cloudGroup_->setVisible( settings.kind == ProviderKind::Cloud );
     localGroup_->setVisible( settings.kind == ProviderKind::LocalEndpoint );
+    // Setup help while choosing a local model: with the provider off or local.
+    localSetupGroup_->setVisible( settings.kind != ProviderKind::Cloud );
     forgetKeyButton_->setEnabled( settings.kind != ProviderKind::Off );
 
     if ( settings.kind == ProviderKind::Off ) {
@@ -534,17 +543,18 @@ void AiSettingsWidget::testConnection()
             finishTest( generation, false, tr( "Not usable: %1" ).arg( error ) );
             return;
         }
-        ChatRequest request;
-        request.messages.push_back( { ChatMessage::Role::User, QLatin1String( TestPrompt ) } );
-        request.maxOutputTokens = 64;
+        // The answer time is the latency test of the local setup help (#311).
+        QElapsedTimer elapsed;
+        elapsed.start();
         auto cancel = testProvider_->chat(
-            request, [ this, alive, generation ]( const ChatResult& result ) {
+            speedTestRequest(), [ this, alive, generation, elapsed ]( const ChatResult& result ) {
                 if ( !*alive ) {
                     return;
                 }
                 finishTest( generation, result.ok,
-                            result.ok ? tr( "Connected. The model answered: %1" )
-                                            .arg( result.text.left( 200 ) )
+                            result.ok ? tr( "%1 The model answered: %2" )
+                                            .arg( speedSummary( elapsed.elapsed(), result.usage ),
+                                                  result.text.trimmed().left( 200 ) )
                                       : tr( "Failed: %1" ).arg( result.error ) );
             } );
         if ( testPending_ && generation == testGeneration_ ) {

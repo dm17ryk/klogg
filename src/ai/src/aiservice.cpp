@@ -3,6 +3,8 @@
 #include <QPointer>
 #include <QUuid>
 
+#include <algorithm>
+
 namespace cilogg::ai {
 namespace {
 const ProviderSettings& configured()
@@ -304,6 +306,99 @@ void AiService::finish( const QString& id, const ChatResult& result )
     history().put( entry );
     history().save();
     Q_EMIT historyChanged( id );
+}
+
+QVariantMap AiService::LocalSetup::toVariantMap() const
+{
+    QVariantList servers;
+    for ( const auto& server : detection.servers ) {
+        servers.append( server.toVariantMap() );
+    }
+    QVariantList recommended;
+    for ( const auto& recommendation : recommendations ) {
+        recommended.append( recommendation.toVariantMap() );
+    }
+    QVariantList engines;
+    for ( const auto& engine : knownLocalEngines() ) {
+        engines.append( QVariantMap{ { "id", engine.id },
+                                     { "name", engine.name },
+                                     { "port", engine.port },
+                                     { "setupUrl", engine.setupUrl } } );
+    }
+    const auto stateName = state == State::Running ? QStringLiteral( "running" )
+                           : state == State::Done  ? QStringLiteral( "done" )
+                                                   : QStringLiteral( "idle" );
+    QVariantMap map{ { "state", stateName }, { "engines", engines } };
+    if ( state == State::Done ) {
+        map.insert( "servers", servers );
+        map.insert( "skipped", detection.skipped );
+        map.insert( "elapsedMs", detection.elapsedMs );
+        map.insert( "machine", machine.toVariantMap() );
+        map.insert( "recommendations", recommended );
+        map.insert( "catalog", catalogSource );
+        map.insert( "catalogWarning", catalogWarning );
+        map.insert( "finishedUtc", finishedUtc.toString( Qt::ISODateWithMs ) );
+    }
+    return map;
+}
+
+void AiService::setLocalDetectionOverrides( LocalDetectionOverrides overrides )
+{
+    localOverrides_ = std::move( overrides );
+    detector_.reset();
+    localSetup_ = {};
+}
+
+std::vector<DetectTarget> AiService::localDetectTargets() const
+{
+    if ( localOverrides_.targets ) {
+        return *localOverrides_.targets;
+    }
+    auto targets = defaultDetectTargets();
+    // A server on another port is found when it is the configured local endpoint.
+    const auto configuredUrl = normalizedBaseUrl( QUrl( configured().localBaseUrl ) );
+    if ( configuredUrl.isValid() && isLoopbackUrl( configuredUrl ) ) {
+        const auto known = std::any_of( targets.begin(), targets.end(), [ &configuredUrl ]( const auto& target ) {
+            return target.baseUrl.port() == configuredUrl.port()
+                   && ( configuredUrl.host() == target.baseUrl.host()
+                        || configuredUrl.host() == QLatin1String( "localhost" ) );
+        } );
+        if ( !known ) {
+            targets.push_back( { QString{}, configuredUrl } );
+        }
+    }
+    return targets;
+}
+
+bool AiService::startLocalDetection()
+{
+    if ( localSetup_.state == LocalSetup::State::Running ) {
+        return false;
+    }
+    if ( !detector_ ) {
+        detector_ = std::make_unique<LocalServerDetector>( localOverrides_.probeTimeoutMs );
+    }
+    localSetup_.state = LocalSetup::State::Running;
+    Q_EMIT localSetupChanged();
+    QPointer<AiService> self( this );
+    detector_->detect( localDetectTargets(), [ self ]( const DetectionResult& result ) {
+        if ( !self ) {
+            return;
+        }
+        auto& setup = self->localSetup_;
+        setup.detection = result;
+        setup.machine = self->localOverrides_.machine.value_or( detectMachine() );
+        QString warning;
+        const auto catalog = loadModelCatalog(
+            self->localOverrides_.catalogPath.value_or( defaultModelCatalogPath() ), &warning );
+        setup.recommendations = recommendModels( catalog, setup.machine );
+        setup.catalogSource = catalog.source;
+        setup.catalogWarning = warning;
+        setup.finishedUtc = QDateTime::currentDateTimeUtc();
+        setup.state = LocalSetup::State::Done;
+        Q_EMIT self->localSetupChanged();
+    } );
+    return true;
 }
 
 } // namespace cilogg::ai
