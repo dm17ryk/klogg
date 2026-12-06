@@ -368,14 +368,12 @@ TEST_CASE( "ai local setup identifies each engine over loopback", "[ai][setup]" 
 
 TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai][setup]" )
 {
-    // Every target here answers or is refused at once: the probe timeout never decides anything.
+    // Every target here answers or is never probed: the probe timeout never decides anything.
     LocalServerDetector detector( ProbeTimeoutThatNeverFires );
     RoutedHttpServer notAModelServer; // 404 for everything
     const auto result = detectNow(
         detector,
         { { QStringLiteral( "colibri" ), notAModelServer.baseUrl() },
-          { QStringLiteral( "llamacpp" ),
-            QUrl( QStringLiteral( "http://127.0.0.1:%1" ).arg( closedPort() ) ) },
           // Never probed: not this PC.
           { QStringLiteral( "lmstudio" ), QUrl( QStringLiteral( "http://192.0.2.10:1234" ) ) } } );
     REQUIRE( result );
@@ -383,11 +381,25 @@ TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai
     CHECK( result->skipped == QStringList{ QStringLiteral( "http://192.0.2.10:1234" ) } );
     CHECK_FALSE( result->cancelled );
     CHECK( notAModelServer.requests.size() == 1 ); // the model list only
-    // Something that answers without a model list is reported, so it is not taken for absence;
-    // a port where nothing listens is not.
+    // Something that answers without a model list is reported, so it is not taken for absence.
     REQUIRE( result->unanswered.size() == 1 );
     CHECK( result->unanswered.front().baseUrl == notAModelServer.baseUrl().toString() );
     CHECK( result->unanswered.front().reason.contains( QStringLiteral( "HTTP 404" ) ) );
+}
+
+TEST_CASE( "ai local setup does not report a port where nothing listens", "[ai][setup]" )
+{
+    // A closed port is refused at once on most systems, but a firewall may drop the connection
+    // instead: either way nothing is reachable there, which is not a server to report. The short
+    // timeout only bounds the dropped case.
+    constexpr int ShortProbeTimeoutMs = 200;
+    LocalServerDetector detector( ShortProbeTimeoutMs );
+    const auto result = detectNow(
+        detector, { { QStringLiteral( "llamacpp" ),
+                      QUrl( QStringLiteral( "http://127.0.0.1:%1" ).arg( closedPort() ) ) } } );
+    REQUIRE( result );
+    CHECK( result->servers.empty() );
+    CHECK( result->unanswered.empty() );
 }
 
 TEST_CASE( "ai local setup gives up on a server that never answers", "[ai][setup]" )

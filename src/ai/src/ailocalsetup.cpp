@@ -305,7 +305,8 @@ LocalServerDetector::~LocalServerDetector()
 
 namespace {
 // failure is empty when the server answered with an HTTP status, RefusedFailure when nothing
-// listens, else why no answer came (a timeout, a cut or oversized reply).
+// could be reached (refused, or no connection in time: some firewalls drop instead of refusing),
+// else why a server that took the request gave no answer (a timeout, a cut or oversized reply).
 using ReplyDone = std::function<void( int status, const QByteArray& body, const QString& failure )>;
 const QString RefusedFailure = QStringLiteral( "refused" );
 } // namespace
@@ -375,6 +376,14 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         run->replies.emplace_back( reply );
         auto tooLarge = std::make_shared<bool>( false );
         auto timedOut = std::make_shared<bool>( false );
+        // Set once the request went out on an open connection: a timeout before that means nothing
+        // was reachable, not a silent server.
+        auto sent = std::make_shared<bool>( false );
+#if QT_VERSION >= QT_VERSION_CHECK( 6, 3, 0 )
+        QObject::connect( reply, &QNetworkReply::requestSent, reply, [ sent ] { *sent = true; } );
+#else
+        *sent = true;
+#endif
         QObject::connect( reply, &QNetworkReply::downloadProgress, reply,
                           [ reply, tooLarge ]( qint64 received, qint64 total ) {
                               if ( ( received > MaxReplyBytes || total > MaxReplyBytes )
@@ -395,7 +404,7 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         } );
         deadline->start( timeoutMs );
         QObject::connect( reply, &QNetworkReply::finished, reply,
-                          [ run, reply, tooLarge, timedOut, onReply, alive, finish, timeoutMs ] {
+                          [ run, reply, tooLarge, timedOut, sent, onReply, alive, finish, timeoutMs ] {
                               reply->deleteLater();
                               if ( !*alive || run->finished ) {
                                   return;
@@ -416,6 +425,10 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                                       failure = QStringLiteral( "the reply is larger than 1 MB" );
                                   }
                                   else if ( error == QNetworkReply::ConnectionRefusedError ) {
+                                      failure = RefusedFailure;
+                                  }
+                                  else if ( ( *timedOut || error == QNetworkReply::OperationCanceledError )
+                                            && !*sent ) {
                                       failure = RefusedFailure;
                                   }
                                   else if ( *timedOut || error == QNetworkReply::OperationCanceledError ) {
