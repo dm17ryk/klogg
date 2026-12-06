@@ -291,6 +291,11 @@ int CrashDumps::runDumpHelper( int argc, char** argv )
     return detail::runDumpHelper( argc, argv );
 }
 
+unsigned long CrashDumps::overflowStackGuarantee()
+{
+    return detail::overflowStackGuarantee();
+}
+
 void CrashDumps::setProcessDumpTimeoutForTest( int milliseconds )
 {
     processDumpWaitMs = milliseconds < 0 ? DefaultProcessDumpWaitMs : milliseconds;

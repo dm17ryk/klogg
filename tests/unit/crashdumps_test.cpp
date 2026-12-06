@@ -406,6 +406,9 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
                        { folder, QString::fromLatin1( crashCase.mode ) } );
         REQUIRE( process.waitForFinished( 120000 ) );
         CHECK( ( process.exitStatus() == QProcess::CrashExit || process.exitCode() != 0 ) );
+        // #315: how the process ended, in case it left no record (0xC00000FD: a second overflow).
+        INFO( "exit code 0x" << QString::number( static_cast<uint>( process.exitCode() ), 16 )
+                                    .toStdString() );
 
         const auto records
             = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
@@ -475,6 +478,24 @@ quint32 dumpExceptionCode( const QString& path )
     return 0;
 }
 } // namespace
+
+TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diagnostics]" )
+{
+    // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
+    // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
+    // Installing the handlers keeps 64 KB for it on the installing thread.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    QProcess process;
+    process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                   { dir.filePath( "crashes" ), QStringLiteral( "guarantee" ) } );
+    REQUIRE( process.waitForFinished( 60000 ) );
+    REQUIRE( process.exitCode() == 0 );
+    const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+    INFO( output.toStdString() );
+    REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+    CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+}
 
 // [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of
 // their own (cilogg_tests_crashdumps), with their own time budget (#307).
