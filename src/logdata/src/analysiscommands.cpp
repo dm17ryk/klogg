@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "analysiscommands.h"
 #include "analysisregex.h"
+#include "capturedatasetadapter.h"
 #include "log.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
@@ -33,6 +34,127 @@ bool integer( const QVariant& value, qint64& output )
     bool valid = false;
     output = value.toLongLong( &valid );
     return valid && value.toDouble() == static_cast<double>( output );
+}
+bool pageSize( const QVariantMap& arguments, qint64& count )
+{
+    count = 200;
+    return !arguments.contains( "pageSize" )
+           || ( integer( arguments.value( "pageSize" ), count )
+                && count >= std::numeric_limits<int>::min()
+                && count <= std::numeric_limits<int>::max() );
+}
+// F01h1 typed dataset errors keep the file's {reason} shape and add the JSON path when known.
+AnalysisCommandResult typedFailure( const DataError& error )
+{
+    LOG_DEBUG << "Analysis dataset command rejected reason=" << error.code
+              << " path=" << error.fieldId;
+    QVariantMap payload{ { "reason", error.code } };
+    if ( !error.fieldId.isEmpty() )
+        payload.insert( "fieldId", error.fieldId );
+    return { false, std::move( payload ) };
+}
+DataError commandError( const char* code, const char* path )
+{
+    return { QLatin1String( code ), QLatin1String( code ), QLatin1String( path ), {} };
+}
+// A typed cursor's token is the service's own results() cursor joined with the capture
+// selection: stale_cursor for another selection, invalid_cursor for a malformed token or a
+// service cursor the job no longer retains.
+class ResultCursorLookup : public IDatasetReferenceLookup {
+public:
+    ResultCursorLookup( const AnalysisJobService& service, const CaptureDatasetSpec& spec )
+        : service_( service )
+        , spec_( spec )
+    {
+    }
+    cilogg::DataStatus check( DatasetReferenceKind kind, const DatasetRevisionStamp& stamp,
+                              const QString& token ) const override
+    {
+        if ( kind != DatasetReferenceKind::Cursor )
+            return { false, commandError( "invalid_cursor", "cursor" ) };
+        auto serviceCursor = captureServiceCursor( token, spec_ );
+        if ( !serviceCursor.value )
+            return { false, std::move( serviceCursor.error ) };
+        if ( !service_.resultCursorPosition( stamp.jobId(), *serviceCursor.value ) )
+            return { false, commandError( "invalid_cursor", "cursor" ) };
+        return { true, {} };
+    }
+
+private:
+    const AnalysisJobService& service_;
+    const CaptureDatasetSpec& spec_;
+};
+DataResult<CaptureDatasetSpec> datasetSpec( const QVariantMap& arguments )
+{
+    const auto value = arguments.value( "dataset" );
+    if ( value.userType() != QMetaType::QVariantMap )
+        return { {}, commandError( "invalid_capture_dataset_spec", "dataset" ) };
+    auto spec = decodeCaptureDatasetSpec( value.toMap() );
+    if ( !spec.value )
+        spec.error.fieldId = spec.error.fieldId.isEmpty()
+                                 ? QStringLiteral( "dataset" )
+                                 : QStringLiteral( "dataset." ) + spec.error.fieldId;
+    return spec;
+}
+AnalysisCommandResult describeDataset( const QVariantMap& state, const QVariantMap& arguments )
+{
+    auto spec = datasetSpec( arguments );
+    if ( !spec.value )
+        return typedFailure( spec.error );
+    auto descriptor = describeCaptureDataset( state, *spec.value );
+    if ( !descriptor.value )
+        return typedFailure( descriptor.error );
+    return { true, encodeDatasetDescriptor( *descriptor.value ) };
+}
+// get_analysis_results with `dataset`: the cursor is an encoded DatasetReference bound to the
+// current stamp (job, request and source revision, schema of this spec) and, through its token,
+// to the capture selection; the service cursor in the token drives the existing results()
+// paging, re-read with fewer rows when a typed page would exceed the payload budget.
+AnalysisCommandResult datasetResults( AnalysisJobService& service, const QString& id,
+                                      const QVariantMap& state, const QVariantMap& arguments )
+{
+    qint64 count = 0;
+    if ( !pageSize( arguments, count ) )
+        return failure( "invalid_page_size" );
+    auto spec = datasetSpec( arguments );
+    if ( !spec.value )
+        return typedFailure( spec.error );
+    auto stamp = captureDatasetStamp( state, *spec.value );
+    if ( !stamp.value )
+        return typedFailure( stamp.error );
+    const bool firstPage = !arguments.contains( "cursor" );
+    QString token;
+    std::optional<int> position = 0;
+    if ( !firstPage ) {
+        const auto wire = arguments.value( "cursor" );
+        if ( wire.userType() != QMetaType::QVariantMap )
+            return typedFailure( commandError( "invalid_cursor", "cursor" ) );
+        auto cursor = decodeDatasetReference( wire.toMap() );
+        if ( !cursor.value ) {
+            cursor.error.fieldId = cursor.error.fieldId.isEmpty()
+                                       ? QStringLiteral( "cursor" )
+                                       : QStringLiteral( "cursor." ) + cursor.error.fieldId;
+            return typedFailure( cursor.error );
+        }
+        const auto checked = checkPageCursor( *cursor.value, *stamp.value,
+                                              ResultCursorLookup( service, *spec.value ) );
+        if ( !checked.ok )
+            return typedFailure( checked.error );
+        auto serviceCursor = captureServiceCursor( cursor.value->token(), *spec.value );
+        if ( !serviceCursor.value )
+            return typedFailure( serviceCursor.error );
+        token = *serviceCursor.value;
+        position = service.resultCursorPosition( id, token );
+        if ( !position || *position < 0 )
+            return typedFailure( commandError( "invalid_cursor", "cursor" ) );
+    }
+    auto page = readCaptureDatasetPage(
+        state, *spec.value, firstPage, static_cast<quint64>( *position ),
+        static_cast<int>( count ),
+        [ &service, &id, &token ]( int rows ) { return service.results( id, token, rows ); } );
+    if ( !page.value )
+        return typedFailure( page.error );
+    return { true, encodeDatasetPage( *page.value ) };
 }
 } // namespace
 AnalysisJobService* applicationAnalysisService( bool create )
@@ -241,13 +363,17 @@ AnalysisCommandResult executeAnalysisOperation( AnalysisJobService& service,
         return { result.contains( "jobId" ), std::move( result ) };
     }
     if ( operation != "get_analysis_job" && operation != "get_analysis_results"
-         && operation != "cancel_analysis_job" && operation != "release_analysis_job" ) {
+         && operation != "cancel_analysis_job" && operation != "release_analysis_job"
+         && operation != "describe_dataset" ) {
         return failure( "unsupported_operation" );
     }
+    const bool describing = operation == "describe_dataset";
     if ( !onlyKeys( arguments, operation == "get_analysis_results"
-                                   ? std::set<QString>{ "jobId", "cursor", "pageSize" }
-                                   : std::set<QString>{ "jobId" } )
-         || arguments.value( "jobId" ).userType() != QMetaType::QString ) {
+                                   ? std::set<QString>{ "jobId", "cursor", "pageSize", "dataset" }
+                                   : ( describing ? std::set<QString>{ "jobId", "dataset" }
+                                                  : std::set<QString>{ "jobId" } ) )
+         || arguments.value( "jobId" ).userType() != QMetaType::QString
+         || ( describing && !arguments.contains( "dataset" ) ) ) {
         return failure( "invalid_request" );
     }
     const auto id = arguments.value( "jobId" ).toString();
@@ -260,6 +386,12 @@ AnalysisCommandResult executeAnalysisOperation( AnalysisJobService& service,
     }
     if ( operation == "get_analysis_job" ) {
         return { true, state };
+    }
+    if ( describing ) {
+        return describeDataset( state, arguments );
+    }
+    if ( operation == "get_analysis_results" && arguments.contains( "dataset" ) ) {
+        return datasetResults( service, id, state, arguments );
     }
     if ( operation == "get_analysis_results" ) {
         if ( arguments.contains( "cursor" )
