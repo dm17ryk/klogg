@@ -142,9 +142,16 @@ std::optional<ModelCatalog> parseModelCatalog( const QByteArray& json, QString* 
             return fail( QStringLiteral( "model %1: kind must be chat or embedding" ).arg( model.id ) );
         }
         model.embedding = kind == QLatin1String( "embedding" );
-        model.sizeGiB = object.value( QStringLiteral( "sizeGiB" ) ).toDouble( -1 );
-        model.gpuGiB = object.value( QStringLiteral( "gpuGiB" ) ).toDouble( 0 );
-        model.ramGiB = object.value( QStringLiteral( "ramGiB" ) ).toDouble( -1 );
+        // Every size is a JSON number: a missing or mistyped one must not quietly become 0
+        // (gpuGiB 0 would mean "not meant for the GPU").
+        for ( const auto* key : { "sizeGiB", "gpuGiB", "ramGiB" } ) {
+            if ( !object.value( QLatin1String( key ) ).isDouble() ) {
+                return fail( QStringLiteral( "model %1: %2 must be a number" ).arg( model.id, QLatin1String( key ) ) );
+            }
+        }
+        model.sizeGiB = object.value( QStringLiteral( "sizeGiB" ) ).toDouble();
+        model.gpuGiB = object.value( QStringLiteral( "gpuGiB" ) ).toDouble();
+        model.ramGiB = object.value( QStringLiteral( "ramGiB" ) ).toDouble();
         if ( model.sizeGiB <= 0 || model.ramGiB <= 0 || model.gpuGiB < 0 ) {
             return fail( QStringLiteral( "model %1: sizeGiB and ramGiB must be positive, gpuGiB not "
                                          "negative" )
@@ -155,6 +162,10 @@ std::optional<ModelCatalog> parseModelCatalog( const QByteArray& json, QString* 
             if ( it.value().isString() && !it.value().toString().trimmed().isEmpty() ) {
                 model.get.insert( it.key(), it.value().toString().trimmed() );
             }
+        }
+        // A recommendation says how to get the model.
+        if ( model.get.isEmpty() ) {
+            return fail( QStringLiteral( "model %1: get needs at least one command" ).arg( model.id ) );
         }
         const auto url = QUrl( object.value( QStringLiteral( "url" ) ).toString() );
         // Shown as a link: only web pages.
@@ -268,7 +279,8 @@ std::vector<Recommendation> recommendModels( const ModelCatalog& catalog,
     const auto inRam = [ & ]( const CatalogModel& model ) {
         Recommendation recommendation;
         recommendation.model = model;
-        if ( gpuGiB > 0 && !machine.unifiedMemory ) {
+        // Partly on the GPU only for a model meant for it (gpuGiB 0: CPU only).
+        if ( gpuGiB > 0 && !machine.unifiedMemory && model.gpuGiB > 0 ) {
             recommendation.fit = Recommendation::Fit::Offload;
             recommendation.reason
                 = QStringLiteral( "Too large for the GPU's %1 GB: part runs on the GPU, the rest on "

@@ -1103,8 +1103,10 @@ The timeout and the longest answer (in tokens) apply to every request.
 
 **Local setup help.** With the provider *Off* or *Local endpoint*, press *Find
 local servers*. *CILogg* looks for colibri, llama.cpp `llama-server`, Ollama and
-LM Studio on this PC: their default ports and the local endpoint address, on
-`127.0.0.1` only, without a proxy, and only when you press the button. Each
+LM Studio on this PC: their default ports and the local endpoint address (as
+typed, before you press *OK*), on this PC only, without a proxy, and only when
+you press the button. An address where something answers without a model list
+(another kind of server, or no answer in time) is named with the reason. Each
 server found is listed with the models it serves (embedding models are not
 offered for chat); choose a model and press *Use this server* to fill in the
 local endpoint, then *Test connection* and *OK*. The engine is identified by
@@ -1137,14 +1139,16 @@ from a small model catalog. To change them without a new *CILogg*, put
 
 List the models best first; `kind` is `chat` or `embedding`; `gpuGiB` is the
 GPU memory to run the model wholly on the GPU (0: not meant for that) and
-`ramGiB` the RAM to run it partly or wholly on the CPU. A file that is not a
+`ramGiB` the RAM to run it partly or wholly on the CPU. All three sizes are
+required numbers, and `get` needs at least one command. A file that is not a
 valid catalog is ignored with a note on the page, and the built-in catalog
 applies.
 
 `cilogg command --action ai_detect_local` does the same for scripts and MCP
 clients: the first call starts a detection and returns `state` `running`;
 repeat it until `state` is `done`, then read `servers` (engine, base URL,
-models, suggested model, version), `machine` and `recommendations`. Pass
+models, suggested model, version), `unanswered` (addresses that answered
+without a model list, with the reason), `machine` and `recommendations`. Pass
 `--analysis-json '{"refresh":true}'` to search again.
 
 ## Crash reporting

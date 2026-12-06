@@ -45,6 +45,8 @@ bool waitUntil( Predicate done, int timeoutMs = Patience )
 }
 
 constexpr quint64 GiB = 1024ull * 1024ull * 1024ull;
+// The fields of a valid catalog model besides its id and name.
+#define ENTRY_A R"("kind":"chat","sizeGiB":1,"gpuGiB":0,"ramGiB":2,"get":{"ollama":"ollama pull a"})"
 
 // An HTTP server on 127.0.0.1 that answers by method and path ("GET /v1/models"); anything else
 // gets 404. It records every request.
@@ -381,6 +383,11 @@ TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai
     CHECK( result->skipped == QStringList{ QStringLiteral( "http://192.0.2.10:1234" ) } );
     CHECK_FALSE( result->cancelled );
     CHECK( notAModelServer.requests.size() == 1 ); // the model list only
+    // Something that answers without a model list is reported, so it is not taken for absence;
+    // a port where nothing listens is not.
+    REQUIRE( result->unanswered.size() == 1 );
+    CHECK( result->unanswered.front().baseUrl == notAModelServer.baseUrl().toString() );
+    CHECK( result->unanswered.front().reason.contains( QStringLiteral( "HTTP 404" ) ) );
 }
 
 TEST_CASE( "ai local setup gives up on a server that never answers", "[ai][setup]" )
@@ -395,6 +402,30 @@ TEST_CASE( "ai local setup gives up on a server that never answers", "[ai][setup
     REQUIRE( result );
     CHECK( result->servers.empty() );
     CHECK_FALSE( result->cancelled );
+    REQUIRE( result->unanswered.size() == 1 );
+    CHECK( result->unanswered.front().reason.contains( QStringLiteral( "no answer within" ) ) );
+}
+
+TEST_CASE( "ai local setup adds the local endpoint address unless it is already probed", "[ai][setup]" )
+{
+    const auto defaults = defaultDetectTargets();
+    const auto count = defaults.size();
+    // The same base URL as a default target, also written with localhost or /v1.
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://127.0.0.1:11434" ) ).size() == count );
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://localhost:11434/v1" ) ).size() == count );
+    CHECK( withLocalEndpoint( defaults, QString{} ).size() == count );
+    // Not this PC: never added.
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://192.168.1.5:11434" ) ).size() == count );
+    // Another port, scheme or base path is another server.
+    for ( const auto* url : { "http://127.0.0.1:9000", "https://127.0.0.1:8080", "http://127.0.0.1:8080/model" } ) {
+        const auto targets = withLocalEndpoint( defaults, QString::fromLatin1( url ) );
+        REQUIRE( targets.size() == count + 1 );
+        CHECK( targets.back().baseUrl == normalizedBaseUrl( QUrl( QString::fromLatin1( url ) ) ) );
+    }
+    // On an engine's default port the engine is the guess.
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "https://127.0.0.1:8080" ) ).back().engineId
+           == QStringLiteral( "llamacpp" ) );
+    CHECK( withLocalEndpoint( {}, QStringLiteral( "http://127.0.0.1:9000" ) ).back().engineId.isEmpty() );
 }
 
 TEST_CASE( "ai local setup detection can be cancelled or outlived", "[ai][setup]" )
@@ -455,18 +486,30 @@ TEST_CASE( "ai model catalog", "[ai][setup]" )
     CHECK( error.contains( QStringLiteral( "version" ) ) );
     CHECK_FALSE( parseModelCatalog( R"({"version":1,"models":[]})", &error ) );
     CHECK_FALSE( parseModelCatalog(
-        R"({"version":1,"models":[{"id":"a","name":"A","kind":"vision","sizeGiB":1,"ramGiB":2}]})", &error ) );
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"vision","sizeGiB":1,"gpuGiB":0,"ramGiB":2,"get":{"ollama":"x"}}]})", &error ) );
     CHECK( error.contains( QStringLiteral( "kind" ) ) );
     CHECK_FALSE( parseModelCatalog(
-        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":0,"ramGiB":2}]})", &error ) );
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":0,"gpuGiB":0,"ramGiB":2,"get":{"ollama":"x"}}]})", &error ) );
+    CHECK( error.contains( QStringLiteral( "positive" ) ) );
     CHECK_FALSE( parseModelCatalog(
-        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"ramGiB":2},)"
-        R"({"id":"a","name":"B","kind":"chat","sizeGiB":1,"ramGiB":2}]})", &error ) );
+        R"({"version":1,"models":[{"id":"a","name":"A",)" ENTRY_A R"(},)"
+        R"({"id":"a","name":"B",)" ENTRY_A R"(}]})", &error ) );
     CHECK( error.contains( QStringLiteral( "twice" ) ) );
+    // A missing or mistyped size never quietly becomes 0.
+    CHECK_FALSE( parseModelCatalog(
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"ramGiB":2,"get":{"ollama":"x"}}]})", &error ) );
+    CHECK( error.contains( QStringLiteral( "gpuGiB must be a number" ) ) );
+    CHECK_FALSE( parseModelCatalog(
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"gpuGiB":"4","ramGiB":2,"get":{"ollama":"x"}}]})", &error ) );
+    CHECK( error.contains( QStringLiteral( "gpuGiB must be a number" ) ) );
+    // Every model says how to get it.
+    CHECK_FALSE( parseModelCatalog(
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"gpuGiB":0,"ramGiB":2,"get":{"ollama":" "}}]})", &error ) );
+    CHECK( error.contains( QStringLiteral( "get" ) ) );
 
     // Only web links are kept: a catalog file cannot put another kind of link on the page.
     const auto parsed = parseModelCatalog(
-        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"ramGiB":2,)"
+        R"({"version":1,"models":[{"id":"a","name":"A","kind":"chat","sizeGiB":1,"gpuGiB":0,"ramGiB":2,)"
         R"("url":"file:///etc/passwd","get":{"ollama":"ollama pull a","other":7}}]})", &error );
     REQUIRE( parsed );
     CHECK( parsed->models.front().url.isEmpty() );
@@ -482,7 +525,7 @@ TEST_CASE( "ai model catalog", "[ai][setup]" )
 
         QFile file( path );
         REQUIRE( file.open( QIODevice::WriteOnly ) );
-        file.write( R"({"version":1,"models":[{"id":"tiny","name":"Tiny","kind":"chat","sizeGiB":0.5,"gpuGiB":1,"ramGiB":1}]})" );
+        file.write( R"({"version":1,"models":[{"id":"tiny","name":"Tiny","kind":"chat","sizeGiB":0.5,"gpuGiB":1,"ramGiB":1,"get":{"ollama":"ollama pull tiny"}}]})" );
         file.close();
         const auto loaded = loadModelCatalog( path, &warning );
         CHECK( loaded.source == path );
@@ -539,6 +582,16 @@ TEST_CASE( "ai model recommendation for the machine", "[ai][setup]" )
         CHECK( ids( recommendModels( catalog, machine ) )
                == std::vector<QString>{ "qwen3-30b-a3b/gpu", "nomic-embed-text-v1.5/gpu" } );
     }
+    SECTION( "a model not meant for the GPU runs on the CPU even with a GPU" )
+    {
+        QString error;
+        const auto custom = parseModelCatalog(
+            R"({"version":1,"models":[{"id":"cpu-only","name":"CPU only","kind":"chat","sizeGiB":2,)"
+            R"("gpuGiB":0,"ramGiB":4,"get":{"ollama":"ollama pull cpu-only"}}]})", &error );
+        REQUIRE( custom );
+        const auto recommended = recommendModels( *custom, referenceMachine() );
+        CHECK( ids( recommended ) == std::vector<QString>{ "cpu-only/cpu" } );
+    }
     SECTION( "nothing fits" )
     {
         CHECK( recommendModels( catalog, MachineInfo{} ).empty() );
@@ -569,7 +622,8 @@ TEST_CASE( "ai local setup through the service and the preferences page", "[ai][
 
     auto& service = AiService::instance();
     AiService::LocalDetectionOverrides overrides;
-    overrides.targets = std::vector<DetectTarget>{ { QStringLiteral( "ollama" ), server.baseUrl() } };
+    // No default ports: the server is found only through the address typed on the page.
+    overrides.targets = std::vector<DetectTarget>{};
     overrides.machine = referenceMachine();
     overrides.catalogPath = QString{}; // the built-in catalog
     overrides.probeTimeoutMs = ProbeTimeoutThatNeverFires;
@@ -597,6 +651,11 @@ TEST_CASE( "ai local setup through the service and the preferences page", "[ai][
     CHECK( page.localSetupText().contains( QStringLiteral( "Nothing is probed" ) ) );
     CHECK_FALSE( use->isEnabled() );
 
+    // Typed, not saved: Find still probes it.
+    auto settingsTyped = ProviderSettings{};
+    settingsTyped.kind = ProviderKind::LocalEndpoint;
+    settingsTyped.localBaseUrl = server.baseUrl().toString();
+    page.load( settingsTyped );
     find->click();
     CHECK( service.localSetup().state == AiService::LocalSetup::State::Running );
     CHECK_FALSE( find->isEnabled() );
@@ -633,6 +692,15 @@ TEST_CASE( "ai local setup through the service and the preferences page", "[ai][
     CHECK_FALSE( settings.localDecide );
     CHECK( page.testResultText().contains( QStringLiteral( "Test connection" ) ) );
     CHECK( validate( settings ).endpoint.has_value() );
+
+    // A new search hides the rows of the previous one until it ends.
+    find->click();
+    CHECK( list->topLevelItemCount() == 0 );
+    CHECK_FALSE( use->isEnabled() );
+    REQUIRE( waitUntil( [ & ] { return service.localSetup().state == AiService::LocalSetup::State::Done; } ) );
+    CHECK( list->topLevelItemCount() == 1 );
+    CHECK( list->topLevelItem( 0 )->text( 2 ) == QStringLiteral( "OpenAI" ) );
+    CHECK( list->topLevelItem( 0 )->text( 3 ).contains( QStringLiteral( "qwen3:4b" ) ) );
 
     service.setLocalDetectionOverrides( {} );
 }

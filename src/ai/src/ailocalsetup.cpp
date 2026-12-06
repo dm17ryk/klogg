@@ -232,6 +232,37 @@ std::vector<DetectTarget> defaultDetectTargets()
     return targets;
 }
 
+std::vector<DetectTarget> withLocalEndpoint( std::vector<DetectTarget> targets,
+                                             const QString& localEndpoint )
+{
+    const auto endpoint = normalizedBaseUrl( QUrl( localEndpoint.trimmed() ) );
+    if ( !endpoint.isValid() || endpoint.host().isEmpty() || !isLoopbackUrl( endpoint ) ) {
+        return targets;
+    }
+    const auto sameHost = []( const QString& a, const QString& b ) {
+        const auto isLocal = []( const QString& host ) {
+            return host == QLatin1String( "127.0.0.1" ) || host.compare( QLatin1String( "localhost" ), Qt::CaseInsensitive ) == 0;
+        };
+        return a.compare( b, Qt::CaseInsensitive ) == 0 || ( isLocal( a ) && isLocal( b ) );
+    };
+    const auto covered = std::any_of( targets.begin(), targets.end(), [ & ]( const DetectTarget& target ) {
+        const auto base = normalizedBaseUrl( target.baseUrl );
+        return base.scheme() == endpoint.scheme() && base.port() == endpoint.port()
+               && base.path() == endpoint.path() && sameHost( base.host(), endpoint.host() );
+    } );
+    if ( !covered ) {
+        // The engine expected on that port, when it is one's default port.
+        QString engineId;
+        for ( const auto& engine : knownLocalEngines() ) {
+            if ( endpoint.port() == engine.port ) {
+                engineId = engine.id;
+            }
+        }
+        targets.push_back( { engineId, endpoint } );
+    }
+    return targets;
+}
+
 // One detection: the targets, what each answered so far, and the requests still running.
 struct LocalServerDetector::Run {
     struct Target {
@@ -244,6 +275,7 @@ struct LocalServerDetector::Run {
         std::optional<std::vector<LocalModel>> lmStudioModels;
         bool llamaCpp = false;
         QString llamaCppBuild;
+        QString unanswered; // why something listening gave no model list
     };
 
     std::vector<Target> targets;
@@ -272,7 +304,10 @@ LocalServerDetector::~LocalServerDetector()
 }
 
 namespace {
-using ReplyDone = std::function<void( int status, const QByteArray& body )>;
+// failure is empty when the server answered with an HTTP status, RefusedFailure when nothing
+// listens, else why no answer came (a timeout, a cut or oversized reply).
+using ReplyDone = std::function<void( int status, const QByteArray& body, const QString& failure )>;
+const QString RefusedFailure = QStringLiteral( "refused" );
 } // namespace
 
 Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Done done )
@@ -303,6 +338,9 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         for ( const auto& target : run->targets ) {
             if ( target.server ) {
                 result.servers.push_back( *target.server );
+            }
+            else if ( !target.unanswered.isEmpty() ) {
+                result.unanswered.push_back( { target.target.baseUrl.toString(), target.unanswered } );
             }
         }
         result.skipped = run->skipped;
@@ -336,6 +374,7 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         ++run->pending;
         run->replies.emplace_back( reply );
         auto tooLarge = std::make_shared<bool>( false );
+        auto timedOut = std::make_shared<bool>( false );
         QObject::connect( reply, &QNetworkReply::downloadProgress, reply,
                           [ reply, tooLarge ]( qint64 received, qint64 total ) {
                               if ( ( received > MaxReplyBytes || total > MaxReplyBytes )
@@ -348,14 +387,15 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         // trickles bytes.
         auto* deadline = new QTimer( reply );
         deadline->setSingleShot( true );
-        QObject::connect( deadline, &QTimer::timeout, reply, [ reply ] {
+        QObject::connect( deadline, &QTimer::timeout, reply, [ reply, timedOut ] {
             if ( reply->isRunning() ) {
+                *timedOut = true;
                 reply->abort();
             }
         } );
         deadline->start( timeoutMs );
         QObject::connect( reply, &QNetworkReply::finished, reply,
-                          [ run, reply, tooLarge, onReply, alive, finish ] {
+                          [ run, reply, tooLarge, timedOut, onReply, alive, finish, timeoutMs ] {
                               reply->deleteLater();
                               if ( !*alive || run->finished ) {
                                   return;
@@ -368,11 +408,25 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                                   if ( !*tooLarge && reply->error() == QNetworkReply::NoError ) {
                                       body = reply->readAll();
                                   }
-                                  // A refused connection, a timeout or a cut reply is status 0.
-                                  const bool transportFailed
-                                      = reply->error() != QNetworkReply::NoError && status >= 200
-                                        && status < 300;
-                                  onReply( *tooLarge || transportFailed ? 0 : status, body );
+                                  // An HTTP error status keeps its status; a refused connection,
+                                  // a timeout or a cut reply is status 0 with the reason.
+                                  const auto error = reply->error();
+                                  QString failure;
+                                  if ( *tooLarge ) {
+                                      failure = QStringLiteral( "the reply is larger than 1 MB" );
+                                  }
+                                  else if ( error == QNetworkReply::ConnectionRefusedError ) {
+                                      failure = RefusedFailure;
+                                  }
+                                  else if ( *timedOut || error == QNetworkReply::OperationCanceledError ) {
+                                      failure = QStringLiteral( "no answer within %1 s" )
+                                                    .arg( static_cast<double>( timeoutMs ) / 1000.0, 0, 'g', 3 );
+                                  }
+                                  else if ( error != QNetworkReply::NoError
+                                            && ( status == 0 || ( status >= 200 && status < 300 ) ) ) {
+                                      failure = reply->errorString();
+                                  }
+                                  onReply( failure.isEmpty() ? status : 0, body, failure );
                               }
                               if ( --run->pending == 0 ) {
                                   finish();
@@ -415,7 +469,7 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
             // 422) without running the model. Any other answer (404, 405, an auth error, a
             // redirect, a catch-all 200) is not taken as colibri.
             request( at( QStringLiteral( "/v1/systemone" ) ), true,
-                     [ run, index ]( int status, const QByteArray& ) {
+                     [ run, index ]( int status, const QByteArray&, const QString& ) {
                          auto& colibri = *run->targets[ index ].server;
                          if ( status == 400 || status == 422 ) {
                              colibri.engineId = QStringLiteral( "colibri" );
@@ -431,12 +485,23 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         };
 
         request( at( QStringLiteral( "/v1/models" ) ), false,
-                 [ run, index, request, at, identityDone ]( int status, const QByteArray& body ) {
+                 [ run, index, request, at, identityDone ]( int status, const QByteArray& body,
+                                                            const QString& failure ) {
                      auto& target = run->targets[ index ];
                      auto listed = status >= 200 && status < 300 ? detect::parseOpenAiModels( body )
                                                                  : std::nullopt;
                      if ( !listed ) {
-                         return; // nothing, or not an OpenAI-compatible server
+                         // Nothing listens (not reported), or something that is no model server
+                         // or did not answer in time (reported, so it is not mistaken for absence).
+                         if ( failure != RefusedFailure ) {
+                             target.unanswered
+                                 = !failure.isEmpty()
+                                       ? failure
+                                       : status >= 200 && status < 300
+                                             ? QStringLiteral( "the answer is not an OpenAI model list" )
+                                             : QStringLiteral( "HTTP %1 for /v1/models" ).arg( status );
+                         }
+                         return;
                      }
                      DetectedServer server;
                      server.engineId = findLocalEngine( target.target.engineId )
@@ -450,7 +515,7 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                      target.server = server;
                      target.identityPending = 4;
                      request( at( QStringLiteral( "/api/version" ) ), false,
-                              [ run, index, identityDone ]( int code, const QByteArray& bytes ) {
+                              [ run, index, identityDone ]( int code, const QByteArray& bytes, const QString& ) {
                                   if ( code >= 200 && code < 300 ) {
                                       run->targets[ index ].ollamaVersion
                                           = detect::parseOllamaVersion( bytes );
@@ -458,14 +523,14 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                                   identityDone();
                               } );
                      request( at( QStringLiteral( "/api/tags" ) ), false,
-                              [ run, index, identityDone ]( int code, const QByteArray& bytes ) {
+                              [ run, index, identityDone ]( int code, const QByteArray& bytes, const QString& ) {
                                   if ( code >= 200 && code < 300 ) {
                                       run->targets[ index ].ollamaTags = detect::parseOllamaTags( bytes );
                                   }
                                   identityDone();
                               } );
                      request( at( QStringLiteral( "/api/v0/models" ) ), false,
-                              [ run, index, identityDone ]( int code, const QByteArray& bytes ) {
+                              [ run, index, identityDone ]( int code, const QByteArray& bytes, const QString& ) {
                                   if ( code >= 200 && code < 300 ) {
                                       run->targets[ index ].lmStudioModels
                                           = detect::parseLmStudioModels( bytes );
@@ -473,7 +538,7 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                                   identityDone();
                               } );
                      request( at( QStringLiteral( "/props" ) ), false,
-                              [ run, index, identityDone ]( int code, const QByteArray& bytes ) {
+                              [ run, index, identityDone ]( int code, const QByteArray& bytes, const QString& ) {
                                   if ( code >= 200 && code < 300 ) {
                                       auto& probed = run->targets[ index ];
                                       probed.llamaCpp

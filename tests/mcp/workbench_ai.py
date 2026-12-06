@@ -212,7 +212,11 @@ def _exercise_detect_local(cli, command):
     if through_cli["machine"]["ramBytes"] <= 0:
         raise ParityError(f"ai_detect_machine: {through_cli['machine']}")
     # Detection reads model lists and asks one empty question set; nothing else is sent.
-    for probe in _Endpoint.probes:
-        if probe["method"] == "POST" and (probe["path"] != "/v1/systemone" or probe["body"]):
+    posts = [probe for probe in _Endpoint.probes if probe["method"] == "POST"]
+    for probe in posts:
+        if probe["path"] != "/v1/systemone" or probe["body"]:
             raise ParityError(f"ai_detect_sent_data: {probe}")
+    # The endpoint claims no engine, so the colibri check must have run (once per detection).
+    if not posts:
+        raise ParityError("ai_detect_no_decision_probe")
     return through_cli

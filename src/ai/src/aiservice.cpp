@@ -3,8 +3,6 @@
 #include <QPointer>
 #include <QUuid>
 
-#include <algorithm>
-
 namespace cilogg::ai {
 namespace {
 const ProviderSettings& configured()
@@ -314,6 +312,10 @@ QVariantMap AiService::LocalSetup::toVariantMap() const
     for ( const auto& server : detection.servers ) {
         servers.append( server.toVariantMap() );
     }
+    QVariantList unanswered;
+    for ( const auto& entry : detection.unanswered ) {
+        unanswered.append( QVariantMap{ { "baseUrl", entry.baseUrl }, { "reason", entry.reason } } );
+    }
     QVariantList recommended;
     for ( const auto& recommendation : recommendations ) {
         recommended.append( recommendation.toVariantMap() );
@@ -331,6 +333,7 @@ QVariantMap AiService::LocalSetup::toVariantMap() const
     QVariantMap map{ { "state", stateName }, { "engines", engines } };
     if ( state == State::Done ) {
         map.insert( "servers", servers );
+        map.insert( "unanswered", unanswered );
         map.insert( "skipped", detection.skipped );
         map.insert( "elapsedMs", detection.elapsedMs );
         map.insert( "machine", machine.toVariantMap() );
@@ -349,28 +352,14 @@ void AiService::setLocalDetectionOverrides( LocalDetectionOverrides overrides )
     localSetup_ = {};
 }
 
-std::vector<DetectTarget> AiService::localDetectTargets() const
+std::vector<DetectTarget> AiService::localDetectTargets( const QString& localEndpoint ) const
 {
-    if ( localOverrides_.targets ) {
-        return *localOverrides_.targets;
-    }
-    auto targets = defaultDetectTargets();
-    // A server on another port is found when it is the configured local endpoint.
-    const auto configuredUrl = normalizedBaseUrl( QUrl( configured().localBaseUrl ) );
-    if ( configuredUrl.isValid() && isLoopbackUrl( configuredUrl ) ) {
-        const auto known = std::any_of( targets.begin(), targets.end(), [ &configuredUrl ]( const auto& target ) {
-            return target.baseUrl.port() == configuredUrl.port()
-                   && ( configuredUrl.host() == target.baseUrl.host()
-                        || configuredUrl.host() == QLatin1String( "localhost" ) );
-        } );
-        if ( !known ) {
-            targets.push_back( { QString{}, configuredUrl } );
-        }
-    }
-    return targets;
+    // A server on another port (or scheme, or path) is found when it is the local endpoint.
+    return withLocalEndpoint( localOverrides_.targets.value_or( defaultDetectTargets() ),
+                              localEndpoint.isEmpty() ? configured().localBaseUrl : localEndpoint );
 }
 
-bool AiService::startLocalDetection()
+bool AiService::startLocalDetection( const QString& localEndpoint )
 {
     if ( localSetup_.state == LocalSetup::State::Running ) {
         return false;
@@ -381,7 +370,7 @@ bool AiService::startLocalDetection()
     localSetup_.state = LocalSetup::State::Running;
     Q_EMIT localSetupChanged();
     QPointer<AiService> self( this );
-    detector_->detect( localDetectTargets(), [ self ]( const DetectionResult& result ) {
+    detector_->detect( localDetectTargets( localEndpoint ), [ self ]( const DetectionResult& result ) {
         if ( !self ) {
             return;
         }

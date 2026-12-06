@@ -67,9 +67,10 @@ public:
 
         QVariantMap toVariantMap() const;
     };
-    // Probes the known engines' default ports and the configured local address. False when a
-    // detection is already running (it goes on; its result is the one reported).
-    bool startLocalDetection();
+    // Probes the known engines' default ports and a local endpoint address: the given one (the
+    // address being edited in Preferences), else the configured one. False when a detection is
+    // already running (it goes on; its result is the one reported).
+    bool startLocalDetection( const QString& localEndpoint = {} );
     const LocalSetup& localSetup() const
     {
         return localSetup_;
@@ -104,7 +105,7 @@ private:
     std::vector<ProviderDone> heldForKeys_;
     QMap<QString, QString> failedKeySlots_; // slot -> store error
 
-    std::vector<DetectTarget> localDetectTargets() const;
+    std::vector<DetectTarget> localDetectTargets( const QString& localEndpoint ) const;
     LocalSetup localSetup_;
     LocalDetectionOverrides localOverrides_;
     std::unique_ptr<LocalServerDetector> detector_;

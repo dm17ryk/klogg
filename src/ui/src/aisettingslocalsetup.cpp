@@ -63,7 +63,8 @@ void AiSettingsWidget::buildLocalSetup( QVBoxLayout* layout )
 
     localServersList_ = new QTreeWidget;
     localServersList_->setObjectName( QStringLiteral( "aiLocalServersList" ) );
-    localServersList_->setHeaderLabels( { tr( "Server" ), tr( "Address" ), tr( "Models" ) } );
+    localServersList_->setHeaderLabels(
+        { tr( "Server" ), tr( "Address" ), tr( "Protocol" ), tr( "Models" ) } );
     localServersList_->setRootIsDecorated( false );
     localServersList_->setSelectionMode( QAbstractItemView::SingleSelection );
     localServersList_->header()->setStretchLastSection( true );
@@ -109,7 +110,9 @@ QString AiSettingsWidget::machineText() const
 
 void AiSettingsWidget::findLocalServers()
 {
-    AiService::instance().startLocalDetection();
+    // The address being edited, not only the saved one: a server on another port is found
+    // before OK saves anything.
+    AiService::instance().startLocalDetection( localUrlEdit_->text() );
 }
 
 void AiSettingsWidget::showLocalSetup()
@@ -118,6 +121,12 @@ void AiSettingsWidget::showLocalSetup()
     using State = AiService::LocalSetup::State;
     findLocalButton_->setEnabled( setup.state != State::Running );
     if ( setup.state == State::Running ) {
+        // The rows of the previous search may be gone by now: none can be used meanwhile.
+        {
+            const QSignalBlocker blocker( localServersList_ );
+            localServersList_->clear();
+        }
+        showDetectedModels();
         localSetupStatus_->setText( tr( "Looking for local servers..." ) );
         return;
     }
@@ -139,9 +148,16 @@ void AiSettingsWidget::showLocalSetup()
             if ( !server.version.isEmpty() ) {
                 name += QLatin1Char( ' ' ) + server.version;
             }
-            const auto models = server.models.empty() ? tr( "none loaded" )
-                                                      : QString::number( server.models.size() );
-            auto* item = new QTreeWidgetItem( localServersList_, { name, server.baseUrl, models } );
+            QStringList modelNames;
+            for ( const auto& model : server.models ) {
+                modelNames.append( model.embedding ? tr( "%1 (embeddings)" ).arg( model.id ) : model.id );
+            }
+            const auto models = modelNames.isEmpty() ? tr( "none loaded" )
+                                                     : modelNames.join( QStringLiteral( ", " ) );
+            const auto protocol = server.protocol == Protocol::Anthropic ? tr( "Anthropic" ) : tr( "OpenAI" );
+            auto* item = new QTreeWidgetItem( localServersList_,
+                                              { name, server.baseUrl, protocol, models } );
+            item->setToolTip( 3, modelNames.join( QLatin1Char( '\n' ) ) );
             item->setData( 0, Qt::UserRole, static_cast<qulonglong>( index ) );
             if ( server.baseUrl == previous ) {
                 localServersList_->setCurrentItem( item );
@@ -154,16 +170,22 @@ void AiSettingsWidget::showLocalSetup()
     showDetectedModels();
 
     const auto found = static_cast<int>( setup.detection.servers.size() );
+    QString status;
     if ( setup.state == State::Idle ) {
-        localSetupStatus_->setText( tr( "Nothing is probed until you press the button." ) );
+        status = tr( "Nothing is probed until you press the button." );
     }
     else if ( found == 0 ) {
-        localSetupStatus_->setText(
-            tr( "No local server found. Start one (see the links below), then search again." ) );
+        status = tr( "No local server found. Start one (see the links below), then search again." );
     }
     else {
-        localSetupStatus_->setText( tr( "Found %n local server(s).", "", found ) );
+        status = tr( "Found %n local server(s).", "", found );
     }
+    // Something listens but gives no model list: say so, it is not the same as nothing there.
+    for ( const auto& entry : setup.detection.unanswered ) {
+        status += QLatin1Char( '\n' )
+                  + tr( "%1 answers, but not with a model list: %2." ).arg( entry.baseUrl, entry.reason );
+    }
+    localSetupStatus_->setText( status );
 
     if ( setup.state != State::Done ) {
         machineLabel_->clear();
@@ -178,6 +200,9 @@ void AiSettingsWidget::showLocalSetup()
     else if ( machine.gpuMemoryBytes > 0 ) {
         gpu = tr( "%1 with %2 GB" )
                   .arg( machine.gpuName.toHtmlEscaped(), gigabytes( machine.gpuMemoryBytes ) );
+    }
+    else if ( !machine.gpuName.isEmpty() ) {
+        gpu = machine.gpuName.toHtmlEscaped();
     }
     else {
         gpu = tr( "no GPU memory reported" );

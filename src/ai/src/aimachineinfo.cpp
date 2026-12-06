@@ -79,6 +79,10 @@ void detectMac( MachineInfo& info )
     // Apple silicon: the GPU shares the RAM.
     info.unifiedMemory = true;
     info.gpuName = QStringLiteral( "Apple silicon GPU (unified memory)" );
+#else
+    // Intel Macs: the local engines (Ollama, LM Studio, llama.cpp builds) run models on the CPU
+    // there, so no GPU memory is reported and the recommendations are for the CPU.
+    info.gpuName = QStringLiteral( "GPU not used by local engines on Intel Macs" );
 #endif
 }
 #elif defined( Q_OS_LINUX )

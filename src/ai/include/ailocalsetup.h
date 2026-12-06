@@ -97,8 +97,21 @@ struct DetectTarget {
 // 127.0.0.1 on each known engine's default port.
 std::vector<DetectTarget> defaultDetectTargets();
 
+// The targets plus the local endpoint address when it is loopback and none of them already probes
+// that exact base URL (scheme, host, port and path; "localhost" and 127.0.0.1 count as the same
+// host).
+std::vector<DetectTarget> withLocalEndpoint( std::vector<DetectTarget> targets,
+                                             const QString& localEndpoint );
+
 struct DetectionResult {
+    // Something listens at the address but gives no model list: no answer in time, another kind
+    // of server (HTTP 404, a web page), or a broken reply. A refused connection is not listed.
+    struct Unanswered {
+        QString baseUrl;
+        QString reason;
+    };
     std::vector<DetectedServer> servers;
+    std::vector<Unanswered> unanswered;
     QStringList skipped; // targets refused before probing (not loopback)
     qint64 elapsedMs = 0;
     bool cancelled = false;
