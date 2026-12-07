@@ -313,7 +313,9 @@ int budgetValue( const QVariantMap& budget, const QString& key )
 // route would allow. A request that resolves no route goes back to its own (selected()).
 int largestTimeout( const QVariantMap& config, const PreviewEvaluationRequest& request )
 {
-    if ( request.timeoutFixed )
+    // A JSON request never resolves a route (routeFor), so no route's budget can be its own
+    // (review of #326): it keeps its deadline, and a slow JSON preview its slot no longer.
+    if ( request.timeoutFixed || request.decoder == QLatin1String( "json" ) )
         return request.timeoutMs;
     const auto applies = [ &request ]( const QString& protocol, const QString& preview ) {
         return protocol.isEmpty()

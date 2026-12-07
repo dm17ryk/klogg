@@ -97,7 +97,8 @@ route or a remembered value applying to the request could give: its assembled
 protocol's, and the named preview's or, with none named, any preview's. That
 way a slow route's previews aren't cut off before the route is found. The
 route's timeout then becomes the request's deadline. A request that resolves no
-route (a JSON preview) goes back to its own.
+route (a JSON preview) goes back to its own, and an explicit JSON request keeps
+its own from the start.
 
 In the configuration (`set_preview_decoder`), a route's budget is a number:
 
