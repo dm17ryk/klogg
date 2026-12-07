@@ -400,11 +400,12 @@ TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai
     CHECK( result->unanswered.front().reason.contains( QStringLiteral( "HTTP 404" ) ) );
 }
 
-TEST_CASE( "ai local setup does not report a port where nothing listens", "[ai][setup]" )
+TEST_CASE( "ai local setup never takes a port where nothing listens for a server", "[ai][setup]" )
 {
-    // A closed port is refused at once on most systems, but a firewall may drop the connection
-    // instead: either way nothing is reachable there, which is not a server to report. The short
-    // timeout only bounds the dropped case.
+    // A closed port is normally refused (or the connection dropped): nothing is reachable and
+    // nothing is reported. On some hosts (the macOS CI runners) the connection gets further than
+    // that and then fails or stays silent: reported as unanswered with the transport reason, but
+    // never as a server and never as an HTTP answer. The short timeout bounds the waiting cases.
     constexpr int ShortProbeTimeoutMs = 200;
     LocalServerDetector detector( ShortProbeTimeoutMs );
     const auto result = detectNow(
@@ -412,7 +413,11 @@ TEST_CASE( "ai local setup does not report a port where nothing listens", "[ai][
                       QUrl( QStringLiteral( "http://127.0.0.1:%1" ).arg( closedPort() ) ) } } );
     REQUIRE( result );
     CHECK( result->servers.empty() );
-    CHECK( result->unanswered.empty() );
+    for ( const auto& entry : result->unanswered ) {
+        INFO( "unanswered: " << entry.reason.toStdString() );
+        CHECK_FALSE( entry.reason.startsWith( QStringLiteral( "HTTP" ) ) );
+        CHECK_FALSE( entry.reason.contains( QStringLiteral( "model list" ) ) );
+    }
 }
 
 TEST_CASE( "ai local setup gives up on a server that never answers", "[ai][setup]" )
