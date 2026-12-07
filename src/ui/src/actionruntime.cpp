@@ -466,9 +466,20 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
             safeSession->notifyActionSend( action.id, action.name, stepIndex, observableBytes );
             if ( !actionContextIsCurrent( safeSession, generation, automatic ) || runCancelled() ) {
                 // The observer cancelled this send after the writer admitted it: withdraw it
-                // before it is dispatched.
-                if ( safeSession )
-                    safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
+                // unless an observer's own send already dispatched it (then it is on its way).
+                const bool withdrawn
+                    = safeSession
+                      && safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
+                journalActionSend( sessionName, action.id, action.name, automatic,
+                                   encoded.bytes.size(),
+                                   withdrawn || !safeSession ? QStringLiteral( "cancelled" )
+                                                             : QStringLiteral( "sent" ),
+                                   parameterNames );
+                setError( errorMessage, QObject::tr( "Action cancelled by its send observer." ) );
+                return false;
+            }
+            // An observer may also have made the writer cancel it (for example by arming input).
+            if ( !safeSession->actionWriteLive( admitted.value->receipt.requestId() ) ) {
                 journalActionSend( sessionName, action.id, action.name, automatic,
                                    encoded.bytes.size(), QStringLiteral( "cancelled" ),
                                    parameterNames );
@@ -546,8 +557,16 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
                     // A send observer may change the packs, cancelling the response's run: the
                     // writer admitted this send already, so it is withdrawn.
                     if ( cancelled() ) {
-                        if ( safeSession )
-                            safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
+                        const bool withdrawn
+                            = safeSession
+                              && safeSession->cancelActionWrite( admitted.value->receipt.requestId() );
+                        journal( withdrawn || !safeSession ? QStringLiteral( "cancelled" )
+                                                           : QStringLiteral( "sent" ) );
+                        return;
+                    }
+                    // An observer may also have made the writer cancel it (arming input).
+                    if ( !safeSession->actionWriteLive( admitted.value->receipt.requestId() ) ) {
+                        *refused = true;
                         journal( QStringLiteral( "cancelled" ) );
                         return;
                     }

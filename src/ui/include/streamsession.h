@@ -64,8 +64,11 @@ public:
     submitActionWrite( const QByteArray&, bool, const cilogg::communication::ActionWriteStamp&,
                        bool dispatch = true );
     void dispatchActionWrites();
-    // Withdraws an admitted Action write that was not dispatched yet.
-    void cancelActionWrite( const QString& requestId );
+    // Withdraws an admitted Action write that was not dispatched yet; false when it was already
+    // offered to the device (an observer's own send can dispatch the queue) or is unknown.
+    bool cancelActionWrite( const QString& requestId );
+    // False once the writer cancelled or failed the write (for example when arming input).
+    bool actionWriteLive( const QString& requestId ) const;
 #endif
     void notifyActionSend( int actionId, const QString& actionName, int stepIndex,
                            const QByteArray& data );

@@ -401,16 +401,26 @@ void StreamSession::dispatchActionWrites()
     if ( thread() == QThread::currentThread() )
         driveWrites();
 }
-void StreamSession::cancelActionWrite( const QString& requestId )
+bool StreamSession::cancelActionWrite( const QString& requestId )
 {
     if ( !writer_ || destroying_ || !writeMetadata_.contains( requestId )
-         || writeMetadata_.value( requestId ).manual )
-        return;
+         || writeMetadata_.value( requestId ).manual || writeMetadata_.value( requestId ).offered )
+        return false;
     const auto now = writerNow();
     const auto cancelled = writer_->cancel( writer_->state().epoch, requestId, now );
     qCDebug( serialSessionLog, "Action write withdrawn after its observers id=%s ok=%d",
              qPrintable( requestId ), cancelled.ok );
-    driveWrites();
+    return cancelled.ok;
+}
+bool StreamSession::actionWriteLive( const QString& requestId ) const
+{
+    if ( !writer_ )
+        return false;
+    const auto write = writer_->getWrite( requestId );
+    if ( !write.value )
+        return false;
+    const auto stage = write.value->receipt.stage();
+    return stage != WriteStage::Cancelled && stage != WriteStage::Failed;
 }
 void StreamSession::finalizeResolvedWrite( const QString& id, const WriteObservation& result )
 {

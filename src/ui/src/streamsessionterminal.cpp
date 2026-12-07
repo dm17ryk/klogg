@@ -126,8 +126,6 @@ void StreamSession::detachTerminal()
 {
     terminalRequested_ = false;
     terminalAutomationPermitted_ = false;
-    // Input belongs to the attachment: leaving it (also by switching to the log) disarms.
-    revokeTerminalInput( "detached" );
     if ( terminal_ ) {
         if ( terminal_->state().epoch == terminalEpoch() )
             detachWorkerTerminal();
@@ -136,6 +134,9 @@ void StreamSession::detachTerminal()
         terminal_.reset();
     }
     notifyTerminalChanged();
+    // Input belongs to the attachment: leaving it (also by switching to the log) disarms. Last:
+    // it drives the writer, whose error observers may delete this session.
+    revokeTerminalInput( "detached" );
 }
 
 void StreamSession::closeTerminalAttachment()
@@ -169,9 +170,12 @@ void StreamSession::acceptTerminalRx( terminal::RxDeliveryPtr delivery )
     if ( accepted.status != Status::Ok ) {
         qCDebug( sessionTerminalLog, "decision=delivery_rejected reason=%s",
                  qPrintable( accepted.reason ) );
-        if ( terminal_->state().lifecycle == terminal::Lifecycle::Failed )
+        const bool failed = terminal_->state().lifecycle == terminal::Lifecycle::Failed;
+        if ( failed )
             detachWorkerTerminal();
         notifyTerminalChanged();
+        if ( failed )
+            revokeTerminalInput( "attachment_failed" );
         return;
     }
     if ( !terminalAdvanceScheduled_ ) {
@@ -209,6 +213,8 @@ void StreamSession::advanceTerminalRx()
         QMetaObject::invokeMethod( this, [ this ] { advanceTerminalRx(); }, Qt::QueuedConnection );
     }
     notifyTerminalChanged();
+    if ( state.lifecycle == terminal::Lifecycle::Failed )
+        revokeTerminalInput( "attachment_failed" );
 }
 
 void StreamSession::acceptTerminalOverflow( quint64 generation, const QString& attachmentId )
@@ -228,6 +234,8 @@ void StreamSession::acceptTerminalLoss( quint64 generation, const QString& attac
     if ( generation == workerGeneration_ )
         detachWorkerTerminal();
     notifyTerminalChanged();
+    // Input ends with the attachment it was armed on (last: may delete this session).
+    revokeTerminalInput( "attachment_failed" );
 }
 
 void StreamSession::notifyTerminalChanged()
@@ -327,12 +335,16 @@ StreamSession::TerminalInputState StreamSession::terminalInputState() const
 
 void StreamSession::revokeTerminalInput( const char* reason )
 {
+    if ( !terminalInputWanted_ && !terminalInputPermitted_
+         && terminalInputState() == TerminalInputState::Disarmed )
+        return;
     terminalInputWanted_ = false;
     terminalInputPermitted_ = false;
     qCDebug( sessionTerminalLog, "decision=input_revoked reason=%s", reason );
+    notifyTerminalChanged();
+    // Last: the writer's error observers may delete this session.
     if ( writer_ && connectionOpen_ && !stopping_ )
         driveWrites();
-    notifyTerminalChanged();
 }
 
 Result StreamSession::refuseTerminalInput( Status status, const char* reason )
@@ -376,8 +388,9 @@ Result StreamSession::setTerminalInput( const terminal::Epoch& epoch, bool enabl
     qCDebug( sessionTerminalLog, "decision=input_%s generation=%llu automated=%d",
              enabled ? "arm" : "disarm", static_cast<unsigned long long>( epoch.generation ),
              automated );
-    driveWrites();
     notifyTerminalChanged();
+    // Last: the writer's error observers may delete this session.
+    driveWrites();
     return {};
 }
 
@@ -430,6 +443,16 @@ Result StreamSession::pasteTerminalText( const terminal::Epoch& epoch, const QSt
     QString normalized = text;
     normalized.replace( QStringLiteral( "\r\n" ), QStringLiteral( "\r" ) );
     normalized.replace( QLatin1Char( '\n' ), QLatin1Char( '\r' ) );
+    // A paste is text: ESC and the other C0 controls (TAB and CR excepted) are dropped, so a
+    // pasted ESC[201~ cannot end a bracketed paste early and run the rest as keystrokes.
+    QString printable;
+    printable.reserve( normalized.size() );
+    for ( const auto character : normalized ) {
+        const auto code = character.unicode();
+        if ( ( code >= 0x20 && code != 0x7f ) || code == '\t' || code == '\r' )
+            printable.append( character );
+    }
+    normalized = printable;
     const auto lineEnd = normalized.indexOf( QLatin1Char( '\r' ) );
     if ( lineEnd >= 0 && lineEnd < normalized.size() - 1 && !confirmMultiline )
         return refuseTerminalInput( Status::InvalidRequest, "multiline_confirmation_required" );

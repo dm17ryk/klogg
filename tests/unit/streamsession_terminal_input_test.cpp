@@ -267,6 +267,70 @@ TEST_CASE( "A send observer that cancels the run withdraws the write it was told
     REQUIRE( f.stopped() );
 }
 
+TEST_CASE( "An error observer may delete the session while input is being armed",
+           "[terminal][UT03a][serial]" )
+{
+    ArmedFixture f;
+    f.session->start();
+    REQUIRE( f.ready() );
+    REQUIRE( f.session->attachTerminal().status == Status::Ok );
+    REQUIRE( waitAttached( *f.session ) );
+    f.port->autoDrain = false;
+    REQUIRE( f.session->submitActionWrite( "FIRST", false, f.stamp() ).value );
+    REQUIRE( QTest::qWaitFor( [ & ] { return f.sent() == "FIRST"; }, 5000 ) );
+    REQUIRE( f.session->submitActionWrite( "QUEUED", false, f.stamp() ).value );
+    // Arming cancels QUEUED and reports it; the observer of that report closes the tab.
+    bool deleted = false;
+    QObject::connect( f.session.get(), &StreamSession::errorOccurred, [ & ] {
+        if ( !deleted ) {
+            deleted = true;
+            f.session.reset();
+        }
+    } );
+    const auto epoch = f.session->terminalEpoch();
+    auto* session = f.session.get();
+    session->setTerminalInput( epoch, true, false );
+    CHECK( deleted );
+    CHECK_FALSE( f.session );
+}
+
+TEST_CASE( "An observer that arms input cancels the Action send it was told about",
+           "[terminal][UT03a][serial][actions]" )
+{
+    ArmedFixture f;
+    f.session->start();
+    REQUIRE( f.ready() );
+    REQUIRE( f.session->attachTerminal().status == Status::Ok );
+    REQUIRE( waitAttached( *f.session ) );
+    const auto epoch = f.session->terminalEpoch();
+    QObject::connect( f.session.get(), &StreamSession::actionSent, f.session.get(),
+                      [ & ] { f.session->setTerminalInput( epoch, true, false ); } );
+    QString error;
+    CHECK_FALSE( sendActionDefinition( f.session.get(), pingAction(), ActionSendOrigin::Manual, {},
+                                       -1, &error ) );
+    CHECK( error.contains( QStringLiteral( "send observer" ) ) );
+    QTest::qWait( 200 );
+    CHECK( f.sent().isEmpty() );
+    f.session->closeConnection();
+    REQUIRE( f.stopped() );
+}
+
+TEST_CASE( "A failed attachment ends armed input and frees automation",
+           "[terminal][UT03a][serial]" )
+{
+    ArmedFixture f;
+    REQUIRE( f.arm() );
+    REQUIRE( f.session->setTerminalInputPermission( f.epoch, true ).status == Status::Ok );
+    const auto attachmentId = f.session->terminalStatus().attachment->attachmentId;
+    StreamSessionTestAccess::terminalOverflow( *f.session, f.epoch.generation, attachmentId );
+    REQUIRE( waitInput( *f.session, InputState::Disarmed ) );
+    CHECK_FALSE( f.session->terminalStatus().inputPermitted );
+    REQUIRE( f.session->submitActionWrite( "AUTO", false, f.stamp() ).value );
+    REQUIRE( QTest::qWaitFor( [ & ] { return f.sent() == "AUTO"; }, 5000 ) );
+    f.session->closeConnection();
+    REQUIRE( f.stopped() );
+}
+
 TEST_CASE( "An Actions change does not cancel typed input", "[terminal][UT03a][serial]" )
 {
     ArmedFixture f;
@@ -380,6 +444,13 @@ TEST_CASE( "Pastes convert line ends, need approval for many lines and are bound
              == Status::Ok );
     REQUIRE( QTest::qWaitFor(
         [ & ] { return f.sent().endsWith( QByteArray( "\x1b[200~p\x1b[201~" ) ); }, 5000 ) );
+    // A pasted end marker cannot close the bracketed paste early: control characters are dropped.
+    REQUIRE( f.session
+                 ->pasteTerminalText( f.epoch, QStringLiteral( "a\x1b[201~b\x07" ), false, false )
+                 .status
+             == Status::Ok );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] { return f.sent().endsWith( QByteArray( "\x1b[200~a[201~b\x1b[201~" ) ); }, 5000 ) );
     f.session->closeConnection();
     REQUIRE( f.stopped() );
 }

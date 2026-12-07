@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sharedwriter.h"
 #include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
 #include <QLoggingCategory>
 #include <algorithm>
 #include <deque>
@@ -48,15 +50,27 @@ struct SharedWriter::Impl {
     std::optional<WriteMode> pendingMode;
     bool closed = false;
     bool faulted = false;
+    // A record keeps a keyed digest of its payload, not a plain hash: typed input is short, and an
+    // unkeyed SHA-256 of it could be reversed from memory once the payload itself was dropped.
+    const QByteArray digestKey = [] {
+        QByteArray key( 32, Qt::Uninitialized );
+        QRandomGenerator::system()->fillRange( reinterpret_cast<quint32*>( key.data() ),
+                                               key.size() / int( sizeof( quint32 ) ) );
+        return key;
+    }();
+    static QByteArray keyedDigest( const QByteArray& bytes, const QByteArray& key )
+    {
+        return QMessageAuthenticationCode::hash( bytes, key, QCryptographicHash::Sha256 );
+    }
     struct Record {
-        Record( const WriteRequest& r, WriteProducer p, qint64 d )
+        Record( const WriteRequest& r, WriteProducer p, qint64 d, const QByteArray& key )
             : request( r )
             , requestId( r.requestId() )
             , size( static_cast<quint64>( r.bytes().size() ) )
             , sensitive( r.sensitive() )
             , generation( r.connectionGeneration() )
             , requestDeadline( r.deadlineNs() )
-            , digest( QCryptographicHash::hash( r.bytes(), QCryptographicHash::Sha256 ) )
+            , digest( keyedDigest( r.bytes(), key ) )
             , producer( p )
             , deadline( d )
         {
@@ -87,15 +101,15 @@ struct SharedWriter::Impl {
         {
             return request ? size : 0;
         }
-        bool sameRequest( const WriteRequest& other, WriteProducer otherProducer ) const
+        bool sameRequest( const WriteRequest& other, WriteProducer otherProducer,
+                          const QByteArray& key ) const
         {
             if ( static_cast<quint64>( other.bytes().size() ) != size
                  || other.sensitive() != sensitive || other.connectionGeneration() != generation
                  || other.deadlineNs() != requestDeadline || otherProducer != producer )
                 return false;
             return request ? request->bytes() == other.bytes()
-                           : QCryptographicHash::hash( other.bytes(), QCryptographicHash::Sha256 )
-                                 == digest;
+                           : keyedDigest( other.bytes(), key ) == digest;
         }
     };
     std::map<QString, Record> records;
@@ -276,7 +290,7 @@ DataResult<WriteObservation> SharedWriter::submit( const WriteEpoch& epoch,
     const auto previous = s.records.find( request.requestId() );
     if ( previous != s.records.end() ) {
         const auto& r = previous->second;
-        if ( !r.sameRequest( request, producer ) )
+        if ( !r.sameRequest( request, producer, s.digestKey ) )
             return { {}, rejected( "request_conflict" ) };
         qCDebug( sharedWriterLog, "Retained retry generation=%llu",
                  static_cast<unsigned long long>( epoch.generation ) );
@@ -310,7 +324,7 @@ DataResult<WriteObservation> SharedWriter::submit( const WriteEpoch& epoch,
         resident -= removed;
     }
     auto inserted
-        = s.records.emplace( request.requestId(), Impl::Record{ request, producer, deadline } );
+        = s.records.emplace( request.requestId(), Impl::Record{ request, producer, deadline, s.digestKey } );
     s.queue.push_back( request.requestId() );
     qCDebug( sharedWriterLog,
              "Admitted generation=%llu requests=%llu residentBytes=%llu deadlineNs=%lld",
