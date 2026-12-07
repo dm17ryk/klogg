@@ -366,6 +366,23 @@ TEST_CASE( "ai local setup identifies each engine over loopback", "[ai][setup]" 
     }
 }
 
+TEST_CASE( "ai local setup never parses a reply over the size cap", "[ai][setup]" )
+{
+    LocalServerDetector detector( ProbeTimeoutThatNeverFires );
+    RoutedHttpServer server;
+    // A valid model list, just too long: whether the progress check or the body check catches
+    // it, it is not a server and the reason says why.
+    QByteArray big = R"({"data":[{"id":"some-model","note":")";
+    big += QByteArray( static_cast<int>( LocalServerDetector::MaxReplyBytes ), 'x' );
+    big += R"("}]})";
+    server.route( "GET /v1/models", 200, big );
+    const auto result = detectNow( detector, { { QString{}, server.baseUrl() } } );
+    REQUIRE( result );
+    CHECK( result->servers.empty() );
+    REQUIRE( result->unanswered.size() == 1 );
+    CHECK( result->unanswered.front().reason.contains( QStringLiteral( "larger than 1 MB" ) ) );
+}
+
 TEST_CASE( "ai local setup lists a server reached as localhost and 127.0.0.1 once", "[ai][setup]" )
 {
     LocalServerDetector detector( ProbeTimeoutThatNeverFires );

@@ -333,21 +333,28 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         }
         run->finished = true;
         DetectionResult result;
-        // A "localhost" target that reached the same place as a 127.0.0.1 target with a server
-        // is the same server: listed once, under 127.0.0.1.
-        const auto sameAsIpv4Server = [ &run ]( const QUrl& url ) {
-            if ( url.host().compare( QLatin1String( "localhost" ), Qt::CaseInsensitive ) != 0 ) {
+        // A "localhost" target may reach the server a 127.0.0.1 target reached, or another one
+        // listening on ::1 at the same port. Qt does not say which address a request used, so the
+        // localhost result is dropped only when it is indistinguishable from the 127.0.0.1 one
+        // (same engine, version and models): two distinct servers both stay listed.
+        const auto sameAsIpv4Server = [ &run ]( const Run::Target& target ) {
+            const auto& url = target.target.baseUrl;
+            if ( !target.server
+                 || url.host().compare( QLatin1String( "localhost" ), Qt::CaseInsensitive ) != 0 ) {
                 return false;
             }
-            return std::any_of( run->targets.begin(), run->targets.end(), [ &url ]( const auto& other ) {
+            const auto& mine = *target.server;
+            return std::any_of( run->targets.begin(), run->targets.end(), [ &url, &mine ]( const auto& other ) {
                 const auto& base = other.target.baseUrl;
                 return other.server && base.host() == QLatin1String( "127.0.0.1" )
                        && base.scheme() == url.scheme() && base.port() == url.port()
-                       && base.path() == url.path();
+                       && base.path() == url.path() && other.server->engineId == mine.engineId
+                       && other.server->version == mine.version
+                       && other.server->models == mine.models;
             } );
         };
         for ( const auto& target : run->targets ) {
-            if ( sameAsIpv4Server( target.target.baseUrl ) ) {
+            if ( sameAsIpv4Server( target ) ) {
                 continue;
             }
             if ( target.server ) {
@@ -428,7 +435,13 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
                                             .toInt();
                                   QByteArray body;
                                   if ( !*tooLarge && reply->error() == QNetworkReply::NoError ) {
-                                      body = reply->readAll();
+                                      // The progress check can miss a reply that finished between
+                                      // two updates: the body itself is checked too.
+                                      body = reply->read( MaxReplyBytes + 1 );
+                                      if ( body.size() > MaxReplyBytes ) {
+                                          *tooLarge = true;
+                                          body.clear();
+                                      }
                                   }
                                   // An HTTP error status keeps its status; a refused connection,
                                   // a timeout or a cut reply is status 0 with the reason.
