@@ -115,6 +115,12 @@ constexpr char DumpHelperFlag[] = "--internal-minidump-writer";
 int runDumpHelper( int argc, char** argv );
 // Whether a process with this id runs (a crashing CILogg may still be writing its dump).
 bool processAlive( long long pid );
+// #315: the stack the calling thread keeps for a stack overflow's handler, in bytes (Windows'
+// SetThreadStackGuarantee); 0 where there is none (the POSIX handlers use an alternate stack).
+unsigned long overflowStackGuarantee();
+// #321: the program the crash handler starts as the minidump helper of its snapshot attempt
+// (CrashDumps::setDumpHelper); by default the running program. Nothing on POSIX.
+void setNativeDumpHelper( const QString& program );
 
 } // namespace cilogg::diagnostics::detail
 

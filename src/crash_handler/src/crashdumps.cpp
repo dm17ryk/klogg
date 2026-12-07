@@ -278,6 +278,10 @@ void CrashDumps::setDumpHelper( const QString& program )
 {
     QMutexLocker locker( &stateMutex() );
     dumpHelperPath() = program;
+    // #321: the crash handler's snapshot attempt starts it too; an empty one keeps the default.
+    if ( !program.isEmpty() ) {
+        detail::setNativeDumpHelper( program );
+    }
 }
 
 QString CrashDumps::dumpHelper()
@@ -289,6 +293,11 @@ QString CrashDumps::dumpHelper()
 int CrashDumps::runDumpHelper( int argc, char** argv )
 {
     return detail::runDumpHelper( argc, argv );
+}
+
+unsigned long CrashDumps::overflowStackGuarantee()
+{
+    return detail::overflowStackGuarantee();
 }
 
 void CrashDumps::setProcessDumpTimeoutForTest( int milliseconds )

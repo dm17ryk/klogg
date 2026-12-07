@@ -406,6 +406,9 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
                        { folder, QString::fromLatin1( crashCase.mode ) } );
         REQUIRE( process.waitForFinished( 120000 ) );
         CHECK( ( process.exitStatus() == QProcess::CrashExit || process.exitCode() != 0 ) );
+        // #315: how the process ended, in case it left no record (0xC00000FD: a second overflow).
+        INFO( "exit code 0x" << QString::number( static_cast<uint>( process.exitCode() ), 16 )
+                                    .toStdString() );
 
         const auto records
             = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
@@ -475,6 +478,24 @@ quint32 dumpExceptionCode( const QString& path )
     return 0;
 }
 } // namespace
+
+TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diagnostics]" )
+{
+    // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
+    // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
+    // Installing the handlers keeps 64 KB for it on the installing thread.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    QProcess process;
+    process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                   { dir.filePath( "crashes" ), QStringLiteral( "guarantee" ) } );
+    REQUIRE( process.waitForFinished( 60000 ) );
+    REQUIRE( process.exitCode() == 0 );
+    const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+    INFO( output.toStdString() );
+    REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+    CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+}
 
 // [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of
 // their own (cilogg_tests_crashdumps), with their own time budget (#307).
@@ -549,9 +570,12 @@ TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says
 TEST_CASE( "A snapshot dump that does not return in time still leaves the record and ends",
            "[diagnostics][crashdumps]" )
 {
+    // #321: the snapshot attempt is the minidump helper's, in another process (here crash_fixture
+    // itself); the stall hook stalls the helper, and the crashed process's bound ends it.
     // #304: on Windows CI the snapshot attempt once never returned, and the crashed process waited
     // for it for minutes, with no record. The fixture makes it stall in a stage for good; its
-    // bound (2 s here, 10 s where a dump is written first) ends the attempt, the record says where it stalled, and the process ends.
+    // bound (5 s here, 10 s where a dump is written first) ends the attempt, the record says
+    // where it stalled, and the process ends.
     // A stall in freeing the snapshot comes after the dump is complete: that dump is kept.
     for ( const auto* stage : { "capture", "dump", "free" } ) {
         INFO( "stalls in " << stage );
@@ -566,7 +590,9 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
         environment.insert( "CILOGG_TEST_MINIDUMP_STALL", stage );
         // The "free" case writes a real snapshot dump first: long enough for one on a busy runner.
         // The others stall before any dump, so a short bound keeps the suite's time down (#307 CI).
-        const int boundMs = complete ? 10000 : 2000;
+        // The helper process starts within the bound too (#321): 5 s, so a slow start still
+        // reaches the stage it stalls in.
+        const int boundMs = complete ? 10000 : 5000;
         environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( boundMs ) );
         process.setProcessEnvironment( environment );
         QElapsedTimer elapsed;

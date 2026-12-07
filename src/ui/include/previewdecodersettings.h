@@ -94,15 +94,22 @@ public:
     // E16b: the name of the enabled pack whose Python decoder `decoder` ("<pack-id>/<decoder-id>")
     // is, or an empty string when no enabled pack has that decoder.
     QString pythonDecoderPack( const QString& decoder ) const;
+    // #290: the diagnostics of the last TShark Lua failure of the current revision ('' when none),
+    // for the TShark / Lua dialog to mark the failing file. noteLuaFailure() ignores a failure of
+    // an older revision; any change of the settings, packs or watched files clears it.
+    QString luaFailure() const;
+    void noteLuaFailure( const QString& revision, const QString& diagnostics );
 Q_SIGNALS:
     void changed();
     // E16b: only the Python check's results in packs() changed.
     void pythonChecked();
+    void luaFailureChanged();
 
 private:
     PreviewDecoderSettings();
     void invalidate();
     void watchFiles();
+    QString luaFailure_;
     PreviewDecoderPacks packs_;
     QVariantMap configuration_;
     QVariantMap fileMetadata_;

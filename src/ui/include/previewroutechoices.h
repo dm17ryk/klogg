@@ -2,6 +2,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QMap>
 #include <QStringList>
 #include <QVariantMap>
 #include <QVector>
@@ -100,5 +101,13 @@ struct Warning {
 // When the configured name looks like a Lua file's name, or differs from a known name only in
 // case, the warning suggests the dissector name to use.
 QVector<Warning> check( const QVariantMap& configuration, const Choices& choices );
+
+// #290: TShark's Lua error lines (the diagnostics of a `lua_failure`), by the Lua file they name.
+// The worker loads copies: the user's `n`-th file as `selected-<n>.lua` (`userLua` is the applied
+// configuration's `lua` list) and a pack's file as `<pack-id>/<file>` (`lua` holds the packs'
+// files; Lua shortens a long name to `...<tail>`). Returns the file's path -> its error lines,
+// `line <n>: <message>`. A line naming no known file is left out.
+QMap<QString, QStringList> luaFailures( const QString& diagnostics, const QStringList& userLua,
+                                        const QVector<LuaFile>& lua );
 
 } // namespace previewroutes

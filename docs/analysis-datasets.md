@@ -404,3 +404,152 @@ aggregation; both through stage schema version 2. F07 owns the dataset service
 lookup) and the transport parity of these shapes. F10 adds row lineage handles,
 F11 a content-only query hash. Coverage and metrics on the descriptor are not
 part of this slice.
+
+## F01h1: capture datasets (direct path)
+
+`capturedatasetadapter.h` is the early P06 path: pure functions that translate an
+existing regex job of `AnalysisJobService` into the typed F01g shapes.
+`describeCaptureDataset(status, spec)` returns a `DatasetDescriptor` and
+`decodeCaptureDatasetPage(status, resultsPage, spec, firstPage, firstRow)` a
+`DatasetPage`. They submit, store and schedule nothing and need no
+`klogg_analysis` target; submission, cancel and release stay on the existing
+operations.
+
+The capture spec (`encodeCaptureDatasetSpec`/`decodeCaptureDatasetSpec`) is a
+strict version-1 envelope; `unit` and `role` (default `measure`) are optional:
+
+```json
+{"schemaVersion": 1, "subpattern": 0,
+ "captures": [{"capture": "value", "fieldId": "value", "name": "Value",
+               "unit": "ms", "type": "uint64", "role": "measure"},
+              {"capture": 2, "fieldId": "label", "name": "Label", "type": "string"}]}
+```
+
+`subpattern` is the zero-based index of the result row's `subpatterns[]` (0..63).
+`capture` is a group name (1..128 units) or a 1-based group number (1..128).
+`type` is `int64`, `uint64`, `decimal`, `float64` or `string`. At most 7
+captures, so that one row always fits a page: a capture value carries at most
+1,048,576 units of raw lexeme or string text (longer text becomes `invalid` with a
+cut lexeme) plus at most 256 units of decimal coefficient or Invalid reason, and
+7 × 1,048,832 = 7,341,824 stays within the 8,388,608-unit page budget (8 captures
+could reach 8,390,656). Field IDs, names and units follow the schema limits, and a
+field ID may not be `physicalLine` or `matched`.
+
+Columns: `physicalLine` (uint64, `dimension`, not nullable) is the row's 1-based
+`lineNumber`, never its position in the results; `matched` (bool) is the row's
+match outcome; then one nullable column per capture. The schema is built by
+`makeDatasetSchema`, so its `schemaId` changes with any column change. Each
+retained raw row gives one dataset row, from the first match of the chosen
+subpattern. A capture converts through `parseTypedValue`: an unmatched group or
+subpattern is `missing`, a failed conversion `invalid` with its raw text and the
+conversion reason (`invalid_int64`, `invalid_decimal`, ...). Text `parseTypedValue`
+refuses outright is `invalid` too: `invalid_utf16` (unpaired surrogates shown as
+U+FFFD in the lexeme) or `value_limit` (lexeme cut to 1,048,576 units, never
+inside a surrogate pair). A value whose compact JSON could exceed
+`MaxValueJsonBytes` (1,170,285 bytes, counting six bytes per control character,
+two per quote, backslash or two-byte UTF-8 unit, three per other BMP unit and four
+per surrogate pair) is also `invalid` `value_limit`, its lexeme cut to fit. ASCII
+text up to the unit limit is never affected; long non-ASCII or escaped text can be.
+A row never fails because of its captured text.
+
+The job status does not expose the compiled pattern's subpatterns or capture
+group names, so the selection is checked against rows only. `describe_dataset`
+succeeds for any valid spec of a live regex job (otherwise it returns
+`job_expired`, `unsupported_dataset_kind` or `invalid_job_status`). A page fails
+with `unknown_subpattern` when one of its rows has no subpattern of the chosen
+index, and with `unknown_capture_group` when a match of the chosen subpattern has
+no group of that number or name. A name may label several groups (`(?J)`
+duplicate names): the first matched one is taken, `missing` only when none
+matched. Rows without a match of
+the chosen subpattern never fail (their captures are `missing`), so the pages of
+a running job can succeed before its first match and fail on a later page.
+
+The revision stamp is `jobId`, `requestRevision`, `sourceManifestRevision` (the
+job's source revision, 0 without one) and the spec's `schemaId`.
+`datasetRevision` is always 1: retained rows are append-only and never move;
+F11 live epochs will raise it. Row IDs are the decimal positions of the rows in
+the job's retained results; the results page gives no position, so the caller
+passes the position its cursor resumes from
+(`AnalysisJobService::resultCursorPosition`). `queryHash` is the `query1:` hash
+of the capture selection (one project stage for the fixed columns, one extend
+stage per capture group); names, units and roles are covered by `schemaId`.
+Exactness is `exact`.
+
+Completion follows the job status: queued and running are `running`, completed
+is `complete`, a completed job stopped at a bound (`result_limit`,
+`scope_limit`, ...) is `cancelled` with that reason (its rows are final but
+incomplete), a completed job of a closed or replaced source is `historical`,
+cancelled is `cancelled`, failed is `failed` with an error whose code is the
+service reason. A descriptor takes the job state, completeness and reason from the
+status; a page takes them from its results page, which the service reads under the
+same lock as the rows and next cursor (a job that finishes between the status and
+the results read gives a complete last page, not a running page without a cursor).
+Pages copy `historical` and `newerDataAvailable` from the status. Errors of the
+results read: `job_expired` at `jobId`, `invalid_cursor` at `cursor`; a malformed
+typed cursor (including one that is not an object, or whose service cursor the
+job no longer retains) reports its error at `cursor` (or `cursor.<path>`).
+`nextCursor` is a cursor reference bound to the stamp, absent when the service has
+no next page. Its token is `<service cursor>|<selection>|<MAC>`. The selection is
+the spec's `queryHash`: the stamp's `schemaId` covers the columns but not the
+subpattern or the capture groups, which a spec can change while keeping every
+column. The MAC is the lowercase hex HMAC-SHA256 of
+`<service cursor>|<selection>|<job ID>` under a random key generated once per
+process, so the selection cannot be swapped for another spec's public hash and a
+token is valid only for its job in the process that issued it (as the service
+cursor already is). `captureServiceCursor(token, jobId, spec)` returns the service
+cursor; `invalid_cursor` for a malformed token or a MAC mismatch (a forged
+selection, another job, another process), `stale_cursor` for a genuine token of
+another selection. The MAC is compared in time independent of where it differs.
+When a single retained row is larger than the service's results-page byte bound,
+`results()` returns no rows and a cursor at the same position, so paging could
+never advance: a typed page reports `result_row_too_large` at `cursor` when the
+results page is empty, has a next cursor and a row exists at its position (the
+status's `resultRecords` exceed it, or the job has ended). A running job without
+new rows still gives an empty page with its cursor.
+`readCaptureDatasetPage` fetches a results page; when the typed page exceeds the
+page payload budget, or its compact UTF-8 JSON exceeds `MaxPageJsonBytes`
+(8 MiB, the bound of untyped results pages and of the MCP output buffer, less a
+64 KiB margin for the transport wrapper: 8,323,072 bytes), it fetches again from
+the same service cursor with half the rows, until it fits, so every row stays
+reachable with consecutive row IDs. One row always fits: 7 values of at most
+1,170,285 bytes plus a 128 KiB reserve for the page envelope and the row's fixed
+columns. In the envelope, `makeDatasetSchema` bounds the column text (field IDs,
+names, units, type and role names, clock domains) to 32 KiB of UTF-8 bytes and
+refuses control characters; Qt writes non-ASCII text as raw UTF-8 (already
+counted in those bytes) and escapes only quote and backslash (one byte to two), so
+the schema text is at most 64 KiB of JSON, plus about 150 bytes of member names
+per column (at most 9 columns), the revision and the cursor. A single row past the
+byte bound would be `page_byte_limit`, a producer error the bounds rule out; so is
+a fetch that keeps returning more rows than asked once one row is asked (the
+requested count never drops below 1).
+
+The direct operations of `executeAnalysisOperation` opt in; without `dataset`
+every output is unchanged:
+
+- `describe_dataset {jobId, dataset}` returns the encoded descriptor;
+- `get_analysis_results {jobId, dataset, cursor?, pageSize?}` returns the encoded
+  page. `cursor` is then the encoded `nextCursor` object of the previous page.
+  It is checked with `checkPageCursor` against the stamp rebuilt from the current
+  status and spec, and its token against the spec's selection, so a cursor of
+  another job, spec (columns, subpattern or capture groups) or revision is
+  `stale_cursor`; a malformed token or a service cursor the job no longer
+  retains is `invalid_cursor`.
+
+Errors keep the file's `{"reason": code}` shape and add `fieldId` (the JSON path,
+under `dataset.` for the spec) when known; typed requests also report
+`invalid_page_size` at `pageSize` and `job_expired` at `jobId` (the untyped
+operations keep their reason-only errors). Codes:
+`invalid_capture_dataset_spec`, `unsupported_schema_version`,
+`invalid_subpattern`, `empty_capture_list`, `capture_limit`, `invalid_capture`,
+`invalid_field_id`, `reserved_field_id`, `duplicate_field_id`,
+`invalid_column_name`, `invalid_column_unit`, `unsupported_capture_type`,
+`unsupported_semantic_role`, `invalid_time_column`; for jobs and pages
+`job_expired` (an unknown or expired job is an error, never an empty dataset),
+`unsupported_dataset_kind` (value-count jobs), `invalid_job_status`,
+`invalid_results_page`, `invalid_result_row`, `unknown_subpattern`,
+`unknown_capture_group`, `page_byte_limit`, `result_row_too_large`,
+`invalid_page_size`, `invalid_cursor`,
+`stale_cursor`, plus the F01g page and reference codes.
+
+F01h2 wires `describe_dataset` and the typed `get_analysis_results` to the
+Commander CLI and the native MCP with the same envelopes (direct/CLI/MCP parity).
