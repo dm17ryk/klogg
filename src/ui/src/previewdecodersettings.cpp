@@ -14,6 +14,7 @@
 #include <QSet>
 #include <QSettings>
 #include <QUuid>
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -143,12 +144,20 @@ bool normalize( const QVariantMap& input, QVariantMap* output, QString* error )
             auto entry = route.value().toMap();
             // A route goes to a TShark dissector, or to a pack's Python decoder (MD03b).
             const bool python = entry.contains( "python" );
-            for ( auto item = entry.cbegin(); item != entry.cend(); ++item )
+            for ( auto item = entry.begin(); item != entry.end(); ++item ) {
+                // #291: the route's own budget, kept as an integer.
+                if ( PreviewDecoderSettings::isRouteBudgetKey( item.key() ) ) {
+                    if ( !PreviewDecoderSettings::isRouteBudget( item.key(), item.value() ) )
+                        return reject( "invalid_route_budget" );
+                    item.value() = static_cast<int>( item.value().toDouble() );
+                    continue;
+                }
                 if ( !isString( item.value() )
                      || ( ( python ? item.key() != "python"
                                    : item.key() != "dissector" && item.key() != "protocol" )
                           && !( protocol && item.key() == "inputEncoding" ) ) )
                     return reject( "invalid_route" );
+            }
             const auto selector = entry.value( "protocol", "" ).toString();
             if ( python ) {
                 if ( !cilogg::plugins::pythonDecoderTarget( entry.value( "python" ).toString() ) )
@@ -185,6 +194,24 @@ PreviewDecoderSettings& PreviewDecoderSettings::instance()
 {
     static PreviewDecoderSettings settings;
     return settings;
+}
+bool PreviewDecoderSettings::isRouteBudgetKey( const QString& key )
+{
+    return key == QLatin1String( "timeoutMs" ) || key == QLatin1String( "resultLimitKiB" );
+}
+bool PreviewDecoderSettings::isRouteBudget( const QString& key, const QVariant& value )
+{
+    const auto type = value.userType();
+    if ( type != QMetaType::Int && type != QMetaType::LongLong && type != QMetaType::Double )
+        return false;
+    const double number = value.toDouble();
+    if ( number != std::floor( number ) )
+        return false;
+    if ( key == QLatin1String( "timeoutMs" ) )
+        return number >= RouteTimeoutMinMs && number <= RouteTimeoutMaxMs;
+    if ( key == QLatin1String( "resultLimitKiB" ) )
+        return number >= RouteResultLimitMinKiB && number <= RouteResultLimitMaxKiB;
+    return false;
 }
 bool PreviewDecoderSettings::isDissectorName( const QString& value )
 {

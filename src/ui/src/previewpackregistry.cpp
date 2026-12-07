@@ -43,15 +43,18 @@ QString packLabel( const PreviewPackRegistry::Contribution& pack )
     return pack.name.isEmpty() ? pack.id : pack.name;
 }
 
-// Two preview routes that decode alike (a saved one has `protocol` "" when it had none). A route
-// goes to a TShark dissector or to a pack's Python decoder (`python`, MD03b).
+// Two preview routes that decode alike (a saved one has `protocol` "" when it had none), with the
+// same budget (#291: `timeoutMs`, `resultLimitKiB`, 0 for none). A route goes to a TShark dissector
+// or to a pack's Python decoder (`python`, MD03b).
 bool sameRoute( const QVariant& a, const QVariant& b )
 {
     const auto left = a.toMap();
     const auto right = b.toMap();
     return left.value( "dissector" ).toString() == right.value( "dissector" ).toString()
            && left.value( "protocol" ).toString() == right.value( "protocol" ).toString()
-           && left.value( "python" ).toString() == right.value( "python" ).toString();
+           && left.value( "python" ).toString() == right.value( "python" ).toString()
+           && left.value( "timeoutMs" ).toInt() == right.value( "timeoutMs" ).toInt()
+           && left.value( "resultLimitKiB" ).toInt() == right.value( "resultLimitKiB" ).toInt();
 }
 
 enum class CopyRoute {

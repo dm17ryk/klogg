@@ -55,7 +55,61 @@ any value; typing filters the list by any part of a name.
 | **Named dissector or `python:<pack>/<decoder>`** | The dissectors the selected Lua files and the enabled packs' Lua files register, then the enabled packs' Python decoders (the ones **Add Python decoder** lists), then TShark's protocols. |
 | **PDML protocol (optional)** | The row's dissector first, then the other dissectors. Empty shows every decoded protocol. |
 | **Encoding** | `utf8`, `hex` or `base64`. |
+| **Timeout (ms)** | A number, 100 to 10000, or empty. See [Route budgets](#route-budgets). |
+| **Max size (KiB)** | A number, 128 to 4096, or empty. See [Route budgets](#route-budgets). |
 | **Default named dissector** | The Lua dissectors and TShark's protocols. A Python decoder can't be the default. |
+
+### Route budgets
+
+Some dissectors need more time per message than others, so one global timeout
+doesn't fit them all (#291). Each preview route and assembly protocol route
+can set its own **Timeout (ms)** (`timeoutMs`, 100 to 10000) and **Max size
+(KiB)** (`resultLimitKiB`, 128 to 4096). Leave a cell empty to use the
+request's value: 3000 ms and 1024 KiB, unless the request sets its own.
+
+A preview through the route uses the route's values, whether it comes from the
+previewer, the hover, the command line, MCP or Python. The budget is decided
+in this order, first match wins:
+
+1. A value the request sets. On the command line, MCP and Python, that is the
+   `timeoutMs` or `resultLimitKiB` option of `preview_message`. In the
+   previewer (**View > Previewer**), it is a value you change in its spin box.
+2. The value the previewer remembers for the route. When you change the
+   previewer's timeout or result limit and run, the previewer remembers the
+   value for the route that preview resolved to. It uses that value the next
+   time a preview resolves to the same route, also after a restart. It
+   remembers up to 256 routes.
+3. The route's own **Timeout (ms)** or **Max size (KiB)**.
+4. The request's value.
+
+After a run, the previewer's spin boxes show the budget that applied. The
+timeout's tooltip says where it came from. A result's `budget` gives the same:
+
+| Key | Meaning |
+|---|---|
+| `timeoutMs` | The timeout that applied. |
+| `resultLimitKiB` | The result limit that applied. |
+| `source`, `resultLimitSource` | Where each came from: `request`, `remembered`, `route` or `default`. |
+| `route` | The route's key: `protocol:<assembly protocol>`, or `preview:<preview name>` (also when only the default dissector decoded it). Empty when no route was chosen: a JSON preview, a failure before the route, or a named dissector on the input itself. |
+
+Before the route is known, the selector runs with the largest timeout that a
+route or a remembered value applying to the request could give: its assembled
+protocol's, and the named preview's or, with none named, any preview's. That
+way a slow route's previews aren't cut off before the route is found. The
+route's timeout then becomes the request's deadline. A request that resolves no
+route (a JSON preview) goes back to its own, and an explicit JSON request keeps
+its own from the start.
+
+In the configuration (`set_preview_decoder`), a route's budget is a number:
+
+```json
+{"previewRoutes": {"Probe frame": {"dissector": "probe", "timeoutMs": 5000}},
+ "protocolRoutes": {"EHCI": {"dissector": "ehci", "timeoutMs": 8000, "resultLimitKiB": 2048}}}
+```
+
+A value outside its range, or one with a fraction, is refused with
+`invalid_route_budget`. Routes saved without these fields keep the request's
+values. Configuration packs' `decoder_routes` don't take a budget.
 
 The **named dissector** is the name the Lua file registers, not the file's
 name. CILogg reads it from each `Proto("<name>", ...)` or
@@ -262,7 +316,9 @@ is available in every mode, defaults to 3000 ms and is bounded to 100-10000 ms.
 Its displayed value covers selection, startup and delivery, including Automatic
 routes; a JSON fallback after a TShark/Lua failure may add up to 3 s (see
 below). A cold engine may need a larger budget; increase it and run
-again while keeping Automatic selected. Hover keeps its fixed 3000 ms budget.
+again while keeping Automatic selected. A route can set its own budget, which
+the hover uses too (see [Route budgets](#route-budgets)); otherwise the hover
+has 3000 ms.
 
 Auto falls back to JSON when no TShark route/default applies, and after any
 TShark/Lua failure: a Lua error, a timeout, a dissector that is missing or
