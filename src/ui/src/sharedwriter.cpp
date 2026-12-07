@@ -1,6 +1,9 @@
 // Copyright (C) 2026 CILogg contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sharedwriter.h"
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
 #include <QLoggingCategory>
 #include <algorithm>
 #include <deque>
@@ -47,8 +50,40 @@ struct SharedWriter::Impl {
     std::optional<WriteMode> pendingMode;
     bool closed = false;
     bool faulted = false;
+    // A record keeps a keyed digest of its payload, not a plain hash: typed input is short, and an
+    // unkeyed SHA-256 of it could be reversed from memory once the payload itself was dropped.
+    const QByteArray digestKey = [] {
+        QByteArray key( 32, Qt::Uninitialized );
+        QRandomGenerator::system()->fillRange( reinterpret_cast<quint32*>( key.data() ),
+                                               key.size() / int( sizeof( quint32 ) ) );
+        return key;
+    }();
+    static QByteArray keyedDigest( const QByteArray& bytes, const QByteArray& key )
+    {
+        return QMessageAuthenticationCode::hash( bytes, key, QCryptographicHash::Sha256 );
+    }
     struct Record {
-        WriteRequest request;
+        Record( const WriteRequest& r, WriteProducer p, qint64 d, const QByteArray& key )
+            : request( r )
+            , requestId( r.requestId() )
+            , size( static_cast<quint64>( r.bytes().size() ) )
+            , sensitive( r.sensitive() )
+            , generation( r.connectionGeneration() )
+            , requestDeadline( r.deadlineNs() )
+            , digest( keyedDigest( r.bytes(), key ) )
+            , producer( p )
+            , deadline( d )
+        {
+        }
+        // The payload. A sensitive record drops it when it retires (UT03a): only its receipt,
+        // size and digest are kept for the retention period.
+        std::optional<WriteRequest> request;
+        QString requestId;
+        quint64 size;
+        bool sensitive;
+        quint64 generation;
+        std::optional<qint64> requestDeadline;
+        QByteArray digest;
         WriteProducer producer;
         qint64 deadline;
         quint64 accepted = 0;
@@ -56,10 +91,25 @@ struct SharedWriter::Impl {
         WriteFailure failure = WriteFailure::None;
         std::optional<qint64> retiredAt = {};
         bool ioUnconfirmed = false;
+        std::optional<WriteReceipt> retiredReceipt = {};
         bool terminal() const
         {
-            return failure != WriteFailure::None
-                   || written == static_cast<quint64>( request.bytes().size() );
+            return failure != WriteFailure::None || written == size;
+        }
+        // Bytes this record still holds in memory.
+        quint64 heldBytes() const
+        {
+            return request ? size : 0;
+        }
+        bool sameRequest( const WriteRequest& other, WriteProducer otherProducer,
+                          const QByteArray& key ) const
+        {
+            if ( static_cast<quint64>( other.bytes().size() ) != size
+                 || other.sensitive() != sensitive || other.connectionGeneration() != generation
+                 || other.deadlineNs() != requestDeadline || otherProducer != producer )
+                return false;
+            return request ? request->bytes() == other.bytes()
+                           : keyedDigest( other.bytes(), key ) == digest;
         }
     };
     std::map<QString, Record> records;
@@ -103,6 +153,14 @@ struct SharedWriter::Impl {
             auto& r = records.at( *it );
             if ( r.terminal() && ( !pending || pending->id != *it ) ) {
                 r.retiredAt = now;
+                if ( r.sensitive ) {
+                    // Keep the final receipt, drop the private bytes.
+                    auto receipt = receiptFor( r );
+                    if ( receipt.value ) {
+                        r.retiredReceipt = *receipt.value;
+                        r.request.reset();
+                    }
+                }
                 finished.push_back( *it );
                 it = queue.erase( it );
                 qCDebug( sharedWriterLog, "Retired write accepted=%llu written=%llu",
@@ -121,7 +179,7 @@ struct SharedWriter::Impl {
     void evictFinished( const char* reason )
     {
         const auto& id = finished.front();
-        const auto bytes = records.at( id ).request.bytes().size();
+        const auto bytes = records.at( id ).size;
         records.erase( id );
         finished.pop_front();
         qCDebug( sharedWriterLog, "Evicted finished reason=%s bytes=%lld retained=%llu", reason,
@@ -140,7 +198,7 @@ struct SharedWriter::Impl {
                 r.failure = WriteFailure::DeadlineExceeded;
                 qCDebug( sharedWriterLog,
                          "Deadline exhausted generation=%llu nowNs=%lld deadlineNs=%lld",
-                         static_cast<unsigned long long>( r.request.connectionGeneration() ),
+                         static_cast<unsigned long long>( r.generation ),
                          static_cast<long long>( now ), static_cast<long long>( r.deadline ) );
             }
         }
@@ -164,21 +222,27 @@ struct SharedWriter::Impl {
         qCDebug( sharedWriterLog, "Writer fault generation=%llu pendingIO=%d",
                  static_cast<unsigned long long>( epoch.generation ), pending.has_value() );
     }
-    DataResult<WriteObservation> observe( const Record& r ) const
+    DataResult<WriteReceipt> receiptFor( const Record& r ) const
     {
+        if ( r.retiredReceipt )
+            return { *r.retiredReceipt, {} };
         WriteStage stage = WriteStage::Queued;
         if ( r.failure != WriteFailure::None )
             stage
                 = r.failure == WriteFailure::Cancelled ? WriteStage::Cancelled : WriteStage::Failed;
-        else if ( r.written == static_cast<quint64>( r.request.bytes().size() ) )
+        else if ( r.written == r.size )
             stage = WriteStage::WrittenToBackend;
         else if ( r.accepted > 0 )
             stage = WriteStage::Accepted;
-        auto receipt = WriteReceipt::forRequest( r.request, epoch.endpointId, stage, r.accepted,
-                                                 r.written, r.failure, limits );
+        return WriteReceipt::forRequest( *r.request, epoch.endpointId, stage, r.accepted, r.written,
+                                         r.failure, limits );
+    }
+    DataResult<WriteObservation> observe( const Record& r ) const
+    {
+        auto receipt = receiptFor( r );
         if ( !receipt.value )
             return { {}, receipt.error };
-        const bool current = pending && pending->id == r.request.requestId();
+        const bool current = pending && pending->id == r.requestId;
         return { WriteObservation{ *receipt.value, current && pending->awaitingAcceptance,
                                    current && !pending->awaitingAcceptance, r.ioUnconfirmed },
                  {} };
@@ -226,9 +290,7 @@ DataResult<WriteObservation> SharedWriter::submit( const WriteEpoch& epoch,
     const auto previous = s.records.find( request.requestId() );
     if ( previous != s.records.end() ) {
         const auto& r = previous->second;
-        if ( r.request.bytes() != request.bytes() || r.request.sensitive() != request.sensitive()
-             || r.request.connectionGeneration() != request.connectionGeneration()
-             || r.request.deadlineNs() != request.deadlineNs() || r.producer != producer )
+        if ( !r.sameRequest( request, producer, s.digestKey ) )
             return { {}, rejected( "request_conflict" ) };
         qCDebug( sharedWriterLog, "Retained retry generation=%llu",
                  static_cast<unsigned long long>( epoch.generation ) );
@@ -257,13 +319,12 @@ DataResult<WriteObservation> SharedWriter::submit( const WriteEpoch& epoch,
     auto resident = current.residentBytes;
     while ( resident > s.limits.maximumPendingTxBytes() - bytes
             || s.records.size() >= s.limits.maximumReceipts() ) {
-        const auto removed
-            = static_cast<quint64>( s.records.at( s.finished.front() ).request.bytes().size() );
+        const auto removed = s.records.at( s.finished.front() ).heldBytes();
         s.evictFinished( "admission" );
         resident -= removed;
     }
     auto inserted
-        = s.records.emplace( request.requestId(), Impl::Record{ request, producer, deadline } );
+        = s.records.emplace( request.requestId(), Impl::Record{ request, producer, deadline, s.digestKey } );
     s.queue.push_back( request.requestId() );
     qCDebug( sharedWriterLog,
              "Admitted generation=%llu requests=%llu residentBytes=%llu deadlineNs=%lld",
@@ -293,7 +354,7 @@ DataResult<WriteDispatch> SharedWriter::take( const WriteEpoch& epoch, qint64 no
     const auto& id = s.queue.front();
     const auto& r = s.records.at( id );
     const auto size = std::min( s.limits.maximumChunkBytes(),
-                                static_cast<quint64>( r.request.bytes().size() ) - r.accepted );
+                                static_cast<quint64>( r.request->bytes().size() ) - r.accepted );
     WriteTicket ticket{ s.epoch, ++s.sequence };
     s.pending = Impl::Pending{ id, ticket, size };
     qCDebug( sharedWriterLog, "Offered generation=%llu ticket=%llu offset=%llu bytes=%llu",
@@ -302,8 +363,8 @@ DataResult<WriteDispatch> SharedWriter::take( const WriteEpoch& epoch, qint64 no
              static_cast<unsigned long long>( r.accepted ),
              static_cast<unsigned long long>( size ) );
     return { WriteDispatch{ WriteOffer( ticket, id, r.accepted,
-                                        r.request.bytes().mid( static_cast<int>( r.accepted ),
-                                                               static_cast<int>( size ) ) ) },
+                                        r.request->bytes().mid( static_cast<int>( r.accepted ),
+                                                                static_cast<int>( size ) ) ) },
              {} };
 }
 DataStatus SharedWriter::accepted( const WriteTicket& ticket, qint64 count, qint64 now )
@@ -541,7 +602,7 @@ SharedWriterState SharedWriter::state() const
     result.resetRequired = s.pending && s.records.at( s.pending->id ).terminal();
     for ( const auto& entry : s.records ) {
         const auto& r = entry.second;
-        auto bytes = static_cast<quint64>( r.request.bytes().size() );
+        auto bytes = r.retiredAt ? r.heldBytes() : r.size;
         if ( r.retiredAt ) {
             result.retainedBytes += bytes;
             ++result.retainedRequests;

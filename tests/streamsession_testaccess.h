@@ -53,6 +53,11 @@ struct StreamSessionTestAccess {
         return s.writer_ ? s.writer_->getWrite( id ).value
                          : std::optional<cilogg::communication::WriteObservation>{};
     }
+    // Request bytes the writer still holds for retired records.
+    static quint64 retainedWriterBytes( const StreamSession& s )
+    {
+        return s.writer_ ? s.writer_->state().retainedBytes : 0;
+    }
     // Before start(): the writer's time becomes the returned value, which the test advances. The
     // session and the worker's driver both read it, so a deadline is never checked against real
     // time (#305). A fake clock means the test drives the write deadline itself: it gets the

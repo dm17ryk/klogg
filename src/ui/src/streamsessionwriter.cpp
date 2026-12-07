@@ -339,13 +339,22 @@ void StreamSession::stopChecked( bool wait )
 }
 DataResult<WriteObservation> StreamSession::submitActionWrite( const QByteArray& bytes,
                                                                bool sensitive,
-                                                               const ActionWriteStamp& stamp )
+                                                               const ActionWriteStamp& stamp,
+                                                               bool dispatch )
 {
     if ( thread() != QThread::currentThread() )
         return { {}, writeError( "wrong_thread" ) };
     if ( !connectionOpen_ || stopping_ || !writer_ || writePolicyExhausted_ )
         return { {}, writeError( "endpoint_busy" ) };
     publishWritePolicy();
+#ifdef KLOGG_ENABLE_TERMINAL
+    // UT03a: while terminal input is armed (or arming/disarming) automation may not write.
+    if ( terminalInputWanted_ || writer_->state().mode != WriteMode::Automatic
+         || writer_->state().pendingMode ) {
+        qCDebug( serialSessionLog, "Automated write refused: terminal input armed" );
+        return { {}, writeError( "input_armed" ) };
+    }
+#endif
     const auto policy = writePolicy_->load();
     if ( stamp.actionsGeneration != actionsGeneration_
          || ( stamp.automaticResponse
@@ -380,8 +389,35 @@ DataResult<WriteObservation> StreamSession::submitActionWrite( const QByteArray&
              static_cast<unsigned long long>( writer_->state().residentBytes ) );
     if ( transportSinkForTests_ )
         transportSinkForTests_( bytes, sensitive );
-    driveWrites();
+    if ( dispatch )
+        driveWrites();
     return result;
+}
+void StreamSession::dispatchActionWrites()
+{
+    if ( thread() == QThread::currentThread() )
+        driveWrites();
+}
+bool StreamSession::cancelActionWrite( const QString& requestId )
+{
+    if ( !writer_ || destroying_ || !writeMetadata_.contains( requestId )
+         || writeMetadata_.value( requestId ).manual || writeMetadata_.value( requestId ).offered )
+        return false;
+    const auto now = writerNow();
+    const auto cancelled = writer_->cancel( writer_->state().epoch, requestId, now );
+    qCDebug( serialSessionLog, "Action write withdrawn after its observers id=%s ok=%d",
+             qPrintable( requestId ), cancelled.ok );
+    return cancelled.ok;
+}
+bool StreamSession::actionWriteLive( const QString& requestId ) const
+{
+    if ( !writer_ )
+        return false;
+    const auto write = writer_->getWrite( requestId );
+    if ( !write.value )
+        return false;
+    const auto stage = write.value->receipt.stage();
+    return stage != WriteStage::Cancelled && stage != WriteStage::Failed;
 }
 void StreamSession::finalizeResolvedWrite( const QString& id, const WriteObservation& result )
 {
@@ -420,6 +456,14 @@ bool StreamSession::publishWriteFailures()
             continue;
         const auto& observation = *result.value;
         const auto stage = observation.receipt.stage();
+        if ( stage == WriteStage::Cancelled && it->cancelledByInput ) {
+            it->failurePublished = true;
+            messages.append( tr( "Serial write %1 was not sent: input armed for typing." )
+                                 .arg( it.key() ) );
+            qCDebug( serialSessionLog, "Publishing write cancelled by terminal input id=%s",
+                     qPrintable( it.key() ) );
+            continue;
+        }
         if ( stage != WriteStage::Failed )
             continue;
         it->failurePublished = true;
@@ -454,6 +498,14 @@ void StreamSession::driveWrites( bool retry )
     if ( !writer_->advance( epoch, now ).ok )
         return;
     publishWritePolicy();
+#ifdef KLOGG_ENABLE_TERMINAL
+    reconcileTerminalInput();
+    const auto inputState = terminalInputState();
+    if ( inputState != notifiedInputState_ ) {
+        notifiedInputState_ = inputState;
+        notifyTerminalChanged();
+    }
+#endif
     const bool global = ActionsManager::instance().autoResponsesEnabled();
     for ( auto it = writeMetadata_.begin(); it != writeMetadata_.end(); ) {
         const auto observation = writer_->getWrite( it.key() );
@@ -462,10 +514,11 @@ void StreamSession::driveWrites( bool retry )
             continue;
         }
         const auto& stamp = it->stamp;
-        if ( stamp.actionsGeneration != actionsGeneration_
-             || ( stamp.automaticResponse
-                  && ( stamp.autoResponsesGeneration != autoResponsesGeneration_ || !global
-                       || !settings_.useForActions || !settings_.autoResponsesEnabled ) ) )
+        if ( !it->manual
+             && ( stamp.actionsGeneration != actionsGeneration_
+                  || ( stamp.automaticResponse
+                       && ( stamp.autoResponsesGeneration != autoResponsesGeneration_ || !global
+                            || !settings_.useForActions || !settings_.autoResponsesEnabled ) ) ) )
             writer_->cancel( epoch, it.key(), now );
         const auto resolved = writer_->getWrite( it.key() );
         if ( resolved.value )
@@ -487,7 +540,8 @@ void StreamSession::driveWrites( bool retry )
             }
             metadata->offered = true;
             currentOffer_ = SerialWriteEnvelopePtr::create(
-                SerialWriteEnvelope{ offer, metadata->stamp, metadata->deadlineNs } );
+                SerialWriteEnvelope{ offer, metadata->stamp, metadata->deadlineNs,
+                                     metadata->manual } );
             acceptedTicket_ = 0;
             appliedWritten_ = 0;
             QPointer<SerialCaptureWorker> worker( worker_ );
@@ -567,7 +621,8 @@ void StreamSession::acceptWriteSnapshot( BackendWriteSnapshotPtr snapshot )
                 const auto delta = snapshot->written - appliedWritten_;
                 if ( writer_->written( snapshot->ticket, static_cast<qint64>( delta ), now ).ok ) {
                     auto metadata = writeMetadata_.find( id );
-                    if ( metadata != writeMetadata_.end() ) {
+                    // Typed terminal input is private: nothing is published.
+                    if ( metadata != writeMetadata_.end() && !metadata->manual ) {
                         if ( !metadata->sensitive )
                             observable = envelope->offer.bytes().mid(
                                 static_cast<int>( appliedWritten_ ), static_cast<int>( delta ) );
@@ -624,3 +679,80 @@ void StreamSession::acceptWriteSnapshot( BackendWriteSnapshotPtr snapshot )
     }
     driveWrites();
 }
+#ifdef KLOGG_ENABLE_TERMINAL
+void StreamSession::reconcileTerminalInput()
+{
+    if ( !writer_ || !connectionOpen_ || stopping_ )
+        return;
+    using cilogg::communication::WriteMode;
+    const auto state = writer_->state();
+    const auto wanted = terminalInputWanted_ ? WriteMode::ManualArmed : WriteMode::Automatic;
+    if ( state.pendingMode || state.mode == wanted || state.closed || state.faulted )
+        return;
+    const auto epoch = state.epoch;
+    const auto now = writerNow();
+    // Note the writes that the mode change cancels before it does, to report them below.
+    quint64 typedBytes = 0;
+    for ( auto it = writeMetadata_.begin(); it != writeMetadata_.end(); ++it ) {
+        const auto write = writer_->getWrite( it.key() );
+        if ( !write.value )
+            continue;
+        const auto stage = write.value->receipt.stage();
+        if ( stage != WriteStage::Queued
+             || write.value->awaitingAcceptance || write.value->awaitingDrain )
+            continue;
+        if ( it->manual )
+            typedBytes += static_cast<quint64>( write.value->receipt.requestedBytes() );
+        else
+            it->cancelledByInput = true;
+    }
+    const auto changed = writer_->requestMode( epoch, wanted, now );
+    if ( !changed.ok ) {
+        qCDebug( serialSessionLog, "decision=input_mode_refused reason=%s",
+                 qPrintable( changed.error.code ) );
+        for ( auto& metadata : writeMetadata_ )
+            metadata.cancelledByInput = false;
+        return;
+    }
+    if ( wanted == WriteMode::Automatic )
+        discardedInputBytes_ += typedBytes;
+    qCDebug( serialSessionLog, "decision=input_mode_requested armed=%d discarded=%llu",
+             wanted == WriteMode::ManualArmed, static_cast<unsigned long long>( typedBytes ) );
+    notifyTerminalChanged();
+}
+
+terminal::Result StreamSession::submitTerminalInput( const QByteArray& bytes )
+{
+    using namespace cilogg::communication;
+    if ( bytes.isEmpty() )
+        return refuseTerminalInput( terminal::Status::InvalidRequest, "invalid_request" );
+    const auto now = writerNow();
+    if ( now < 0 || now > std::numeric_limits<qint64>::max() - writeBudgetNs_
+         || writeRequestSequence_ == std::numeric_limits<quint64>::max() )
+        return refuseTerminalInput( terminal::Status::ResourceLimit, "write_refused" );
+    const auto id = QStringLiteral( "write-%1" ).arg( ++writeRequestSequence_ );
+    const auto deadline = now + writeBudgetNs_;
+    auto request = WriteRequest::fromDefinition( { id, bytes, true, workerGeneration_, deadline },
+                                                 writeLimits_ );
+    if ( !request.value )
+        return refuseTerminalInput( terminal::Status::InvalidRequest, "write_refused" );
+    const auto admitted = writer_->submit( { writerEndpointId_, workerGeneration_ }, *request.value,
+                                           WriteProducer::Manual, now );
+    if ( !admitted.value ) {
+        qCDebug( serialSessionLog, "decision=input_write_refused code=%s",
+                 qPrintable( admitted.error.code ) );
+        return refuseTerminalInput( terminal::Status::InvalidRequest, "write_refused" );
+    }
+    WriteMetadata metadata;
+    metadata.deadlineNs = deadline;
+    metadata.sensitive = true;
+    metadata.manual = true;
+    writeMetadata_.insert( id, metadata );
+    // Ids and lengths only: typed bytes are never logged.
+    qCDebug( serialSessionLog, "decision=input_admitted id=%s bytes=%lld", qPrintable( id ),
+             static_cast<long long>( bytes.size() ) );
+    lastInputRefusal_.clear();
+    driveWrites();
+    return terminal::Result{};
+}
+#endif
