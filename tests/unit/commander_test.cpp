@@ -2,6 +2,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSettings>
@@ -12,6 +13,7 @@
 #endif
 
 #include "actionruntime.h"
+#include "actionsmanager.h"
 #include "cli.h"
 #include "commander.h"
 #include "comportutils.h"
@@ -1136,6 +1138,136 @@ TEST_CASE( "Commander CLI loads send_action parameters from JSON", "[commander][
              == QVariantList{ 1, 4 } );
 }
 
+TEST_CASE( "The CLI approves a response's programs only when asked (#259b)",
+           "[commander][cli][actions]" )
+{
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto path = directory.filePath( "response.json" );
+    QFile file( path );
+    REQUIRE( file.open( QIODevice::WriteOnly ) );
+    REQUIRE( file.write( R"({"name":"r","match":{"type":"string","value":"X"},)"
+                         R"("response":{"steps":[{"kind":"process","program":"tool"}]}})" )
+             > 0 );
+    file.close();
+
+    CliParameters plain( { "cilogg", "command", "--action", "create_response", "--json-file",
+                           path } );
+    REQUIRE_FALSE( plain.parse_error );
+    REQUIRE( plain.commander_request.has_value() );
+    CHECK_FALSE( plain.commander_request->definitionPayload.contains( "approve_processes" ) );
+
+    CliParameters approved( { "cilogg", "command", "--action", "update_response", "--id", "4",
+                              "--json-file", path, "--approve-processes" } );
+    REQUIRE_FALSE( approved.parse_error );
+    REQUIRE( approved.commander_request.has_value() );
+    CHECK( approved.commander_request->definitionPayload.value( "approve_processes" ).toBool() );
+
+    CliParameters wrong( { "cilogg", "command", "--action", "create_action", "--json-file", path,
+                           "--approve-processes" } );
+    CHECK( wrong.parse_error );
+}
+
+TEST_CASE( "Commander create_response and update_response approve programs only after a "
+           "successful save (#259b review round 3)",
+           "[commander][cli][actions][responses][process]" )
+{
+    // The CLI's request, run as the running instance runs it (executeResponseSaveRequest, which
+    // KloggApp calls for both actions).
+    auto& manager = ActionsManager::instance();
+    const auto ownActions = manager.actions();
+    const auto ownResponses = manager.responses();
+    // The import forgets the approvals of every id it does not keep: none is left from before.
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto writeResponse = [ &directory ]( int id, const QString& program,
+                                               const QString& argument ) {
+        const auto path = directory.filePath( QStringLiteral( "response-%1-%2.json" )
+                                                  .arg( id )
+                                                  .arg( argument ) );
+        const QJsonObject step{ { "kind", "process" },
+                                { "program", program },
+                                { "arguments", QJsonArray{ argument } } };
+        const QJsonObject definition{
+            { "id", id },
+            { "name", QStringLiteral( "r%1" ).arg( id ) },
+            { "match", QJsonObject{ { "type", "string" }, { "value", "X" } } },
+            { "response", QJsonObject{ { "steps", QJsonArray{ step } } } } };
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        REQUIRE( file.write( QJsonDocument( definition ).toJson() ) > 0 );
+        return path;
+    };
+    const auto run = []( QStringList arguments, bool approve ) {
+        arguments.prepend( QStringLiteral( "command" ) );
+        arguments.prepend( QStringLiteral( "cilogg" ) );
+        if ( approve ) {
+            arguments.append( QStringLiteral( "--approve-processes" ) );
+        }
+        CliParameters parameters( arguments );
+        REQUIRE_FALSE( parameters.parse_error );
+        REQUIRE( parameters.commander_request.has_value() );
+        CHECK( parameters.commander_request->definitionPayload.value( "approve_processes" ).toBool()
+               == approve );
+        return executeResponseSaveRequest( *parameters.commander_request );
+    };
+    const auto create = [ &run ]( const QString& path, bool approve ) {
+        return run( { "--action", "create_response", "--json-file", path }, approve );
+    };
+    const auto update = [ &run ]( int id, const QString& path, bool approve ) {
+        return run( { "--action", "update_response", "--id", QString::number( id ), "--json-file",
+                      path },
+                    approve );
+    };
+    const auto approvedNow = [ &manager ]( int id ) {
+        const auto* response = manager.findResponseById( id );
+        return response != nullptr && manager.processesApproved( *response );
+    };
+    // What a file would save as `id`, to ask whether exactly that is approved.
+    const auto definitionOf = []( int id, const QString& argument ) {
+        auto response = ResponseDefinition{};
+        response.id = id;
+        ResponseActionStep step;
+        step.kind = ResponseStepKind::Process;
+        step.process.program = QStringLiteral( "tool" );
+        step.process.arguments = { argument };
+        response.response.steps = { step };
+        return response;
+    };
+
+    // Without the flag nothing is approved.
+    REQUIRE( create( writeResponse( 7601, "tool", "a" ), false ).ok() );
+    REQUIRE( manager.findResponseById( 7601 ) != nullptr );
+    CHECK_FALSE( approvedNow( 7601 ) );
+    REQUIRE( update( 7601, writeResponse( 7601, "tool", "b" ), false ).ok() );
+    CHECK_FALSE( approvedNow( 7601 ) );
+
+    // With it, a successful save approves what was saved.
+    REQUIRE( update( 7601, writeResponse( 7601, "tool", "c" ), true ).ok() );
+    CHECK( approvedNow( 7601 ) );
+    REQUIRE( create( writeResponse( 7602, "tool", "d" ), true ).ok() );
+    CHECK( approvedNow( 7602 ) );
+
+    // A failed save approves nothing: a create whose id is taken, an update the validation
+    // refuses, an update of a response that does not exist.
+    const auto taken = create( writeResponse( 7601, "tool", "e" ), true );
+    CHECK_FALSE( taken.ok() );
+    CHECK( taken.code == CommanderResultCode::ExecutionFailed );
+    CHECK_FALSE( manager.processesApproved( definitionOf( 7601, "e" ) ) );
+    const auto refused = update( 7602, writeResponse( 7602, "\"tool\"", "f" ), true );
+    CHECK_FALSE( refused.ok() );
+    auto quoted = definitionOf( 7602, "f" );
+    quoted.response.steps.front().process.program = QStringLiteral( "\"tool\"" );
+    CHECK_FALSE( manager.processesApproved( quoted ) );
+    CHECK( approvedNow( 7602 ) ); // the saved one stays as it was
+    const auto missing = update( 7699, writeResponse( 7699, "tool", "g" ), true );
+    CHECK_FALSE( missing.ok() );
+    CHECK_FALSE( manager.processesApproved( definitionOf( 7699, "g" ) ) );
+
+    REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
+}
+
 TEST_CASE( "Commander and the CLI name a pack's action or response as <pack-id>/<local-id>",
            "[commander][cli][actions][E16]" )
 {
@@ -1692,4 +1824,71 @@ TEST_CASE( "pane_operations_cli: pane commands parse, round trip and are discove
         REQUIRE( parsed );
         CHECK( commanderActionToString( *parsed ) == action );
     }
+}
+
+TEST_CASE( "Commander create_response and update_response refuse a lossy process step, naming the "
+           "field, and store and approve nothing (#259b review round 7)",
+           "[commander][actions][responses][process]" )
+{
+    // Once the step was approved as Commander coerced it ("true" as true), while a reload of the
+    // saved file read it otherwise (false): what ran was not what was approved.
+    auto& manager = ActionsManager::instance();
+    const auto ownActions = manager.actions();
+    const auto ownResponses = manager.responses();
+    REQUIRE( manager.importFromDefinitions( {}, {} ).ok );
+    const auto definition = []( int id, const QVariantMap& more ) {
+        QVariantMap step{ { "kind", "process" }, { "program", "tool" } };
+        step.insert( more );
+        return QVariantMap{ { "id", id },
+                            { "name", QStringLiteral( "r%1" ).arg( id ) },
+                            { "match", QVariantMap{ { "type", "string" }, { "value", "X" } } },
+                            { "response", QVariantMap{ { "steps", QVariantList{ step } } } },
+                            { "approve_processes", true } };
+    };
+    const auto save = []( CommanderAction action, int id, const QVariantMap& payload ) {
+        CommanderRequest request;
+        request.action = action;
+        if ( action == CommanderAction::UpdateResponse ) {
+            request.entityId = id;
+        }
+        request.definitionPayload = payload;
+        return executeResponseSaveRequest( request );
+    };
+    const QVector<QPair<QVariantMap, QStringList>> lossy = {
+        { { { "stop_on_failure", "true" }, { "later", 1 } }, { "stop_on_failure", "'later'" } },
+        { { { "filter", QVariantMap{ { "pattern", "x" }, { "later", true } } } },
+          { "filter property 'later'" } },
+        { { { "arguments", QVariantList{ "a", 5 } } }, { "arguments" } },
+        { { { "timeout_ms", "abc" } }, { "timeout_ms" } },
+        { { { "wait", "false" } }, { "wait" } },
+    };
+    // A valid response to update.
+    REQUIRE( save( CommanderAction::CreateResponse, 7611, definition( 7611, {} ) ).ok() );
+    REQUIRE( manager.findResponseById( 7611 ) != nullptr );
+    const auto stored = *manager.findResponseById( 7611 );
+    for ( const auto& one : lossy ) {
+        INFO( QJsonDocument( QJsonObject::fromVariantMap( one.first ) ).toJson().toStdString() );
+        const auto created = save( CommanderAction::CreateResponse, 7612,
+                                   definition( 7612, one.first ) );
+        INFO( created.message.toStdString() );
+        CHECK_FALSE( created.ok() );
+        CHECK( created.code == CommanderResultCode::InvalidRequest );
+        for ( const auto& name : one.second ) {
+            CHECK( created.message.contains( name ) );
+        }
+        CHECK( manager.findResponseById( 7612 ) == nullptr );
+        // Nothing approved either: not the step as written, nor as a coercion would read it.
+        CHECK_FALSE( manager.processesApproved(
+            responseDefinitionFromVariantMap( definition( 7612, one.first ) ) ) );
+
+        const auto updated = save( CommanderAction::UpdateResponse, 7611,
+                                   definition( 7611, one.first ) );
+        CHECK_FALSE( updated.ok() );
+        CHECK( updated.code == CommanderResultCode::InvalidRequest );
+        REQUIRE( manager.findResponseById( 7611 ) != nullptr );
+        CHECK( responseDefinitionToVariantMap( *manager.findResponseById( 7611 ) )
+               == responseDefinitionToVariantMap( stored ) );
+        CHECK( manager.processesApproved( stored ) ); // the saved one stays as it was
+    }
+    REQUIRE( manager.importFromDefinitions( ownActions, ownResponses ).ok );
 }

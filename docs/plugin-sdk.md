@@ -1222,7 +1222,9 @@ packs](plugin-repositories.md) section 4). The example is
   have ids of their own), and a name, and a response runs only actions of the same file (its
   `action_id` may be -1 for none; every step of kind `action` names an action of the file, and
   none has a `pack_action`; a step of kind `inline` sends its own `action` object and names no
-  action, and needs `version` 5); at most 4,096
+  action, and needs `version` 5; so does a step of kind `process`, which starts a `program`
+  (#259b): such a pack is trusted as one with Lua, the trust prompt naming each response and its
+  programs, and its programs run only once trusted, as they were); at most 4,096
   actions and 4,096 responses, and each must be one CILogg would accept as yours. In CILogg each
   item gets a run-time id from 1,000,000 (assigned once and kept in your settings) and is named
   `<pack-id>/<local-id>` on every PC: Commander's `entityId` (or `entityKey`), the CLI's `--id` and

@@ -900,32 +900,12 @@ class KloggApp : public QApplication {
             return commanderSuccess();
         }
 
-        if ( request.action == CommanderAction::CreateResponse ) {
-            QString errorMessage;
-            const auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
-            if ( !errorMessage.isEmpty() ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
-            }
-            if ( !ActionsManager::instance().createResponse( response, &errorMessage ) ) {
-                return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
-            }
-            return commanderSuccess();
-        }
-
-        if ( request.action == CommanderAction::UpdateResponse ) {
-            if ( !request.entityId ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest,
-                                         QStringLiteral( "Missing response id." ) );
-            }
-            QString errorMessage;
-            const auto response = responseDefinitionFromVariantMap( request.definitionPayload, &errorMessage );
-            if ( !errorMessage.isEmpty() ) {
-                return commanderFailure( CommanderResultCode::InvalidRequest, errorMessage );
-            }
-            if ( !ActionsManager::instance().updateResponse( *request.entityId, response, &errorMessage ) ) {
-                return commanderFailure( CommanderResultCode::ExecutionFailed, errorMessage );
-            }
-            return commanderSuccess();
+        // #259b: "approve_processes": true in the payload (the CLI's --approve-processes) approves
+        // the programs the response's process steps start, as the Edit Response question does,
+        // once the save succeeded (executeResponseSaveRequest, tested in commander_test.cpp).
+        if ( request.action == CommanderAction::CreateResponse
+             || request.action == CommanderAction::UpdateResponse ) {
+            return executeResponseSaveRequest( request );
         }
 
         if ( request.action == CommanderAction::DeleteResponse ) {

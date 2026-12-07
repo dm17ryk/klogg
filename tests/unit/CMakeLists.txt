@@ -2,6 +2,10 @@
 add_executable(preview_decoder_fixture previewdecoder_fixture.cpp)
 target_link_libraries(preview_decoder_fixture PRIVATE Qt${QT_VERSION_MAJOR}::Core)
 
+# #259b: the program the response process step tests start (prints, sleeps, exits as asked).
+add_executable(response_process_fixture response_process_fixture.cpp)
+target_link_libraries(response_process_fixture PRIVATE Qt${QT_VERSION_MAJOR}::Core)
+
 # R06b: a process that installs CILogg's crash handlers and crashes on purpose.
 add_executable(crash_fixture crash_fixture.cpp)
 target_link_libraries(crash_fixture PRIVATE klogg_crash_handler)
@@ -102,10 +106,11 @@ target_compile_definitions(cilogg_tests PRIVATE
     PREVIEW_DECODER_FIXTURE_PATH="$<TARGET_FILE:preview_decoder_fixture>"
     PREVIEW_FIXTURE_PATH="$<TARGET_FILE:preview_worker_fixture>"
     CRASH_FIXTURE_PATH="$<TARGET_FILE:crash_fixture>"
+    RESPONSE_PROCESS_FIXTURE_PATH="$<TARGET_FILE:response_process_fixture>"
     DATASET_WIRE_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/cilogg-dataset-v1.schema.json"
     TYPED_VALUES_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/test_data/analysis/typed-values.jsonl")
 add_dependencies(cilogg_tests plugin_fixture preview_worker_fixture preview_decoder_fixture fake_git klogg
-    crash_fixture)
+    crash_fixture response_process_fixture)
 set_target_properties(
     cilogg_tests
     PROPERTIES AUTOMOC ON

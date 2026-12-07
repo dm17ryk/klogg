@@ -1053,8 +1053,31 @@ void ActionsResponsesWindow::copySelectedResponse()
         return;
     }
     QString errorMessage;
-    if ( !ActionsManager::instance().copyPackResponse( response->id, &errorMessage ) ) {
+    const auto copy = ActionsManager::instance().copyPackResponse( response->id, &errorMessage );
+    if ( !copy ) {
         QMessageBox::warning( this, tr( "Copy to My Responses" ), errorMessage );
+        return;
+    }
+    askToAllowCopiedPrograms( *copy, tr( "Copy to My Responses" ) );
+}
+
+void ActionsResponsesWindow::askToAllowCopiedPrograms( int copyId, const QString& title )
+{
+    // A copy whose programs the approval did not carry to (#259b review round 2) asks, as saving
+    // in Edit Response does; the copy is saved already, so a Yes is stored at once.
+    auto& manager = ActionsManager::instance();
+    const auto* found = manager.findResponseById( copyId );
+    if ( found == nullptr ) {
+        return;
+    }
+    // A value copy (#259b review round 3): the question runs a modal loop, in which Commander, the
+    // CLI, Python, MCP or an import can replace the responses, so a pointer into the manager may
+    // dangle. What is approved is the command the user saw; a response changed meanwhile does not
+    // match it, and one removed meanwhile gets no approval left behind for its id.
+    const ResponseDefinition shown = *found;
+    if ( askResponseProcessApproval( this, shown, title )
+         && manager.findResponseById( copyId ) != nullptr ) {
+        manager.approveProcesses( shown );
     }
 }
 
@@ -1067,10 +1090,12 @@ void ActionsResponsesWindow::turnOnPackResponses()
         return;
     }
     // An automatic response sends to a device without a click: the user sees which ones first.
+    // Each name escaped (#259b review round 4): turning a response on lets it start its programs,
+    // so a name with line breaks may not forge or hide entries of the question.
     QStringList off;
     for ( const auto& listed : ActionsManager::instance().packResponses() ) {
         if ( listed.packId == origin.packId && !listed.response.enabled ) {
-            off.append( listed.response.name );
+            off.append( responseProcessShownPath( listed.response.name ) );
         }
     }
     if ( off.isEmpty() ) {
@@ -1088,7 +1113,7 @@ void ActionsResponsesWindow::turnOnPackResponses()
                          tr( "Turn on these %1 automatic responses of \"%2\"? They send to the "
                              "device without a click when a line matches." )
                              .arg( off.size() )
-                             .arg( origin.packName ),
+                             .arg( responseProcessShownPath( origin.packName ) ),
                          QMessageBox::Yes | QMessageBox::No, this );
     confirm.setObjectName( QStringLiteral( "turnOnPackResponsesConfirmation" ) );
     confirm.setDetailedText( names.join( '\n' ) );
@@ -1172,6 +1197,9 @@ void ActionsResponsesWindow::deleteSelectedAction()
         return;
     }
 
+    // The id, not the row's pointer: the model is refilled while the question is open (#259b
+    // review round 3).
+    const auto actionId = action->id;
     if ( QMessageBox::question( this, tr( "Delete Action" ),
                                 tr( "Delete action \"%1\"?" ).arg( action->name ) )
          != QMessageBox::Yes ) {
@@ -1179,7 +1207,7 @@ void ActionsResponsesWindow::deleteSelectedAction()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().deleteAction( action->id, &errorMessage ) ) {
+    if ( !ActionsManager::instance().deleteAction( actionId, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Delete Action" ), errorMessage );
     }
 }
@@ -1222,8 +1250,10 @@ void ActionsResponsesWindow::addResponse()
         return;
     }
 
+    // The programs the user allowed are approved once the response is saved, not before.
     QString errorMessage;
-    if ( !ActionsManager::instance().createResponse( dialog.response(), &errorMessage ) ) {
+    if ( !ActionsManager::instance().createResponse( dialog.response(), &errorMessage,
+                                                     dialog.processesAllowed() ) ) {
         QMessageBox::warning( this, tr( "Add Response" ), errorMessage );
     }
 }
@@ -1253,8 +1283,8 @@ void ActionsResponsesWindow::editSelectedResponse()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().updateResponse( responseId, dialog.response(),
-                                                     &errorMessage ) ) {
+    if ( !ActionsManager::instance().updateResponse( responseId, dialog.response(), &errorMessage,
+                                                     dialog.processesAllowed() ) ) {
         QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
     }
 }
@@ -1267,14 +1297,13 @@ void ActionsResponsesWindow::duplicateSelectedResponse()
         return;
     }
 
-    auto duplicate = *response;
-    duplicate.id = ActionsManager::instance().nextResponseId();
-    duplicate.name = duplicate.name.isEmpty() ? tr( "Response %1" ).arg( duplicate.id )
-                                              : tr( "%1 Copy" ).arg( duplicate.name );
     QString errorMessage;
-    if ( !ActionsManager::instance().createResponse( duplicate, &errorMessage ) ) {
+    const auto copy = ActionsManager::instance().duplicateResponse( response->id, &errorMessage );
+    if ( !copy ) {
         QMessageBox::warning( this, tr( "Duplicate Response" ), errorMessage );
+        return;
     }
+    askToAllowCopiedPrograms( *copy, tr( "Duplicate Response" ) );
 }
 
 void ActionsResponsesWindow::deleteSelectedResponse()
@@ -1285,6 +1314,9 @@ void ActionsResponsesWindow::deleteSelectedResponse()
         return;
     }
 
+    // The id, not the row's pointer: the model is refilled while the question is open (#259b
+    // review round 3).
+    const auto responseId = response->id;
     if ( QMessageBox::question( this, tr( "Delete Response" ),
                                 tr( "Delete response \"%1\"?" ).arg( response->name ) )
          != QMessageBox::Yes ) {
@@ -1292,7 +1324,7 @@ void ActionsResponsesWindow::deleteSelectedResponse()
     }
 
     QString errorMessage;
-    if ( !ActionsManager::instance().deleteResponse( response->id, &errorMessage ) ) {
+    if ( !ActionsManager::instance().deleteResponse( responseId, &errorMessage ) ) {
         QMessageBox::warning( this, tr( "Delete Response" ), errorMessage );
     }
 }

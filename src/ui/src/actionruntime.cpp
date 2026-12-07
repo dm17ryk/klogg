@@ -4,7 +4,10 @@
 #include <memory>
 
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QPointer>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
@@ -17,6 +20,7 @@
 #include "diagnostics.h"
 #include "log.h"
 #include "previewdecodeutils.h"
+#include "processstepsafety.h"
 #include "streamsession.h"
 
 namespace {
@@ -591,29 +595,132 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
 }
 
 namespace {
-// One firing of a response whose steps all resolved (#259): what its steps send, in order.
+// What a process step (#259b) of a run kept: the output lines its filter kept and how it ended.
+// 259c routes them on (a Responses log, a tab, ${output} and ${exit_code} for later steps).
+// It keeps the last MaxKeptProcessLines lines and counts the ones it dropped before them.
+struct ResponseProcessResult {
+    int stepIndex = -1;
+    QString program;
+    // The file the program resolved to and started as (#259b review round 6: the approval covers
+    // the command as written, so the step's journal summary says which file ran).
+    QString resolvedProgram;
+    bool finished = false;
+    bool failed = false;
+    int exitCode = -1;
+    QStringList keptLines;
+    qint64 droppedLines = 0;
+};
+
+// One step of a run, resolved before anything runs: a send (a saved or an inline action) or a
+// program to start (#259b).
+struct ResponseRunStep {
+    int delay = 0;
+    bool process = false;
+    ActionDefinition action;
+    QVariantMap parameters;
+    // The step number scripts see (the action's send event).
+    int number = -1;
+    // The program and working directory as written, the arguments with the match's placeholders
+    // resolved.
+    ResponseProcessStep spec;
+    // Why the step may not run as written (responseProcessStepRefusal), checked again here
+    // before it starts: it then fails without starting anything.
+    QString refusal;
+    // Whether an argument, as written, held a placeholder (#259b review round 5): the file the
+    // program resolves to is checked for an interpreter just before it starts.
+    bool placeholderArguments = false;
+};
+
+// One firing of a response whose steps all resolved (#259): its steps, in order.
 struct ResponseRun {
     QPointer<StreamSession> session;
     quint64 generation = 0;
     int responseId = -1;
+    QString responseName;
     bool packResponse = false;
     std::function<bool()> packsUnchanged;
     // A pack's response, or one that runs a pack action: the packs must stay as they were.
     bool packWork = false;
-    QVector<ActionDefinition> actions;
-    QVector<int> delays;
-    QVector<QVariantMap> parameters;
-    QVector<int> numbers;
+    QVector<ResponseRunStep> steps;
+    QVector<ResponseProcessResult> processResults;
     std::function<void()> finalize;
+    // #259b review round 4: the response as it fired, the fingerprint of the programs its approval
+    // covered then, and whether it was one of the listed responses (the user's or a pack's). Each
+    // process step checks again, just before its program starts, that the approval still holds:
+    // a delete or a revoke during a step's delay starts nothing.
+    ResponseDefinition firedResponse;
+    QString processFingerprint;
+    bool listedResponse = false;
+
+    // The tab's context changed (automatic responses off, a new connection) or, for pack work,
+    // the packs did: the run starts no further step.
+    bool stale() const
+    {
+        return !actionContextIsCurrent( session, generation, true )
+               || ( packWork && !packsUnchanged() );
+    }
 };
+
+// The response a process belongs to, for "skip if still running" (#259b).
+constexpr char ResponseIdProperty[] = "ciloggResponseId";
+// The kept output lines a run holds per process step: the last ones, the earlier ones counted.
+constexpr qsizetype MaxKeptProcessLines = 1000;
+// An output "line" longer than this without a line break is taken as one line as it is.
+constexpr qsizetype MaxProcessLineBytes = 1024 * 1024;
+// How many kept lines a process step's program has had so far, on its QProcess (the kept lines
+// themselves stay in the run's results, for 259c).
+constexpr char ResponseKeptLineCountProperty[] = "ciloggKeptLineCount";
+// #259b review round 2: the activity journal (the crash-diagnostics history) gets one summary
+// entry per process step, not one per output line. It carries the last few kept lines, each cut
+// to a bounded length; the debug log gets every kept line, cut the same way.
+constexpr qsizetype MaxJournaledProcessLines = 5;
+constexpr qsizetype MaxJournaledProcessLineChars = 200;
+constexpr qsizetype MaxLoggedProcessLineChars = 200;
+
+// `line` cut to `limit` characters, marked when it was cut.
+QString truncatedProcessLine( const QString& line, qsizetype limit )
+{
+    if ( line.size() <= limit ) {
+        return line;
+    }
+    return line.left( limit ) + QStringLiteral( "... (%1 characters)" ).arg( line.size() );
+}
+
+// The last kept lines a step's summary entry carries, each cut.
+QStringList journaledProcessLines( const QStringList& keptLines )
+{
+    QStringList lines;
+    const auto first = std::max<qsizetype>( 0, keptLines.size() - MaxJournaledProcessLines );
+    for ( auto line = first; line < keptLines.size(); ++line ) {
+        lines.append( truncatedProcessLine( keptLines.at( line ), MaxJournaledProcessLineChars ) );
+    }
+    return lines;
+}
+
+void journalProcess( const ResponseRun& run, const QString& outcome, const QString& text,
+                     QVariantMap data )
+{
+    data.insert( QStringLiteral( "responseId" ), run.responseId );
+    data.insert( QStringLiteral( "outcome" ), outcome );
+    cilogg::diagnostics::ActivityJournal::record(
+        QStringLiteral( "response" ),
+        QStringLiteral( "Response %1 \"%2\" %3" )
+            .arg( QString::number( run.responseId ), run.responseName, text ),
+        data );
+}
 
 bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage );
 
 // Starts step `index` after its own delay, counted from now: the moment the previous step's last
-// send went out.
+// send went out (or its program exited).
 void continueResponseSteps( const std::shared_ptr<ResponseRun>& run, int index )
 {
-    const auto delay = index < run->actions.size() ? run->delays.at( index ) : 0;
+    // A session that is gone (or going: its programs end as it is destroyed) continues nothing.
+    if ( run->session.isNull() ) {
+        LOG_DEBUG << "Response id=" << run->responseId << " not continued: its session is gone";
+        return;
+    }
+    const auto delay = index < run->steps.size() ? run->steps.at( index ).delay : 0;
     if ( delay > 0 ) {
         QTimer::singleShot( delay, Qt::PreciseTimer, run->session.data(),
                             [ run, index ]() { runResponseSteps( run, index, nullptr ); } );
@@ -622,65 +729,479 @@ void continueResponseSteps( const std::shared_ptr<ResponseRun>& run, int index )
     runResponseSteps( run, index, nullptr );
 }
 
+enum class StepProgress { Failed, Continue, Deferred };
+
+// A process step that may not run as written (#259b review): it fails at once, starting nothing,
+// and ends the run only with "stop on failure".
+StepProgress refuseProcessStep( const std::shared_ptr<ResponseRun>& run, int index,
+                                const QString& refusal, QString* errorMessage )
+{
+    const auto& spec = run->steps.at( index ).spec;
+    ResponseProcessResult result;
+    result.stepIndex = index;
+    result.program = spec.program;
+    result.finished = true;
+    result.failed = true;
+    run->processResults.push_back( result );
+    LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
+                << " program " << spec.program.toStdString()
+                << " refused: " << refusal.toStdString();
+    journalProcess( *run, QStringLiteral( "process_failed" ),
+                    QStringLiteral( "step %1 program %2 refused: %3" )
+                        .arg( QString::number( index ), spec.program, refusal ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "exitCode" ), -1 },
+                      { QStringLiteral( "refused" ), true } } );
+    if ( spec.stopOnFailure ) {
+        setError( errorMessage, QObject::tr( "Program %1 of the response was refused: %2" )
+                                    .arg( spec.program, refusal ) );
+        return StepProgress::Failed;
+    }
+    return StepProgress::Continue;
+}
+
+// Why the approval a run fired with no longer covers its programs (#259b review round 4), or
+// nothing: a listed response must still be listed, start the very programs it fired with, and
+// have them approved (the user's approval, or its pack's trust); a definition run directly (not
+// one of the listed responses) must still have its approval.
+QString revokedProcessApproval( const ResponseRun& run )
+{
+    const auto& manager = ActionsManager::instance();
+    if ( !run.listedResponse ) {
+        return manager.processesApproved( run.firedResponse )
+                   ? QString{}
+                   : QStringLiteral( "its programs are not approved any more" );
+    }
+    const auto* current = manager.findResponseById( run.responseId );
+    if ( current == nullptr ) {
+        return QStringLiteral( "the response was deleted" );
+    }
+    if ( responseProcessFingerprint( *current ) != run.processFingerprint ) {
+        return QStringLiteral( "the response's programs changed" );
+    }
+    if ( !manager.processesApproved( *current ) ) {
+        return QStringLiteral( "its programs are not approved any more" );
+    }
+    return {};
+}
+
+// A process step whose approval went while the run waited (a delete or a revoke during a delay):
+// it starts nothing, and the whole run stops, whatever "stop on failure" says, as a response
+// that is not approved runs none of its steps.
+StepProgress refuseRevokedProcessStep( const std::shared_ptr<ResponseRun>& run, int index,
+                                       const QString& why, QString* errorMessage )
+{
+    const auto& spec = run->steps.at( index ).spec;
+    LOG_WARNING << "Response id=" << run->responseId << " step index=" << index << " program "
+                << spec.program.toStdString() << " not started: " << why.toStdString()
+                << "; the run stops";
+    journalProcess( *run, QStringLiteral( "process_not_approved" ),
+                    QStringLiteral( "step %1 program %2 not started: %3; the run stops" )
+                        .arg( QString::number( index ), spec.program, why ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "reason" ), QStringLiteral( "approval_revoked" ) },
+                      { QStringLiteral( "detail" ), why } } );
+    setError( errorMessage, QObject::tr( "Program %1 of the response was not started: %2." )
+                                .arg( spec.program, why ) );
+    return StepProgress::Failed;
+}
+
+// A process step whose program resolves to no file (#259b review round 5): it fails as a program
+// that fails to start does, starting nothing, and the run goes on, or stops with "stop on
+// failure" (the response's run still counts as started, as with a start that fails later).
+StepProgress failUnresolvedProcessStep( const std::shared_ptr<ResponseRun>& run, int index )
+{
+    const auto& spec = run->steps.at( index ).spec;
+    ResponseProcessResult result;
+    result.stepIndex = index;
+    result.program = spec.program;
+    result.finished = true;
+    result.failed = true;
+    run->processResults.push_back( result );
+    const auto reason = QStringLiteral( "failed to start: the program was not found" );
+    LOG_WARNING << "Response id=" << run->responseId << " step index=" << index << " program "
+                << spec.program.toStdString() << " " << reason.toStdString();
+    journalProcess( *run, QStringLiteral( "process_failed" ),
+                    QStringLiteral( "step %1 program %2 failed: %3; 0 line(s) kept, 0 dropped" )
+                        .arg( QString::number( index ), spec.program, reason ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "exitCode" ), -1 },
+                      { QStringLiteral( "keptLines" ), 0 },
+                      { QStringLiteral( "droppedLines" ), 0 },
+                      { QStringLiteral( "lastLines" ), QStringList{} } } );
+    if ( spec.stopOnFailure ) {
+        LOG_WARNING << "Response id=" << run->responseId << " stopped at step index=" << index;
+        return StepProgress::Deferred; // nothing continues the run
+    }
+    return StepProgress::Continue;
+}
+
+// Starts the program of process step `index` (#259b). Its QProcess belongs to the tab's session:
+// it is never killed when the response fires again, only when the session goes (or when a waiting
+// step times out). The start does not block: the run goes on from the program's `started` or
+// `errorOccurred( FailedToStart )` signal (on Windows both come before start() returns), once. A
+// step that waits continues the run when the program exits; one that does not continues it once
+// the program started. A failure (a start that fails, an exit code other than 0, a timeout) is
+// logged and ends the run only with "stop on failure". Once the run is stale (or its session is
+// gone) its program keeps running, but neither its output nor its end does anything for the run.
+StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int index,
+                               QString* errorMessage )
+{
+    const auto& runStep = run->steps.at( index );
+    if ( !runStep.refusal.isEmpty() ) {
+        return refuseProcessStep( run, index, runStep.refusal, errorMessage );
+    }
+    // The approval was checked when the response fired; a step after a delay (or after another
+    // step's program) checks it again: nothing below runs the event loop before start().
+    if ( const auto why = revokedProcessApproval( *run ); !why.isEmpty() ) {
+        return refuseRevokedProcessStep( run, index, why, errorMessage );
+    }
+    // Review round 5: what is checked is what runs. The program is resolved to the file the
+    // operating system would run (processstep::resolvedProgram), that file (and the one it links
+    // to) is checked for cmd.exe or a batch file, and QProcess gets its absolute path, so the
+    // string checked is the very one CreateProcess (or execve) is given.
+    const auto resolved = cilogg::plugins::processstep::resolvedProgram(
+        runStep.spec.program, runStep.spec.workingDirectory );
+    if ( resolved.isEmpty() ) {
+        return failUnresolvedProcessStep( run, index );
+    }
+    if ( runStep.placeholderArguments
+         && cilogg::plugins::processstep::resolvedParsesOwnArguments( resolved ) ) {
+        return refuseProcessStep(
+            run, index,
+            QStringLiteral( "Response process step runs cmd.exe or a batch file (%1), whose "
+                            "arguments may not hold a placeholder (${...})." )
+                .arg( QDir::toNativeSeparators( resolved ) ),
+            errorMessage );
+    }
+    const auto spec = runStep.spec;
+    const auto resultIndex = run->processResults.size();
+    ResponseProcessResult initial;
+    initial.stepIndex = index;
+    initial.program = spec.program;
+    initial.resolvedProgram = resolved;
+    run->processResults.push_back( initial );
+
+    auto* process = new QProcess( run->session.data() );
+    process->setProperty( ResponseIdProperty, run->responseId );
+    process->setProgram( resolved );
+    process->setArguments( spec.arguments );
+    if ( !spec.workingDirectory.isEmpty() ) {
+        process->setWorkingDirectory( spec.workingDirectory );
+    }
+    // A program reading its input gets none, at once, instead of waiting for it.
+    process->setStandardInputFile( QProcess::nullDevice() );
+    if ( !spec.capture ) {
+        process->setStandardOutputFile( QProcess::nullDevice() );
+        process->setStandardErrorFile( QProcess::nullDevice() );
+    }
+    else if ( spec.captureStderr ) {
+        process->setProcessChannelMode( QProcess::MergedChannels );
+    }
+    else {
+        process->setStandardErrorFile( QProcess::nullDevice() );
+    }
+
+    struct State {
+        QByteArray pending;
+        bool done = false;
+        bool timedOut = false;
+        // The run went on (or stopped) for this step: it does so only once.
+        bool continued = false;
+    };
+    const auto state = std::make_shared<State>();
+    const bool waits = spec.wait;
+    const bool stopOnFailure = spec.stopOnFailure;
+    const auto next = index + 1;
+
+    // The run goes on after this step, or stops after a failure with "stop on failure"; once.
+    const auto proceed = [ run, state, index, next, stopOnFailure ]( bool failed ) {
+        if ( state->continued ) {
+            return;
+        }
+        state->continued = true;
+        if ( failed && stopOnFailure ) {
+            LOG_WARNING << "Response id=" << run->responseId << " stopped at step index="
+                        << index;
+            return;
+        }
+        continueResponseSteps( run, next );
+    };
+
+    // One line of output: kept in the run's results (and logged at debug level, cut) when the
+    // filter keeps it. The journal gets the step's summary when it ends, not each line.
+    const auto keepLine = [ run, process, resultIndex, index, filter = spec.filter,
+                            regex = responseProcessFilterRegex( spec.filter ) ]( QByteArray raw ) {
+        if ( run->session.isNull() || run->stale() ) {
+            return;
+        }
+        if ( raw.endsWith( '\r' ) ) {
+            raw.chop( 1 );
+        }
+        QString kept;
+        if ( !responseProcessFilterKeeps( filter, regex, QString::fromLocal8Bit( raw ), &kept ) ) {
+            return;
+        }
+        auto& result = run->processResults[ resultIndex ];
+        if ( result.keptLines.size() >= MaxKeptProcessLines ) {
+            result.keptLines.removeFirst();
+            ++result.droppedLines;
+        }
+        result.keptLines.append( kept );
+        process->setProperty( ResponseKeptLineCountProperty,
+                              static_cast<qint64>( result.keptLines.size() ) + result.droppedLines );
+        LOG_DEBUG << "Response id=" << run->responseId << " step index=" << index << " output: "
+                  << truncatedProcessLine( kept, MaxLoggedProcessLineChars ).toStdString();
+    };
+    const auto drain = [ process, state, keepLine ]( bool all ) {
+        state->pending += process->readAllStandardOutput();
+        for ( auto newline = state->pending.indexOf( '\n' ); newline >= 0;
+              newline = state->pending.indexOf( '\n' ) ) {
+            keepLine( state->pending.left( newline ) );
+            state->pending.remove( 0, newline + 1 );
+        }
+        if ( ( all && !state->pending.isEmpty() ) || state->pending.size() > MaxProcessLineBytes ) {
+            keepLine( state->pending );
+            state->pending.clear();
+        }
+    };
+    const auto complete = [ run, state, process, index, resultIndex, waits, proceed ](
+                              bool failed, int exitCode, const QString& reason ) {
+        if ( state->done ) {
+            return;
+        }
+        state->done = true;
+        process->deleteLater();
+        // The session is being destroyed (it kills its programs): nothing more for the run.
+        if ( run->session.isNull() ) {
+            return;
+        }
+        auto& result = run->processResults[ resultIndex ];
+        result.finished = true;
+        result.failed = failed;
+        result.exitCode = exitCode;
+        // The step's one journal entry: its line counts, its exit code and its last kept lines.
+        const QVariantMap data{ { QStringLiteral( "step" ), index },
+                                { QStringLiteral( "program" ), result.program },
+                                { QStringLiteral( "resolvedProgram" ), result.resolvedProgram },
+                                { QStringLiteral( "exitCode" ), exitCode },
+                                { QStringLiteral( "keptLines" ),
+                                  static_cast<int>( result.keptLines.size() ) },
+                                { QStringLiteral( "droppedLines" ), result.droppedLines },
+                                { QStringLiteral( "lastLines" ),
+                                  journaledProcessLines( result.keptLines ) } };
+        const auto lines = QStringLiteral( "%1 line(s) kept, %2 dropped" )
+                               .arg( QString::number( result.keptLines.size() ),
+                                     QString::number( result.droppedLines ) );
+        if ( failed ) {
+            LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
+                        << " program " << result.program.toStdString() << " failed: "
+                        << reason.toStdString() << "; " << lines.toStdString();
+            journalProcess( *run, QStringLiteral( "process_failed" ),
+                            QStringLiteral( "step %1 program %2 failed: %3; %4" )
+                                .arg( QString::number( index ), result.program, reason, lines ),
+                            data );
+        }
+        else {
+            LOG_INFO << "Response id=" << run->responseId << " step index=" << index
+                     << " program " << result.program.toStdString() << " exited; "
+                     << lines.toStdString();
+            journalProcess( *run, QStringLiteral( "process_exited" ),
+                            QStringLiteral( "step %1 program %2 exited with 0; %3" )
+                                .arg( QString::number( index ), result.program, lines ),
+                            data );
+        }
+        // A step that does not wait went on when its program started (or failed to start, which
+        // also gets here first).
+        if ( waits || !state->continued ) {
+            proceed( failed );
+        }
+    };
+
+    if ( spec.capture ) {
+        QObject::connect( process, &QProcess::readyReadStandardOutput, process,
+                          [ drain ]() { drain( false ); } );
+    }
+    QObject::connect( process, &QProcess::started, process,
+                      [ process, state, waits, proceed, timeoutMs = spec.timeoutMs ]() {
+                          if ( !waits ) {
+                              proceed( false );
+                              return;
+                          }
+                          // The timeout counts from the start.
+                          if ( timeoutMs > 0 ) {
+                              QTimer::singleShot( timeoutMs, Qt::PreciseTimer, process,
+                                                  [ process, state ]() {
+                                                      if ( !state->done
+                                                           && process->state()
+                                                                  != QProcess::NotRunning ) {
+                                                          state->timedOut = true;
+                                                          process->kill();
+                                                      }
+                                                  } );
+                          }
+                      } );
+    QObject::connect( process, &QProcess::finished, process,
+                      [ state, drain, complete, capture = spec.capture ](
+                          int exitCode, QProcess::ExitStatus status ) {
+                          if ( capture ) {
+                              drain( true );
+                          }
+                          const bool crashed = status == QProcess::CrashExit;
+                          const auto reason
+                              = state->timedOut ? QStringLiteral( "timed out (killed)" )
+                                : crashed       ? QStringLiteral( "crashed" )
+                                                : QStringLiteral( "exit code %1" ).arg( exitCode );
+                          complete( state->timedOut || crashed || exitCode != 0, exitCode,
+                                    reason );
+                      } );
+    // A program that fails to start emits only errorOccurred (no finished).
+    QObject::connect( process, &QProcess::errorOccurred, process,
+                      [ process, complete ]( QProcess::ProcessError error ) {
+                          if ( error == QProcess::FailedToStart ) {
+                              complete( true, -1, QStringLiteral( "failed to start: %1" )
+                                                      .arg( process->errorString() ) );
+                          }
+                      } );
+
+    LOG_INFO << "Response id=" << run->responseId << " step index=" << index
+             << " starting program " << spec.program.toStdString() << " as "
+             << resolved.toStdString() << " arguments=" << spec.arguments.size()
+             << " wait=" << waits;
+    journalProcess( *run, QStringLiteral( "process_started" ),
+                    QStringLiteral( "step %1 starts %2" ).arg( QString::number( index ),
+                                                               spec.program ),
+                    { { QStringLiteral( "step" ), index },
+                      { QStringLiteral( "program" ), spec.program },
+                      { QStringLiteral( "resolvedProgram" ), resolved },
+                      { QStringLiteral( "wait" ), waits } } );
+    process->start();
+    // The program's signals continue the run (or stop it), now or later.
+    return StepProgress::Deferred;
+}
+
 // Runs the steps from `index` on (its own delay already waited), then the finalization. Each
-// step starts only once the previous one's last send went out, its own delay after it: a saved
-// action whose initial delay or repeats send later continues the run from that last send, so the
-// steps reach the device in their order with their delays whatever the event loop's timing
-// (Codex reviews of #277). The whole run, finalization included, stops when the tab's context
-// changes, and, when it runs a pack's response or a pack action, when the packs change, so it
-// never sends part of a sequence. Steps that run now report a failure in `errorMessage` (and
-// stop); later ones log it.
+// step starts only once the previous one's last send went out (or its program exited, when it
+// waits), its own delay after it: a saved action whose initial delay or repeats send later
+// continues the run from that last send, so the steps reach the device in their order with their
+// delays whatever the event loop's timing (Codex reviews of #277). The whole run, finalization
+// included, stops when the tab's context changes, and, when it runs a pack's response or a pack
+// action, when the packs change, so it never sends part of a sequence. Steps that run now report
+// a failure in `errorMessage` (and stop); later ones log it.
 bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage )
 {
-    const auto count = static_cast<int>( run->actions.size() );
-    const auto stale = [ & ]() {
-        return !actionContextIsCurrent( run->session, run->generation, true )
-               || ( run->packWork && !run->packsUnchanged() );
-    };
+    const auto count = static_cast<int>( run->steps.size() );
     while ( index < count ) {
-        if ( stale() ) {
+        if ( run->stale() ) {
             LOG_WARNING << "Response id=" << run->responseId << " skipped step index=" << index
                         << " because its execution context changed";
             setError( errorMessage, QObject::tr( "Response cancelled after its session changed." ) );
             return false;
         }
-        LOG_DEBUG << "Response id=" << run->responseId << " sending step index=" << index;
-        QString sendError;
-        bool deferred = false;
         const auto next = index + 1;
-        if ( !sendActionDefinition( run->session, run->actions.at( index ),
-                                    ActionSendOrigin::Automatic, run->parameters.at( index ),
-                                    run->numbers.at( index ), &sendError, &deferred,
-                                    [ run, next ]() { continueResponseSteps( run, next ); },
-                                    [ run ]() {
-                                        return !run->packWork || run->packsUnchanged();
-                                    } ) ) {
-            LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
-                        << " failed: " << sendError.toStdString();
-            setError( errorMessage, sendError );
-            return false;
+        if ( run->steps.at( index ).process ) {
+            const auto progress = startProcessStep( run, index, errorMessage );
+            if ( progress == StepProgress::Failed ) {
+                return false;
+            }
+            if ( progress == StepProgress::Deferred ) {
+                return true;
+            }
         }
-        if ( deferred ) {
-            return true; // the step's last send continues the run
+        else {
+            LOG_DEBUG << "Response id=" << run->responseId << " sending step index=" << index;
+            const auto& step = run->steps.at( index );
+            QString sendError;
+            bool deferred = false;
+            if ( !sendActionDefinition( run->session, step.action, ActionSendOrigin::Automatic,
+                                        step.parameters, step.number, &sendError, &deferred,
+                                        [ run, next ]() { continueResponseSteps( run, next ); },
+                                        [ run ]() {
+                                            return !run->packWork || run->packsUnchanged();
+                                        } ) ) {
+                LOG_WARNING << "Response id=" << run->responseId << " step index=" << index
+                            << " failed: " << sendError.toStdString();
+                setError( errorMessage, sendError );
+                return false;
+            }
+            if ( deferred ) {
+                return true; // the step's last send continues the run
+            }
         }
         index = next;
-        if ( index < count && run->delays.at( index ) > 0 ) {
+        if ( index < count && run->steps.at( index ).delay > 0 ) {
             continueResponseSteps( run, index );
             return true;
         }
     }
-    if ( stale() ) {
+    if ( run->stale() ) {
         LOG_DEBUG << "Response id=" << run->responseId << " skipped stale finalization";
         return true;
     }
     run->finalize();
     return true;
 }
+
+// Whether a program an earlier run of this response started on this session still runs.
+bool responseProgramRunning( const StreamSession* session, int responseId )
+{
+    const auto processes = session->findChildren<QProcess*>( Qt::FindDirectChildrenOnly );
+    return std::any_of( processes.cbegin(), processes.cend(), [ responseId ]( const QProcess* process ) {
+        return process->property( ResponseIdProperty ).toInt() == responseId
+               && process->state() != QProcess::NotRunning;
+    } );
+}
 } // namespace
 
-bool executeResponseDefinition( StreamSession* session, const ResponseDefinition& requestedResponse,
-                                const QMap<QString, QString>& captures, QString* errorMessage )
+QMap<QString, QString> responseProcessPlaceholders( const ResponseDefinition& response,
+                                                    const QMap<QString, QString>& captures,
+                                                    const QString& lineText, const QString& port,
+                                                    const QString& tab, const QDateTime& time )
 {
+    // The matched text: the whole match of a regular expression or a wildcard; for a string
+    // match, the text in the line it matched (as the line spells it); for a hex match, the bytes
+    // it matched, as Latin-1 text (as a line without decoded text is read), never the hex itself.
+    QString matched = captures.value( QStringLiteral( "0" ) );
+    if ( !captures.contains( QStringLiteral( "0" ) ) ) {
+        if ( response.match.type == ResponseMatchType::HexString ) {
+            const auto decoded = decodeHexStringToBytes( response.match.value );
+            matched = decoded.ok ? QString::fromLatin1( decoded.bytes ) : QString();
+        }
+        else {
+            const auto at = response.match.type == ResponseMatchType::String
+                                ? lineText.indexOf( response.match.value, 0, Qt::CaseInsensitive )
+                                : -1;
+            matched = at >= 0 ? lineText.mid( at, response.match.value.size() )
+                              : response.match.value;
+        }
+    }
+    // A named capture of the same name wins: the user named it so.
+    auto values = captures;
+    const QMap<QString, QString> builtIns{
+        { QStringLiteral( "line" ), lineText },
+        { QStringLiteral( "match" ), matched },
+        { QStringLiteral( "port" ), port },
+        { QStringLiteral( "tab" ), tab },
+        { QStringLiteral( "timestamp" ), time.toString( Qt::ISODateWithMs ) }
+    };
+    for ( auto builtIn = builtIns.constBegin(); builtIn != builtIns.constEnd(); ++builtIn ) {
+        if ( !values.contains( builtIn.key() ) ) {
+            values.insert( builtIn.key(), builtIn.value() );
+        }
+    }
+    return values;
+}
+
+bool executeResponseDefinition( StreamSession* session, const ResponseDefinition& requestedResponse,
+                                const QMap<QString, QString>& captures, QString* errorMessage,
+                                const QString& lineText, bool* reported )
+{
+    if ( reported != nullptr ) {
+        *reported = false;
+    }
     const auto response = requestedResponse;
     if ( session == nullptr ) {
         LOG_WARNING << "Response id=" << response.id << " rejected because target session is null";
@@ -703,6 +1224,20 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         return ActionsManager::instance().packGeneration() == packGeneration;
     };
 
+    // #259b: while a program an earlier run started still runs, this match starts no run.
+    if ( response.response.skipIfRunning && responseProgramRunning( session, response.id ) ) {
+        LOG_INFO << "Response id=" << response.id
+                 << " skipped: a program an earlier run started still runs";
+        cilogg::diagnostics::ActivityJournal::record(
+            QStringLiteral( "response" ),
+            QStringLiteral( "Response %1 \"%2\" skipped on %3: its program still runs" )
+                .arg( QString::number( response.id ), response.name,
+                      session->sourceDisplayName() ),
+            { { QStringLiteral( "responseId" ), response.id },
+              { QStringLiteral( "outcome" ), QStringLiteral( "skipped_running" ) } } );
+        return true;
+    }
+
     cilogg::diagnostics::ActivityJournal::record(
         QStringLiteral( "response" ),
         QStringLiteral( "Response %1 \"%2\" fired on %3" )
@@ -710,32 +1245,90 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         { { QStringLiteral( "responseId" ), response.id },
           { QStringLiteral( "captureNames" ), QStringList( captures.keys() ) } } );
 
-    // Every step, saved action or inline (#259), in order; a legacy inline action not yet
-    // normalized into the steps is the first.
+    // #259b review round 6: a process step the safety rules refuse (kept by the parser so a save
+    // never loses it) means the response cannot run as its author meant: that step may be the
+    // guard its other steps depend on. None of its steps runs, earlier ones included, whatever
+    // "stop on failure" says and whatever its approval; logged once, as an unapproved response is.
+    if ( const auto refusal = responseProcessRefusal( response ); !refusal.isEmpty() ) {
+        if ( ActionsManager::instance().takeRefusedReport( response ) ) {
+            LOG_WARNING << "Response id=" << response.id
+                        << " not run: a process step is refused: " << refusal.toStdString();
+            cilogg::diagnostics::ActivityJournal::record(
+                QStringLiteral( "response" ),
+                QStringLiteral( "Response %1 \"%2\" not run: its %3" )
+                    .arg( QString::number( response.id ), response.name, refusal ),
+                { { QStringLiteral( "responseId" ), response.id },
+                  { QStringLiteral( "outcome" ), QStringLiteral( "process_refused" ) },
+                  { QStringLiteral( "refusal" ), refusal } } );
+        }
+        setError( errorMessage,
+                  QObject::tr( "The response was not run: a process step is refused (%1)" )
+                      .arg( refusal ) );
+        if ( reported != nullptr ) {
+            *reported = true;
+        }
+        return false;
+    }
+
+    // Every step, saved action, inline (#259) or process (#259b), in order; a legacy inline
+    // action not yet normalized into the steps is the first.
     const auto steps = effectiveResponseSteps( response.response );
-    QVector<ActionDefinition> linkedActions;
-    QVector<int> linkedDelays;
-    QVector<QVariantMap> linkedParameters;
+    QVector<ResponseRunStep> runSteps;
+    runSteps.reserve( steps.size() );
     // The step number scripts see (the action's send event): a saved action's place among the
     // saved actions, as before steps had kinds, and -1 for an inline step, as for the inline
     // action, so scripts keep seeing the same numbers for the same responses (#259).
-    QVector<int> linkedNumbers;
     int savedActions = 0;
-    linkedNumbers.reserve( steps.size() );
-    linkedActions.reserve( steps.size() );
-    linkedDelays.reserve( steps.size() );
-    linkedParameters.reserve( steps.size() );
+    bool startsPrograms = false;
+    QMap<QString, QString> placeholders;
     for ( const auto& step : steps ) {
+        ResponseRunStep runStep;
+        runStep.delay = qMax( 0, step.delayMs );
+        if ( step.isProcess() ) {
+            if ( !startsPrograms ) {
+                const auto tab = QFileInfo( session->filePath() ).fileName();
+                placeholders = responseProcessPlaceholders(
+                    response, captures, lineText, session->sourceDisplayName(),
+                    tab.isEmpty() ? session->sourceDisplayName() : tab,
+                    QDateTime::currentDateTime() );
+            }
+            startsPrograms = true;
+            // Each argument stays one argument, whatever its placeholders hold. The program and
+            // the working directory are taken as written, never resolved: the log may not choose
+            // what runs (independent review of #259b). A step that may not run as written (it
+            // was not validated, or is cmd.exe / a batch file with placeholder arguments) fails
+            // when it is reached, starting nothing.
+            QStringList missing;
+            runStep.process = true;
+            runStep.spec = step.process;
+            runStep.refusal = responseProcessStepRefusal( step.process );
+            runStep.placeholderArguments
+                = std::any_of( step.process.arguments.cbegin(), step.process.arguments.cend(),
+                               responseProcessTextHasPlaceholder );
+            runStep.spec.arguments.clear();
+            for ( const auto& argument : step.process.arguments ) {
+                runStep.spec.arguments.append(
+                    resolveResponseProcessText( argument, placeholders, &missing ) );
+            }
+            if ( !missing.isEmpty() ) {
+                LOG_WARNING << "Response id=" << response.id
+                            << " process step has unknown placeholder(s): "
+                            << missing.join( ", " ).toStdString();
+                setError( errorMessage,
+                          QObject::tr( "Response process step is missing placeholder(s): %1." )
+                              .arg( missing.join( QStringLiteral( ", " ) ) ) );
+                return false;
+            }
+            runSteps.push_back( runStep );
+            continue;
+        }
         if ( step.isInline() ) {
             // Sent as the inline action always was: an action of the response's name, with the
             // match's captures substituted.
-            ActionDefinition inlineAction;
-            inlineAction.name = response.name;
-            inlineAction.sequence = step.inlineAction;
-            linkedActions.push_back( inlineAction );
-            linkedDelays.push_back( qMax( 0, step.delayMs ) );
-            linkedParameters.push_back( capturesToParameters( captures ) );
-            linkedNumbers.push_back( -1 );
+            runStep.action.name = response.name;
+            runStep.action.sequence = step.inlineAction;
+            runStep.parameters = capturesToParameters( captures );
+            runSteps.push_back( runStep );
             continue;
         }
         const auto* action = ActionsManager::instance().findActionById( step.actionId );
@@ -745,16 +1338,45 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
             setError( errorMessage, QObject::tr( "Unknown action id %1." ).arg( step.actionId ) );
             return false;
         }
-        linkedActions.push_back( *action );
-        linkedDelays.push_back( qMax( 0, step.delayMs ) );
+        runStep.action = *action;
         const auto parameters = responseStepParameters( step, *action, captures, errorMessage );
         if ( !parameters ) {
             LOG_WARNING << "Response id=" << response.id
                         << " failed to resolve response-step parameter bindings";
             return false;
         }
-        linkedParameters.push_back( *parameters );
-        linkedNumbers.push_back( savedActions++ );
+        runStep.parameters = *parameters;
+        runStep.number = savedActions++;
+        runSteps.push_back( runStep );
+    }
+
+    // A response starts programs only once the user approved them (#259b): a user's response in
+    // Edit Response or with approve_processes, a pack's when its pack was trusted. Without the
+    // approval it runs none of its steps.
+    if ( startsPrograms && !ActionsManager::instance().processesApproved( response ) ) {
+        const auto programs = responseProcessPrograms( response );
+        // Logged once per response (as it is now), not on every line it matches, until its
+        // approval changes or the configuration is loaded again (independent review of #259b).
+        if ( ActionsManager::instance().takeUnapprovedReport( response ) ) {
+            LOG_WARNING << "Response id=" << response.id
+                        << " not run: its programs are not approved: "
+                        << programs.join( ", " ).toStdString();
+            cilogg::diagnostics::ActivityJournal::record(
+                QStringLiteral( "response" ),
+                QStringLiteral( "Response %1 \"%2\" not run: its programs (%3) are not approved" )
+                    .arg( QString::number( response.id ), response.name,
+                          programs.join( QStringLiteral( ", " ) ) ),
+                { { QStringLiteral( "responseId" ), response.id },
+                  { QStringLiteral( "outcome" ), QStringLiteral( "process_not_approved" ) },
+                  { QStringLiteral( "programs" ), programs } } );
+        }
+        setError( errorMessage,
+                  QObject::tr( "The response's programs are not approved: %1." )
+                      .arg( programs.join( QStringLiteral( ", " ) ) ) );
+        if ( reported != nullptr ) {
+            *reported = true;
+        }
+        return false;
     }
 
     // Sending starts only once every step can run: a response that cannot run all of it (a step
@@ -764,16 +1386,21 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
     run->session = safeSession;
     run->generation = generation;
     run->responseId = response.id;
+    run->responseName = response.name;
     run->packResponse = packResponse;
     run->packsUnchanged = packsUnchanged;
-    run->actions = std::move( linkedActions );
-    run->delays = std::move( linkedDelays );
-    run->parameters = std::move( linkedParameters );
-    run->numbers = std::move( linkedNumbers );
+    run->steps = std::move( runSteps );
+    if ( startsPrograms ) {
+        run->firedResponse = response;
+        run->processFingerprint = responseProcessFingerprint( response );
+        const auto* listed = ActionsManager::instance().findResponseById( response.id );
+        run->listedResponse = listed != nullptr
+                              && responseProcessFingerprint( *listed ) == run->processFingerprint;
+    }
     run->packWork = packResponse
-                    || std::any_of( run->actions.cbegin(), run->actions.cend(),
-                                    []( const ActionDefinition& action ) {
-                                        return action.id >= PackItemIdBase;
+                    || std::any_of( run->steps.cbegin(), run->steps.cend(),
+                                    []( const ResponseRunStep& step ) {
+                                        return !step.process && step.action.id >= PackItemIdBase;
                                     } );
     run->finalize = [ safeSession, response, captures, generation, packResponse,
                       packsUnchanged ]() {
@@ -813,7 +1440,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
 
     // The steps that have no wait run now (a failure is the caller's error); the rest, and the
     // finalization, follow one after the other.
-    const auto firstWait = run->delays.isEmpty() ? 0 : run->delays.first();
+    const auto firstWait = run->steps.isEmpty() ? 0 : run->steps.first().delay;
     if ( firstWait > 0 ) {
         QTimer::singleShot( firstWait, Qt::PreciseTimer, safeSession.data(),
                             [ run ]() { runResponseSteps( run, 0, nullptr ); } );

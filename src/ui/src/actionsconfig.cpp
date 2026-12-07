@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -14,6 +15,7 @@
 #include "actionexpression.h"
 #include "log.h"
 #include "previewdecodeutils.h"
+#include "processstepsafety.h"
 
 namespace {
 ActionSequenceType parseSequenceType( const QString& text, bool* ok )
@@ -82,25 +84,57 @@ void setError( QString* errorMessage, const QString& message )
     }
 }
 
+// A process step's fields (#259b), every one written, so equal steps serialize the same.
+void processStepToVariantMap( const ResponseProcessStep& process, QVariantMap* map )
+{
+    map->insert( QStringLiteral( "program" ), process.program );
+    map->insert( QStringLiteral( "arguments" ), process.arguments );
+    map->insert( QStringLiteral( "working_directory" ), process.workingDirectory );
+    map->insert( QStringLiteral( "wait" ), process.wait );
+    map->insert( QStringLiteral( "timeout_ms" ), process.timeoutMs );
+    map->insert( QStringLiteral( "capture" ), process.capture );
+    map->insert( QStringLiteral( "capture_stderr" ), process.captureStderr );
+    map->insert( QStringLiteral( "filter" ),
+                 QVariantMap{ { QStringLiteral( "pattern" ), process.filter.pattern },
+                              { QStringLiteral( "invert" ), process.filter.invert },
+                              { QStringLiteral( "case_insensitive" ),
+                                process.filter.caseInsensitive },
+                              { QStringLiteral( "group" ), process.filter.group } } );
+    map->insert( QStringLiteral( "stop_on_failure" ), process.stopOnFailure );
+}
+
+// A process step map, read by the actions file's own reader (#259b review round 7) on its JSON
+// form, so a definition map decodes a step exactly as a file load does: the same fields, the
+// same defaults and the same source. QJsonObject::fromVariantMap keeps the types a map holds (an
+// int becomes a JSON number, which a timeout takes; a string stays a string, which a flag does
+// not take). Each problem is added to `problems`.
+ResponseProcessStep processStepFromVariantMap( const QVariantMap& map, QStringList* problems,
+                                               const QString& context )
+{
+    ResponseProcessStep process;
+    readResponseProcessStep( QJsonObject::fromVariantMap( map ), &process, problems, context );
+    return process;
+}
+
 void normalizeResponseAction( ResponseActionDefinition* responseAction )
 {
     if ( responseAction == nullptr ) {
         return;
     }
 
-    // A step that names a pack action stays while no enabled pack has it (E16c3); an inline step
-    // runs no action, so it has no action id to lose.
+    // A step that names a pack action stays while no enabled pack has it (E16c3); an inline or a
+    // process step runs no action, so it has no action id to lose.
     responseAction->steps.erase(
         std::remove_if( responseAction->steps.begin(), responseAction->steps.end(),
                         []( const ResponseActionStep& step ) {
-                            return !step.isInline() && step.actionId < 0
+                            return step.runsAction() && step.actionId < 0
                                    && step.packAction.isEmpty();
                         } ),
         responseAction->steps.end() );
 
     const auto hasActionStep
         = std::any_of( responseAction->steps.cbegin(), responseAction->steps.cend(),
-                       []( const ResponseActionStep& step ) { return !step.isInline(); } );
+                       []( const ResponseActionStep& step ) { return step.runsAction(); } );
     if ( !hasActionStep && responseAction->hasActionId && responseAction->actionId >= 0 ) {
         responseAction->steps.push_back( { responseAction->actionId, 0 } );
     }
@@ -113,13 +147,16 @@ void normalizeResponseAction( ResponseActionDefinition* responseAction )
 
     // Each kind keeps only what it uses, so two equal responses compare and serialize the same.
     for ( auto& step : responseAction->steps ) {
-        if ( step.isInline() ) {
+        if ( !step.runsAction() ) {
             step.actionId = -1;
             step.parameters.clear();
             step.packAction.clear();
         }
-        else {
+        if ( !step.isInline() ) {
             step.inlineAction = {};
+        }
+        if ( !step.isProcess() ) {
+            step.process = {};
         }
     }
 
@@ -1164,6 +1201,210 @@ bool validateResponseInlineStep( const QString& name, const ActionSequence& sequ
     return validateActionDefinition( inlineAction, errorMessage );
 }
 
+bool validateResponseProcessStep( const ResponseProcessStep& process, QString* errorMessage )
+{
+    if ( process.program.trimmed().isEmpty() ) {
+        setError( errorMessage, QStringLiteral( "Response process step needs a program." ) );
+        return false;
+    }
+    if ( process.timeoutMs < 0 ) {
+        setError( errorMessage,
+                  QStringLiteral( "Response process step timeout must be non-negative." ) );
+        return false;
+    }
+    if ( const auto refusal = responseProcessStepRefusal( process ); !refusal.isEmpty() ) {
+        setError( errorMessage, refusal );
+        return false;
+    }
+    if ( !process.filter.pattern.isEmpty() ) {
+        const QRegularExpression regex( process.filter.pattern );
+        if ( !regex.isValid() ) {
+            setError( errorMessage,
+                      QStringLiteral( "Response process step filter is not a valid regular "
+                                      "expression: %1" )
+                          .arg( regex.errorString() ) );
+            return false;
+        }
+    }
+    return true;
+}
+
+bool responseProcessTextHasPlaceholder( const QString& text )
+{
+    return cilogg::plugins::processstep::hasPlaceholder( text );
+}
+
+bool responseProcessProgramParsesOwnArguments( const QString& program )
+{
+    return cilogg::plugins::processstep::parsesOwnArguments( program );
+}
+
+QString responseProcessStepRefusal( const ResponseProcessStep& process )
+{
+    // Independent review of #259b (rounds 1 and 2): the approval covers the step as written, so
+    // what runs must not come from the log. One rule, shared with the pack check.
+    using cilogg::plugins::processstep::Refusal;
+    // Review round 6: a step without a program (the parser keeps one) runs nothing at all.
+    if ( process.program.trimmed().isEmpty() ) {
+        return QStringLiteral( "Response process step needs a program." );
+    }
+    switch ( cilogg::plugins::processstep::refusal( process.program, process.workingDirectory,
+                                                    process.arguments ) ) {
+    case Refusal::None:
+        return {};
+    case Refusal::ProgramPlaceholder:
+        return QStringLiteral( "Response process step program may not hold a placeholder (${...})." );
+    case Refusal::ProgramControlCharacter:
+        // Review round 4: Windows ends the program at a tab as at a space (and the command line
+        // at a NUL), so "run.bat<TAB>x" would run run.bat.
+        return QStringLiteral( "Response process step program may not hold a control character, an "
+                               "invisible format character or whitespace other than a plain space "
+                               "(a tab, a line break, a non-breaking space, ...)." );
+    case Refusal::ProgramQuoted:
+        return QStringLiteral( "Response process step program may not hold quotes: remove the "
+                               "quotes around the program path (CILogg quotes it itself)." );
+    case Refusal::ProgramColon:
+        // Review round 3: "notes.txt:run.bat" names an NTFS stream, not the file notes.txt.
+        return QStringLiteral( "Response process step program may hold a colon only after its "
+                               "drive letter (C:\\...): a file stream (file.txt:run.bat) is not a "
+                               "program." );
+    case Refusal::ProgramShape:
+        // Review round 5: Windows drops trailing dots and spaces and folds "." and "..", so
+        // "C:\x\run.bat\." would run run.bat while its file name reads as empty.
+        return QStringLiteral( "Response process step program must be a plain path: it may not end "
+                               "in \\, / or a \".\" or \"..\" part, hold an empty part, or a part "
+                               "that ends in a dot or a space other than a \".\" or \"..\" folder "
+                               "(Windows changes such a path before it runs it)." );
+    case Refusal::WorkingDirectoryPlaceholder:
+        return QStringLiteral(
+            "Response process step working directory may not hold a placeholder (${...})." );
+    case Refusal::WorkingDirectoryControlCharacter:
+        return QStringLiteral( "Response process step working directory may not hold a control "
+                               "character, an invisible format character or whitespace other "
+                               "than a plain space (a tab, a line break, a non-breaking space, "
+                               "...)." );
+    case Refusal::InterpreterArgumentPlaceholder:
+        // cmd.exe reads its command line by rules of its own that QProcess does not quote for: a
+        // placeholder's text (" & calc & ", %VAR%) could run other commands.
+        return QStringLiteral( "Response process step runs cmd.exe or a batch file (.bat or .cmd), "
+                               "whose arguments may not hold a placeholder (${...})." );
+    }
+    return {};
+}
+
+QString responseProcessRefusal( const ResponseDefinition& response )
+{
+    const auto steps = effectiveResponseSteps( response.response );
+    for ( qsizetype index = 0; index < steps.size(); ++index ) {
+        const auto& step = steps.at( index );
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        if ( const auto refusal = responseProcessStepRefusal( step.process ); !refusal.isEmpty() ) {
+            return QStringLiteral( "step %1 (%2): %3" )
+                .arg( QString::number( index + 1 ), responseProcessShownPath( step.process.program ),
+                      refusal );
+        }
+    }
+    return {};
+}
+
+void keepResponseProcessStepSource( ResponseProcessStep* process, const QVariantMap& source )
+{
+    process->source = source;
+    process->sourceFields.clear();
+    processStepToVariantMap( *process, &process->sourceFields );
+}
+
+void carryResponseProcessStepSource( ResponseProcessStep* edited,
+                                     const ResponseProcessStep& original )
+{
+    if ( original.source.isEmpty() ) {
+        return;
+    }
+    QVariantMap fields;
+    processStepToVariantMap( *edited, &fields );
+    if ( fields == original.sourceFields ) {
+        edited->source = original.source;
+        edited->sourceFields = original.sourceFields;
+    }
+}
+
+QRegularExpression responseProcessFilterRegex( const ResponseProcessFilter& filter )
+{
+    return QRegularExpression( filter.pattern, filter.caseInsensitive
+                                                   ? QRegularExpression::CaseInsensitiveOption
+                                                   : QRegularExpression::NoPatternOption );
+}
+
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter, const QString& line,
+                                 QString* kept )
+{
+    return responseProcessFilterKeeps( filter, responseProcessFilterRegex( filter ), line, kept );
+}
+
+bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
+                                 const QRegularExpression& regex, const QString& line,
+                                 QString* kept )
+{
+    if ( filter.pattern.isEmpty() ) {
+        if ( kept != nullptr ) {
+            *kept = line;
+        }
+        return true;
+    }
+    const auto match = regex.match( line );
+    // An inverted filter keeps the lines it does not match, so there is no group to take.
+    if ( filter.invert ) {
+        if ( match.hasMatch() ) {
+            return false;
+        }
+        if ( kept != nullptr ) {
+            *kept = line;
+        }
+        return true;
+    }
+    if ( !match.hasMatch() ) {
+        return false;
+    }
+    if ( kept != nullptr ) {
+        const auto group = filter.group.trimmed();
+        bool numbered = false;
+        const auto number = group.toInt( &numbered );
+        *kept = group.isEmpty() ? line
+                : numbered      ? match.captured( number )
+                                : match.captured( group );
+    }
+    return true;
+}
+
+QString resolveResponseProcessText( const QString& text, const QMap<QString, QString>& values,
+                                    QStringList* missing )
+{
+    static const QRegularExpression placeholder( QStringLiteral( R"(\$\{([^}]+)\})" ) );
+    QString result;
+    qsizetype cursor = 0;
+    auto match = placeholder.match( text );
+    while ( match.hasMatch() ) {
+        result += text.mid( cursor, match.capturedStart() - cursor );
+        const auto key = match.captured( 1 ).trimmed();
+        const auto value = values.constFind( key );
+        if ( value == values.constEnd() ) {
+            if ( missing != nullptr && !missing->contains( key ) ) {
+                missing->push_back( key );
+            }
+            result += match.captured( 0 );
+        }
+        else {
+            result += value.value();
+        }
+        cursor = match.capturedEnd();
+        match = placeholder.match( text, cursor );
+    }
+    result += text.mid( cursor );
+    return result;
+}
+
 bool validateResponseDefinition( const ResponseDefinition& response, QString* errorMessage )
 {
     if ( response.name.trimmed().isEmpty() ) {
@@ -1188,7 +1429,7 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
     for ( const auto& step : steps ) {
         // A step that names a configuration pack's action no enabled pack has runs nothing
         // (E16c3); the actions manager says which.
-        if ( !step.isInline() && step.actionId < 0 && step.packAction.isEmpty() ) {
+        if ( step.runsAction() && step.actionId < 0 && step.packAction.isEmpty() ) {
             setError( errorMessage, QStringLiteral( "Response linked action id is invalid." ) );
             return false;
         }
@@ -1201,6 +1442,9 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
             if ( !validateResponseInlineStep( response.name, step.inlineAction, errorMessage ) ) {
                 return false;
             }
+        }
+        if ( step.isProcess() && !validateResponseProcessStep( step.process, errorMessage ) ) {
+            return false;
         }
     }
 
@@ -1237,18 +1481,33 @@ void normalizeResponseDefinitions( QVector<ResponseDefinition>* responses )
 
 QString responseStepKindToString( ResponseStepKind kind )
 {
-    return kind == ResponseStepKind::Inline ? QStringLiteral( "inline" )
-                                            : QStringLiteral( "action" );
+    switch ( kind ) {
+    case ResponseStepKind::Inline:
+        return QStringLiteral( "inline" );
+    case ResponseStepKind::Process:
+        return QStringLiteral( "process" );
+    case ResponseStepKind::Action:
+        break;
+    }
+    return QStringLiteral( "action" );
 }
 
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
 {
     const auto normalized = text.trimmed().toLower();
-    const bool inlineKind = normalized == QLatin1String( "inline" );
     if ( ok != nullptr ) {
-        *ok = inlineKind || normalized == QLatin1String( "action" );
+        *ok = true;
     }
-    return inlineKind ? ResponseStepKind::Inline : ResponseStepKind::Action;
+    if ( normalized == QLatin1String( "inline" ) ) {
+        return ResponseStepKind::Inline;
+    }
+    if ( normalized == QLatin1String( "process" ) ) {
+        return ResponseStepKind::Process;
+    }
+    if ( ok != nullptr ) {
+        *ok = normalized == QLatin1String( "action" );
+    }
+    return ResponseStepKind::Action;
 }
 
 QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefinition& response )
@@ -1273,21 +1532,179 @@ void syncResponseActionId( ResponseActionDefinition* response )
     }
     const auto first
         = std::find_if( response->steps.cbegin(), response->steps.cend(),
-                        []( const ResponseActionStep& step ) { return !step.isInline(); } );
+                        []( const ResponseActionStep& step ) { return step.runsAction(); } );
     response->hasActionId = first != response->steps.cend();
     response->actionId = response->hasActionId ? first->actionId : -1;
 }
 
 bool responseNeedsStepKinds( const ResponseDefinition& response )
 {
+    if ( response.response.skipIfRunning ) {
+        return true;
+    }
     const auto steps = effectiveResponseSteps( response.response );
     for ( qsizetype index = 0; index < steps.size(); ++index ) {
         const auto& step = steps.at( index );
-        if ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) {
+        if ( step.isProcess() || ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) ) {
             return true;
         }
     }
     return false;
+}
+
+QStringList responseProcessPrograms( const ResponseDefinition& response )
+{
+    QStringList programs;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( step.isProcess() ) {
+            programs.append( step.process.program );
+        }
+    }
+    return programs;
+}
+
+namespace {
+// A code point a question shows escaped: a control or formatting character (a line break, a tab,
+// a right-to-left override, a tag character such as U+E0041), a line or paragraph separator, or
+// half of a surrogate pair without its other half.
+bool shownEscaped( char32_t codePoint )
+{
+    switch ( QChar::category( codePoint ) ) {
+    case QChar::Other_Control:
+    case QChar::Other_Format:
+    case QChar::Other_Surrogate:
+    case QChar::Separator_Line:
+    case QChar::Separator_Paragraph:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Calls `visit( codePoint, units )` for each code point of `text`, a surrogate pair decoded into
+// one (#259b review round 5, as processstep::holdsControlCharacter reads it), with the UTF-16
+// units it spans; a lone surrogate is a code point of its own.
+template <typename Visit>
+void forEachCodePoint( const QString& text, Visit&& visit )
+{
+    for ( qsizetype index = 0; index < text.size(); ++index ) {
+        const auto unit = text.at( index );
+        if ( unit.isHighSurrogate() && index + 1 < text.size()
+             && text.at( index + 1 ).isLowSurrogate() ) {
+            visit( QChar::surrogateToUcs4( unit, text.at( index + 1 ) ),
+                   QStringView( text ).mid( index, 2 ) );
+            ++index;
+        }
+        else {
+            visit( static_cast<char32_t>( unit.unicode() ), QStringView( text ).mid( index, 1 ) );
+        }
+    }
+}
+
+// `codePoint` spelled out: \xHH up to U+00FF, \uHHHH in the BMP, \UHHHHHHHH above it.
+QString escapedCodePoint( char32_t codePoint )
+{
+    const auto code = static_cast<uint>( codePoint );
+    const auto digits = QString::number( code, 16 ).toUpper();
+    if ( code <= 0xFFu ) {
+        return QStringLiteral( "\\x" ) + digits.rightJustified( 2, QLatin1Char( '0' ) );
+    }
+    if ( code <= 0xFFFFu ) {
+        return QStringLiteral( "\\u" ) + digits.rightJustified( 4, QLatin1Char( '0' ) );
+    }
+    return QStringLiteral( "\\U" ) + digits.rightJustified( 8, QLatin1Char( '0' ) );
+}
+} // namespace
+
+QString responseProcessQuotedText( const QString& text )
+{
+    QString shown;
+    shown.reserve( text.size() + 2 );
+    shown += QLatin1Char( '"' );
+    forEachCodePoint( text, [ &shown ]( char32_t codePoint, QStringView units ) {
+        if ( codePoint == U'\\' || codePoint == U'"' ) {
+            shown += QLatin1Char( '\\' );
+            shown += units;
+        }
+        else if ( codePoint == U'\n' ) {
+            shown += QLatin1String( "\\n" );
+        }
+        else if ( codePoint == U'\r' ) {
+            shown += QLatin1String( "\\r" );
+        }
+        else if ( codePoint == U'\t' ) {
+            shown += QLatin1String( "\\t" );
+        }
+        else if ( shownEscaped( codePoint ) ) {
+            shown += escapedCodePoint( codePoint );
+        }
+        else {
+            shown += units;
+        }
+    } );
+    shown += QLatin1Char( '"' );
+    return shown;
+}
+
+QString responseProcessShownPath( const QString& path )
+{
+    bool plain = true;
+    forEachCodePoint( path, [ &plain ]( char32_t codePoint, QStringView ) {
+        if ( codePoint == U'"' || shownEscaped( codePoint ) ) {
+            plain = false;
+        }
+    } );
+    return plain ? path : responseProcessQuotedText( path );
+}
+
+QStringList responseProcessCommands( const ResponseDefinition& response )
+{
+    QStringList commands;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        // Each argument quoted and escaped (#259b review round 3), so the user sees where one
+        // ends and the next starts, and a line break or a quote in one cannot pass for another
+        // argument or another line of the question.
+        auto command = responseProcessShownPath( step.process.program );
+        for ( const auto& argument : step.process.arguments ) {
+            command += QLatin1Char( ' ' ) + responseProcessQuotedText( argument );
+        }
+        if ( !step.process.workingDirectory.isEmpty() ) {
+            command += QStringLiteral( " (in %1)" )
+                           .arg( responseProcessShownPath( step.process.workingDirectory ) );
+        }
+        commands.append( command );
+    }
+    return commands;
+}
+
+QString responseProcessFingerprint( const ResponseDefinition& response )
+{
+    // Each part is length-prefixed, so no two different step lists hash the same text.
+    QByteArray text;
+    const auto add = [ &text ]( const QString& part ) {
+        const auto bytes = part.toUtf8();
+        text += QByteArray::number( bytes.size() ) + ':' + bytes;
+    };
+    bool any = false;
+    for ( const auto& step : effectiveResponseSteps( response.response ) ) {
+        if ( !step.isProcess() ) {
+            continue;
+        }
+        any = true;
+        add( QStringLiteral( "step" ) );
+        add( step.process.program );
+        add( QString::number( step.process.arguments.size() ) );
+        for ( const auto& argument : step.process.arguments ) {
+            add( argument );
+        }
+        add( step.process.workingDirectory );
+    }
+    return any ? QString::fromLatin1(
+                     QCryptographicHash::hash( text, QCryptographicHash::Sha256 ).toHex() )
+               : QString{};
 }
 
 int actionsFileVersionFor( const QVector<ResponseDefinition>& responses )
@@ -1398,13 +1815,13 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
         legacyInline = allSteps.front().inlineAction;
         allSteps.removeFirst();
     }
-    const bool hasInlineStep
+    const bool hasOtherStep
         = hasLegacyInline
           || std::any_of( allSteps.cbegin(), allSteps.cend(),
-                          []( const ResponseActionStep& step ) { return step.isInline(); } );
+                          []( const ResponseActionStep& step ) { return !step.runsAction(); } );
 
     QVariantMap responseAction;
-    if ( response.response.hasActionId && !hasInlineStep ) {
+    if ( response.response.hasActionId && !hasOtherStep ) {
         responseAction.insert( QStringLiteral( "action_id" ), response.response.actionId );
     }
     QVariantList steps;
@@ -1416,6 +1833,23 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
         stepMap.insert( QStringLiteral( "delay_ms" ), step.delayMs );
         if ( step.isInline() ) {
             stepMap.insert( QStringLiteral( "action" ), sequenceMap( step.inlineAction ) );
+            steps.push_back( stepMap );
+            continue;
+        }
+        if ( step.isProcess() ) {
+            // Review round 6: a step kept as it was read (refused, without a program, or with
+            // fields this CILogg does not know) is written back as it was while it is unchanged.
+            QVariantMap fields;
+            processStepToVariantMap( step.process, &fields );
+            if ( !step.process.source.isEmpty() && fields == step.process.sourceFields ) {
+                auto kept = step.process.source;
+                if ( kept.value( QStringLiteral( "delay_ms" ), 0 ).toInt() != step.delayMs ) {
+                    kept.insert( QStringLiteral( "delay_ms" ), step.delayMs );
+                }
+                steps.push_back( kept );
+                continue;
+            }
+            stepMap.insert( fields );
             steps.push_back( stepMap );
             continue;
         }
@@ -1435,6 +1869,11 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     responseAction.insert( QStringLiteral( "snapshot" ), response.response.snapshot );
     responseAction.insert( QStringLiteral( "stop_communication" ),
                            response.response.stopCommunication );
+    // Only when set: older CILogg warns about a key it does not know (a pack takes that as an
+    // error), and a response without it is written as before.
+    if ( response.response.skipIfRunning ) {
+        responseAction.insert( QStringLiteral( "skip_if_running" ), true );
+    }
     if ( hasLegacyInline ) {
         responseAction.insert( QStringLiteral( "action" ), sequenceMap( legacyInline ) );
     }
@@ -1590,8 +2029,12 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
               .toBool();
     response.response.actionId = responseAction.value( QStringLiteral( "action_id" ), -1 ).toInt();
     const auto stepsList = responseAction.value( QStringLiteral( "steps" ) ).toList();
-    for ( const auto& stepValue : stepsList ) {
-        const auto stepMap = stepValue.toMap();
+    // Review round 7: a process step's problems (a property this CILogg does not know, one of
+    // the wrong type) refuse the definition, each named: an interactive input is not saved with
+    // content the fields would drop or change.
+    QStringList stepProblems;
+    for ( qsizetype stepIndex = 0; stepIndex < stepsList.size(); ++stepIndex ) {
+        const auto stepMap = stepsList.at( stepIndex ).toMap();
         ResponseActionStep step;
         // A step without a kind runs a saved action, as before step kinds (#259).
         bool kindOk = true;
@@ -1614,6 +2057,11 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
                           QStringLiteral( "Invalid response inline step action type." ) );
             }
         }
+        else if ( step.isProcess() ) {
+            step.process = processStepFromVariantMap(
+                stepMap, &stepProblems,
+                QStringLiteral( "step %1" ).arg( QString::number( stepIndex + 1 ) ) );
+        }
         else {
             step.actionId = stepMap.value( QStringLiteral( "action_id" ), -1 ).toInt();
             step.parameters = stepMap.value( QStringLiteral( "parameters" ) ).toMap();
@@ -1631,6 +2079,18 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     response.response.snapshot = responseAction.value( QStringLiteral( "snapshot" ), false ).toBool();
     response.response.stopCommunication
         = responseAction.value( QStringLiteral( "stop_communication" ), false ).toBool();
+    // Review round 8: skip_if_running is taken only as true or false, as the actions file and the
+    // pack check take it; anything else is refused, not coerced.
+    if ( responseAction.contains( QStringLiteral( "skip_if_running" ) ) ) {
+        const auto skipValue = responseAction.value( QStringLiteral( "skip_if_running" ) );
+        if ( skipValue.typeId() == QMetaType::Bool ) {
+            response.response.skipIfRunning = skipValue.toBool();
+        }
+        else {
+            stepProblems.push_back(
+                QStringLiteral( "Invalid skip_if_running (it must be true or false)." ) );
+        }
+    }
 
     const auto inlineActionMap = responseAction.value( QStringLiteral( "action" ) ).toMap();
     if ( !inlineActionMap.isEmpty() ) {
@@ -1649,6 +2109,10 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
     QString validationError;
     if ( !validateResponseDefinition( response, &validationError ) ) {
         setError( errorMessage, validationError );
+    }
+    // Last, so the field that is wrong is what the caller reports.
+    if ( !stepProblems.isEmpty() ) {
+        setError( errorMessage, stepProblems.join( QLatin1Char( ' ' ) ) );
     }
 
     return response;

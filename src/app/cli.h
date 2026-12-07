@@ -1634,6 +1634,12 @@ private:
         const QCommandLineOption jsonFileOption( QStringLiteral( "json-file" ),
                                                  QStringLiteral( "Path to a JSON object payload." ),
                                                  QStringLiteral( "path" ) );
+        // #259b: approves the programs a created or updated response's process steps start.
+        const QCommandLineOption approveProcessesOption(
+            QStringLiteral( "approve-processes" ),
+            QStringLiteral( "create_response/update_response: allow the programs the response's "
+                            "process steps start (else it runs none of its steps until they are "
+                            "approved)." ) );
         const QCommandLineOption paramsJsonFileOption(
             QStringLiteral( "params-json-file" ),
             QStringLiteral( "JSON object containing send_action parameter values." ),
@@ -1865,6 +1871,7 @@ private:
         parser.addOption( idOption );
         parser.addOption( nameOption );
         parser.addOption( jsonFileOption );
+        parser.addOption( approveProcessesOption );
         parser.addOption( paramsJsonFileOption );
         parser.addOption( timeoutMsOption );
         parser.addOption( waitOption );
@@ -3135,6 +3142,17 @@ private:
                 return result;
             }
             request.definitionPayload = *payload;
+        }
+
+        if ( parser.isSet( approveProcessesOption ) ) {
+            if ( *action != CommanderAction::CreateResponse
+                 && *action != CommanderAction::UpdateResponse ) {
+                result.output_message = formatParserError(
+                    parser, QStringLiteral( "--approve-processes is only valid for "
+                                            "create_response and update_response." ) );
+                return result;
+            }
+            request.definitionPayload.insert( QStringLiteral( "approve_processes" ), true );
         }
 
         if ( parser.isSet( paramsJsonFileOption ) ) {

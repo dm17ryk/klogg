@@ -125,6 +125,153 @@ delay. A response whose only inline step is that first step is still written in 
 an actions file of `version` 4 that older CILogg reads; a file with any other inline step is written
 as `version` 5.
 
+A step can also **Run program** (`"kind": "process"`, `version` 5): it starts a program directly,
+never through a shell (unless the program is one), with its arguments as a list:
+
+```json
+{"kind": "process", "program": "C:/Tools/notify.exe", "arguments": ["${port}", "got ${1}"],
+ "working_directory": "", "wait": true, "timeout_ms": 30000, "capture": true,
+ "capture_stderr": false, "filter": {"pattern": "^OK (\\d+)", "invert": false,
+ "case_insensitive": false, "group": "1"}, "stop_on_failure": false, "delay_ms": 0}
+```
+
+- In each argument, `${line}` (the matched line), `${match}` (the matched text; for a hex match, the matched bytes as Latin-1 text), `${1}`.. and
+  named captures, `${port}` (the tab's port or source), `${tab}` (the tab's capture file name) and
+  `${timestamp}` (local time, ISO 8601) are replaced. Each argument stays one argument, spaces
+  included. A placeholder with no value runs nothing. Edit Response takes one argument per line;
+  arguments that form cannot show (an empty one, or one with a line break, from a file or
+  Commander) are shown quoted and read only, with a note, and kept exactly as they are when the
+  step is saved.
+- The **program** and the **working directory** are used as written and may hold no placeholder
+  (`${...}`): the log never chooses what runs. The program may hold no quote (`"`) either: CILogg
+  quotes the path itself, so remove the quotes around a path copied with "Copy as path". Nor may
+  it hold a colon other than its drive's (`C:\Tools\x.exe`, `C:x.exe`, `\\?\C:\Tools\x.exe`):
+  `C:\x\notes.txt:run.bat` names an NTFS stream, which Windows runs as a file of its own, so such
+  a program is refused. Nor may the program or the working directory hold a control character,
+  an invisible format character (such as U+202E, which reverses the text shown) or whitespace
+  other than a plain space (a tab, a line break, a non-breaking space, U+2028, ...): CILogg quotes
+  a program only when it holds a space, and Windows ends the program at a tab as at a space (and
+  the whole command line at a NUL), so `C:\x\run.bat<TAB>x` would run `run.bat`.
+- The program must be a **plain path**: it may not end in `\`, `/` or a `.` or `..` part, nor
+  hold an empty part (`C:\x\\run.bat`; the leading `\\` of a network path or of a `\\?\` prefix is
+  not one), or a part that ends in a dot or a space (`run.bat.`, `C:\a.\tool.exe`, `run.bat .`).
+  Windows changes such a path before it opens the file (it drops the trailing dots and spaces,
+  folds `.` and `..`, merges the separators), so `C:\x\run.bat\.` would run `run.bat` while the
+  name CILogg checks is empty. A `.` or `..` folder before the file name only moves the folder, so
+  it is allowed (`./run.sh`, `../bin/tool`, `C:\x\..\cmd.exe`, which is cmd.exe), except after a
+  `\\?\` or `\\.\` prefix. With these refused, the file name CILogg checks is the one Windows
+  opens. Spaces around the whole program are ignored; spaces inside a path are fine
+  (`C:\Program Files\tool.exe`). The working directory keeps its own, looser rule (no
+  placeholder, no control character): Windows and the other systems only change into it, so its
+  shape decides nothing about which program runs.
+- **cmd.exe** (`cmd`, `cmd.exe`, any folder, any case) and a **batch file** (`.bat` or `.cmd`, which
+  runs through cmd.exe) read their own command line by rules QProcess does not quote for, so their
+  arguments may hold no placeholder: text from the log such as `" & calc & "` or `%VAR%` could run
+  other commands. `C:cmd.exe` (drive-relative) is still cmd.exe. `cmd.exe` with fixed arguments
+  is allowed.
+- **A step the rules refuse keeps its whole response from running.** Edit Response, the pack
+  checks and the schema refuse such a step (each rule above, by one rule). The actions file keeps
+  it as it is written, with a warning in the log (the load and the import log every warning of
+  the file): left out, the response's other steps (a send of `ERASE` that a backup program was
+  meant to guard, say) would run on every match, and the next save would delete the step for
+  good. A step without a program, or with a field this CILogg does not know or cannot read, is
+  kept as written too. Such a response runs **none of its steps**, earlier ones included, whatever
+  **Stop on failure** says and whatever its approval: it is logged once (`process_refused` in the
+  journal, with the step and the reason), as a response that is not allowed is. The Responses
+  window marks it "[cannot run: a process step is refused]" and its tooltip says why; Edit
+  Response shows the step and saves the response only once the step is fixed. Saving any other
+  response writes the kept step back exactly as the file had it.
+- **What you type or send is checked strictly; a file is kept as it is.** Commander, CLI, Python
+  and MCP `create_response` / `update_response`, **Apply** in **Edit as JSON…**, a pack
+  response's form and the pack edit prompt read a process step with the same reader as the
+  actions file, so a step means the same in each. A property it does not know (in the step or in
+  its `filter`) or one of the wrong type is an error that names it, and nothing is saved or
+  approved: a string where `true`/`false` belongs (`"wait": "false"`), a `timeout_ms` that is not
+  a whole number from 0 (`"abc"`, `"5000"`), arguments that are not all strings (`["a", 5]`), a
+  program that is not text. Write `5000`, not `"5000"`. Only the actions file is lenient, as
+  above: it keeps such a step as written, with a warning. **Edit as JSON…** opens whatever the
+  form holds, a refused step included, so the step can be fixed there; **Apply** checks the text,
+  and **OK** checks the form.
+- Just before a program starts, CILogg **resolves it to the file that will run** and starts that
+  file by its absolute path, so what was checked is what runs. On Windows it looks for it as
+  Windows does (checked against CreateProcess itself): a bare name or a relative path (`tool`,
+  `sub\tool.exe`) is looked for in CILogg's folder, the current folder (unless
+  `NoDefaultCurrentDirectoryInExePath` is set and the program holds no `\`; `/` counts as `\`, as
+  QProcess passes it), the system folders, the Windows folder and then `PATH`, with `.exe` added
+  when its name has no extension (and nothing else: `notify` is never `notify.bat`, and `sub\tool`
+  never a file named `tool`). A program with a drive, a leading `\`, a network path or a leading
+  `.\` or `..\` is that one file, against the current folder; without an extension it is the file
+  as written when there is one, else the file with `.exe`. The working directory plays no part.
+  On Linux and macOS a name without `/` is looked up in `PATH`, and a path with `/` (`./run.sh`,
+  `../bin/tool`) is relative to the working directory; on macOS an application bundle
+  (`Tool.app`) runs its executable, as QProcess runs it. The resolved file, and the file it links
+  to, are checked again for cmd.exe or a batch file (a link named `tool.exe` to `cmd.exe` takes no
+  placeholder argument either; this check is Windows only, where batch files run through
+  cmd.exe), and the step fails without starting anything (`process_failed`, `refused`). A program
+  that is not found fails its step as a failed start (`process_failed`, "failed to start"). The
+  journal's `process_started` entry and the step's summary entry (`process_exited` /
+  `process_failed`) name the file (`resolvedProgram`).
+- **The approval covers the command as written, not the file it finds**, as a command typed in a
+  shell does. A change of `PATH`, or a `tool.exe` put into CILogg's folder or the current folder,
+  makes `tool.exe` another file, and it runs under the same approval. Use an **absolute program
+  path** (`C:\Tools\tool.exe`) for a program that matters; the journal records which file ran.
+- A program that treats an argument as code, such as `powershell -Command ${line}` or
+  `python -c ${line}`, runs the log's text as code: that is what such a template does, by design,
+  and approving the response approves it. Pass the text as data instead (for example a script file
+  that reads it as an argument: `python notify.py ${line}`).
+- **Wait for exit** (`wait`, default on): the next step starts after the program exits; after
+  `timeout_ms` (default 30000, 0 for no limit, counted from the start) it is killed and the step
+  fails. Off: the run goes on as soon as the program started. Starting never blocks CILogg: the run
+  goes on from the program's start or its failure to start.
+- A failed start (for example a program that does not exist), an exit code other than 0, or a
+  timeout is a failure: it is logged (debug log and the diagnostic activity journal,
+  `process_failed`) and ends the run only with **Stop on failure** (`stop_on_failure`).
+- **Capture output** (`capture`, stdout; `capture_stderr` adds stderr): the lines the **Filter**
+  keeps go to the debug log at DEBUG level, each cut to 200 characters, as they come. An empty
+  pattern keeps every line; `invert` keeps the lines it does not match; `group` (a number from 0
+  or a name) keeps only that capture group's text. Without capture the output is discarded. A run
+  holds the last 1000 kept lines of each step; the earlier ones are counted. The diagnostic
+  activity journal gets one entry per step when it ends (`process_exited` / `process_failed`):
+  the kept and dropped line counts (`keptLines`, `droppedLines`), the exit code and the last 5
+  kept lines, each cut to 200 characters (`lastLines`), so a chatty program does not push the
+  crash-diagnostics history out of the journal.
+- The program belongs to the tab: a new match never kills it, and turning automatic responses off
+  (or a new connection, or a pack change) stops only the run's further steps, not the program.
+  Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match
+  start no run while a program an earlier run started on that tab still runs.
+- **Approval.** A response runs its programs only after you allowed exactly those programs,
+  arguments and working directories: **Edit Response** asks when you save a response whose
+  programs are new or changed, showing each full command (program, arguments, working directory;
+  each argument in quotes, with `\` and `"` escaped and a line break, a tab or another control
+  character shown as `\n`, `\t` or `\xNN`, an invisible format character as `\uNNNN` or, outside
+  the Basic Multilingual Plane, `\UNNNNNNNN` (a tag character U+E0041 is `\U000E0041`), and every
+  space kept as typed, so one argument cannot pass for two or for another line);
+  No saves it, but it runs none of its steps until you allow them. The approval is stored only once
+  the response is saved; a save that fails stores none. **Duplicate** and **Copy to My Responses**
+  keep the approval when the source's programs were allowed (for a pack's response: the pack was
+  trusted with those exact commands); otherwise they ask the same question. A response that is not allowed
+  is logged once (debug log and `process_not_approved` in the journal), not on every line it
+  matches, until an approval is given or the configuration is loaded again. An approval belongs to
+  the response's id: deleting the response, or an import or a reload that no longer has it, removes
+  it, so a later response that gets the same id is asked about again. A reload of an actions file
+  CILogg cannot read removes no approval. The approval is checked when the response fires and
+  again just before each program starts: a run that waits on a step's delay when its response is
+  deleted, its approval removed (or its pack's trust), or its programs changed without a new
+  approval starts nothing and stops there, its later steps included (`process_not_approved`,
+  `reason` `approval_revoked`, in the journal), whatever **Stop on failure** says.
+  Each name a program question shows (a pack's, its responses') is escaped as the commands are, so
+  a name with a line break cannot forge or hide a line of the question.
+  Commander `create_response` / `update_response` take `"approve_processes": true` in the payload
+  (CLI `--approve-processes`, Python `create_response(definition, approve_processes=True)`, MCP
+  through `cilogg_execute`); without it such a response does not run until it is approved. The
+  Responses window marks these responses "[starts programs]" and lists the programs in the
+  tooltip. A configuration pack's responses with programs are asked about by the pack trust prompt
+  (see [Configuration packs](docs/plugin-repositories.md)): when the pack is enabled, before a
+  local folder or ZIP replaces an enabled pack (its programs are read from the package), and after
+  any install or update of an enabled pack brings programs that are not allowed yet. Editing a
+  pack's response (its form, the text editor, History or Reset to Pack Version) asks again when
+  the programs it starts changed.
+
 - [Commander and serial workflows](README.md#commander-automation)
 - [Routing actions across multiple serial tabs](docs/multiple-action-tabs.md)
 - [Automatic response controls and counters](docs/automatic-responses.md)
