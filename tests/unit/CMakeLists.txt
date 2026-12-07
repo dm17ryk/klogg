@@ -118,7 +118,7 @@ set_target_properties(
                OUTPUT_NAME "${PRODUCT_UNIT_TEST_EXECUTABLE_NAME}"
 )
 
-# The unit tests run as three ctest entries, each a process with its own 180 s timeout (issue #240:
+# The unit tests run as several ctest entries, each a process with its own 180 s timeout (issue #240:
 # as one process the suite reached that timeout on Windows x64 and macOS x64). The test specs are
 # complements of each other, so every case runs exactly once: the [plugins] cases; the other cases
 # of the plugin-repository, pack and bridge slices (E13, E15, E16, E17); and all the rest. Each
