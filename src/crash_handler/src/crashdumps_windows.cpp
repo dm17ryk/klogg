@@ -1032,8 +1032,10 @@ void NTAPI keepOverflowStackOnNewThread( PVOID, DWORD reason, PVOID )
 // .CRT$XLB..XLY hold TLS callbacks; the CRT's own sit in .CRT$XLA/.CRT$XLZ around them. extern "C"
 // and extern const: a named, unmangled symbol the /INCLUDE below can keep.
 #pragma const_seg( ".CRT$XLC" )
-extern "C" extern const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback;
-extern "C" const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback = keepOverflowStackOnNewThread;
+extern "C" {
+extern const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback;
+const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback = keepOverflowStackOnNewThread;
+}
 #pragma const_seg()
 #if defined( _M_IX86 )
 #pragma comment( linker, "/INCLUDE:__tls_used" )
