@@ -3376,6 +3376,8 @@ TEST_CASE( "${exit_code} is the waiting step's exit code, or -1 when it did not 
     ScopedProcessApproval approval( response );
     StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_EXIT_CODE" ) ) );
     StreamSessionTestAccess::openConnection( session );
+    // Each mode reads its own entries only.
+    ResponsesLog::instance().clear();
     ActivityJournal::clear();
     QString error;
     REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
@@ -3384,11 +3386,15 @@ TEST_CASE( "${exit_code} is the waiting step's exit code, or -1 when it did not 
     const auto arguments = recordedArguments( record );
     REQUIRE( arguments.size() == 3 );
     CHECK( arguments.at( 2 ).toString() == expected );
-    // The Responses log names the first step's exit code.
-    const auto events = responsesLogTexts( response.id, false ).join( QLatin1Char( '\n' ) );
+    // The Responses log's entry for the first step's end names its exit code (the second step's
+    // own entry, "exit code 0", does not count).
+    const auto events = responsesLogTexts( response.id, false );
     CAPTURE( events );
-    CHECK( events.contains( QStringLiteral( "step 1: program" ) ) );
-    CHECK( events.contains( QStringLiteral( "exit code %1;" ).arg( expected ) ) );
+    const auto stepOneEnd = std::find_if( events.cbegin(), events.cend(), []( const QString& text ) {
+        return text.startsWith( QStringLiteral( "step 1: program" ) );
+    } );
+    REQUIRE( stepOneEnd != events.cend() );
+    CHECK( stepOneEnd->contains( QStringLiteral( "exit code %1;" ).arg( expected ) ) );
 }
 
 TEST_CASE( "${output} and ${exit_code} are unknown placeholders where no waiting step comes "
@@ -3530,7 +3536,9 @@ TEST_CASE( "A waiting step's kept lines go to the Responses log, its output tab 
     CHECK( created.front().at( 1 ).toString() == session.filePath() );
     CHECK( QFileInfo( path ).absoluteDir() == QDir( folder.path() ) );
     CHECK( QFileInfo( path ).fileName().startsWith( QStringLiteral( "Routing 259c_" ) ) );
-    CHECK( ResponseOutputTabs::instance().filePath( QStringLiteral( "ROUTING 259C" ) ) == path );
+    CHECK( ResponseOutputTabs::instance().filePath( QStringLiteral( "ROUTING 259C" ),
+                                                     session.filePath() )
+           == path );
     const auto lines = outputTabLines( path );
     REQUIRE( lines.size() == printed.size() + 2 );
     CHECK( lines.front().contains( QStringLiteral( "\"Router\" step 1" ) ) );
@@ -3583,7 +3591,10 @@ TEST_CASE( "A step without capture routes nothing but its events (#259c)",
     ResponseOutputTabs::instance().flush();
     CHECK( responsesLogTexts( response.id, true ).isEmpty() );
     CHECK( responsesLogTexts( response.id, false ).join( ' ' ).contains( "exit code 0" ) );
-    CHECK( ResponseOutputTabs::instance().filePath( step.process.outputTab ).isEmpty() );
+    CHECK( ResponseOutputTabs::instance()
+               .filePath( step.process.outputTab, session.filePath() )
+               .isEmpty() );
+    CHECK( ResponseOutputTabs::instance().tabCount() == 0 );
     CHECK( markers.appended.isEmpty() );
 }
 
@@ -3626,7 +3637,8 @@ TEST_CASE( "A captured program that is not waited for streams its kept lines as 
     REQUIRE( markers.appended.size() == 1 );
     CHECK( markers.appended.front() == QByteArrayLiteral( "[Streamer step 1] EARLY\r\n" ) );
     ResponseOutputTabs::instance().flush();
-    const auto path = ResponseOutputTabs::instance().filePath( step.process.outputTab );
+    const auto path
+        = ResponseOutputTabs::instance().filePath( step.process.outputTab, session.filePath() );
     REQUIRE_FALSE( path.isEmpty() );
     auto lines = outputTabLines( path );
     CHECK( lines.contains( QStringLiteral( "EARLY" ) ) );
@@ -3643,12 +3655,316 @@ TEST_CASE( "A captured program that is not waited for streams its kept lines as 
     CHECK( lines.contains( QStringLiteral( "LATE" ) ) );
     REQUIRE_FALSE( lines.isEmpty() );
     CHECK( lines.back().contains( QStringLiteral( "exited with code 0" ) ) );
-    CHECK( ResponseOutputTabs::instance().filePath( step.process.outputTab ) == path );
+    CHECK( ResponseOutputTabs::instance().filePath( step.process.outputTab, session.filePath() )
+           == path );
+}
+
+TEST_CASE( "Each source capture file gets its own output tab file, and a new capture file a new "
+           "one (#259c review)",
+           "[actionruntime][responses][process]" )
+{
+    QTemporaryDir boardA;
+    QTemporaryDir boardB;
+    REQUIRE( boardA.isValid() );
+    REQUIRE( boardB.isValid() );
+    // No folder of its own: each file goes beside its source's capture file.
+    ScopedOutputTabs tabs( QString{} );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    QSignalSpy created( &outputTabs, &ResponseOutputTabs::tabFileCreated );
+    const auto captureA = boardA.filePath( QStringLiteral( "COM5_2026-12-07_09-00-00.log" ) );
+    const auto captureB = boardB.filePath( QStringLiteral( "COM3_2026-12-07_09-00-00.log" ) );
+    const auto name = QStringLiteral( "Process output" );
+
+    // Two boards write the same tab name (any case): a file each, each beside its own capture,
+    // each announced for its own source, each with only its own lines.
+    outputTabs.append( name, { QStringLiteral( "from A" ) }, captureA );
+    outputTabs.append( QStringLiteral( "process OUTPUT" ), { QStringLiteral( "from B" ) },
+                       captureB );
+    outputTabs.append( name, { QStringLiteral( "more A" ) }, captureA );
+    outputTabs.flush();
+    REQUIRE( created.size() == 2 );
+    QMap<QString, QString> fileOf;
+    for ( const auto& announced : std::as_const( created ) ) {
+        fileOf.insert( announced.at( 1 ).toString(), announced.at( 0 ).toString() );
+    }
+    REQUIRE( fileOf.size() == 2 );
+    const auto fileA = fileOf.value( captureA );
+    const auto fileB = fileOf.value( captureB );
+    REQUIRE_FALSE( fileA.isEmpty() );
+    REQUIRE_FALSE( fileB.isEmpty() );
+    CHECK( QFileInfo( fileA ).absoluteDir() == QDir( boardA.path() ) );
+    CHECK( QFileInfo( fileB ).absoluteDir() == QDir( boardB.path() ) );
+    CHECK( outputTabLines( fileA ) == QStringList{ "from A", "more A" } );
+    CHECK( outputTabLines( fileB ) == QStringList{ "from B" } );
+    CHECK( outputTabs.filePath( name, captureA ) == fileA );
+    CHECK( outputTabs.filePath( name.toUpper(), captureB ) == fileB );
+
+    // A reconnect starts a new capture file: a new tab file beside it, announced for it; the old
+    // one gets nothing more.
+    const auto reconnected = boardA.filePath( QStringLiteral( "COM5_2026-12-07_09-05-00.log" ) );
+    outputTabs.append( name, { QStringLiteral( "after reconnect" ) }, reconnected );
+    outputTabs.flush();
+    REQUIRE( created.size() == 3 );
+    const auto fileA2 = created.at( 2 ).at( 0 ).toString();
+    CHECK( created.at( 2 ).at( 1 ).toString() == reconnected );
+    CHECK( fileA2 != fileA );
+    CHECK( QFileInfo( fileA2 ).absoluteDir() == QDir( boardA.path() ) );
+    CHECK( outputTabLines( fileA2 ) == QStringList{ "after reconnect" } );
+    CHECK( outputTabLines( fileA ) == QStringList{ "from A", "more A" } );
+
+    // A file that was deleted is made again, and announced again.
+    REQUIRE( QFile::remove( fileB ) );
+    outputTabs.append( name, { QStringLiteral( "B again" ) }, captureB );
+    outputTabs.flush();
+    REQUIRE( created.size() == 4 );
+    CHECK( created.at( 3 ).at( 1 ).toString() == captureB );
+    CHECK( outputTabLines( created.at( 3 ).at( 0 ).toString() ) == QStringList{ "B again" } );
+}
+
+TEST_CASE( "At most MaxTabs output tab files are followed at once (#259c review)",
+           "[actionruntime][responses][process]" )
+{
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    QSignalSpy created( &outputTabs, &ResponseOutputTabs::tabFileCreated );
+    const auto total = ResponseOutputTabs::MaxTabs + 10;
+    const auto source = [ &folder ]( qsizetype index ) {
+        return folder.filePath( QStringLiteral( "capture%1.log" ).arg( index ) );
+    };
+    const auto name = QStringLiteral( "Bounded" );
+
+    // One source after another: the ones written to longest ago are forgotten.
+    for ( qsizetype index = 0; index < total; ++index ) {
+        outputTabs.append( name, { QStringLiteral( "line" ) }, source( index ) );
+        outputTabs.flush();
+        CHECK( outputTabs.tabCount() <= ResponseOutputTabs::MaxTabs );
+    }
+    CHECK( created.size() == total );
+    CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
+    CHECK( outputTabs.filePath( name, source( 0 ) ).isEmpty() );
+    CHECK( outputTabs.filePath( name, source( 9 ) ).isEmpty() );
+    CHECK_FALSE( outputTabs.filePath( name, source( 10 ) ).isEmpty() );
+    CHECK_FALSE( outputTabs.filePath( name, source( total - 1 ) ).isEmpty() );
+    // A forgotten one written again gets a new file.
+    outputTabs.append( name, { QStringLiteral( "again" ) }, source( 0 ) );
+    outputTabs.flush();
+    CHECK( created.size() == total + 1 );
+    CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
+
+    // Many at once: every queued line is written first, then the oldest are forgotten.
+    outputTabs.reset();
+    const auto before = created.size();
+    for ( qsizetype index = 0; index < total; ++index ) {
+        outputTabs.append( name, { QStringLiteral( "burst" ) }, source( 1000 + index ) );
+    }
+    outputTabs.flush();
+    CHECK( created.size() == before + total );
+    CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
+}
+
+TEST_CASE( "A run that goes stale while its waiting program runs routes and sends nothing more "
+           "(#259c review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto step = fixtureStep( { "--sleep", "1000", "--print", "late" } );
+    step.process.capture = true;
+    step.process.outputTab = QStringLiteral( "Stale 259c" );
+    step.process.outputMarker = true;
+    auto response = testResponse( 7650 );
+    response.name = QStringLiteral( "Stale" );
+    // The next step would be resolved with ${output} and ${exit_code} once the program ends.
+    response.response.steps
+        = { step, inlineResponseStep( QStringLiteral( "AFTER ${output} ${exit_code}" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_STALE" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+    ScopedAppendSink markers( session );
+    ResponsesLog::instance().clear();
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    // While the program sleeps (started now, or soon on Linux and macOS), automatic responses
+    // are turned off: the run is stale.
+    ActionsManager::instance().setAutoResponsesEnabled( false );
+    REQUIRE( QTest::qWaitFor( [] { return processEnds() == 1; }, 15000 ) );
+    REQUIRE( waitForPrograms( session ) );
+    REQUIRE( waitForActionTimers() );
+
+    // Nothing is sent, no marker, no kept line, no footer in the tab (only its header, written
+    // when the program started, before the run went stale).
+    CHECK( sink.written.isEmpty() );
+    CHECK( markers.appended.isEmpty() );
+    CHECK( responsesLogTexts( response.id, true ).isEmpty() );
+    ResponseOutputTabs::instance().flush();
+    const auto path
+        = ResponseOutputTabs::instance().filePath( step.process.outputTab, session.filePath() );
+    REQUIRE_FALSE( path.isEmpty() );
+    const auto lines = outputTabLines( path );
+    REQUIRE( lines.size() == 1 );
+    CHECK( lines.front().contains( QStringLiteral( "started" ) ) );
+    const auto events = responsesLogTexts( response.id, false ).join( QLatin1Char( '\n' ) );
+    CAPTURE( events );
+    CHECK( events.contains( QStringLiteral( "stopped before step 2" ) ) );
+    CHECK_FALSE( events.contains( QStringLiteral( "run done" ) ) );
+}
+
+TEST_CASE( "A waiting step that is not found or refused gives the next steps ${exit_code} -1 and "
+           "an empty ${output} (#259c review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    const auto after = inlineResponseStep( QStringLiteral( "RC=${exit_code};OUT=[${output}]" ), 0 );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_FAILED_STEP" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+
+    // A program that is not found ("stop on failure" off): the next step still runs.
+    auto missing = fixtureStep( { "--print", "never" } );
+    missing.process.program = QStringLiteral( "missing-program-259c-review" );
+    missing.process.capture = true;
+    missing.process.stopOnFailure = false;
+    auto response = testResponse( 7660 );
+    response.response.steps = { missing, after };
+    ScopedProcessApproval approval( response );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    CHECK( sink.written.front() == QByteArrayLiteral( "RC=-1;OUT=[]" ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+
+#ifdef Q_OS_WIN
+    // A step refused when it is reached: a link to cmd.exe with a placeholder argument.
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto system = QStandardPaths::findExecutable( QStringLiteral( "cmd.exe" ) );
+    REQUIRE_FALSE( system.isEmpty() );
+    const auto shellLink = folder.filePath( QStringLiteral( "shell259c.exe" ) );
+    std::error_code failure;
+    std::filesystem::create_symlink( system.toStdWString(), shellLink.toStdWString(), failure );
+    if ( failure ) {
+        WARN( "symbolic links cannot be created here (no Developer Mode or privilege), the "
+              "refused case is skipped: "
+              << failure.message() );
+        return;
+    }
+    ResponseActionStep refused;
+    refused.kind = ResponseStepKind::Process;
+    refused.process.program = shellLink;
+    refused.process.arguments = { QStringLiteral( "/c" ), QStringLiteral( "${line}" ) };
+    refused.process.wait = true;
+    refused.process.capture = true;
+    refused.process.stopOnFailure = false;
+    auto second = testResponse( 7661 );
+    second.response.steps = { refused, after };
+    ScopedProcessApproval secondApproval( second );
+    sink.written.clear();
+    ActivityJournal::clear();
+    REQUIRE( executeResponseDefinition( &session, second, {}, &error,
+                                        QStringLiteral( "a line" ) ) );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    CHECK( sink.written.front() == QByteArrayLiteral( "RC=-1;OUT=[]" ) );
+    const auto failed = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( failed.size() == 1 );
+    CHECK( failed.front().data.value( "refused" ).toBool() );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+#endif
+}
+
+TEST_CASE( "A named capture called output keeps its value over the waiting step's ${output} "
+           "(#259c review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    auto first = fixtureStep( { "--print", "real" } );
+    first.process.capture = true;
+    auto response = testResponse( 7665 );
+    response.response.steps
+        = { first, inlineResponseStep( QStringLiteral( "OUT=${output};RC=${exit_code}" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_NAMED" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+    ActivityJournal::clear();
+    QString error;
+    const QMap<QString, QString> captures{ { QStringLiteral( "output" ),
+                                             QStringLiteral( "NAMED" ) } };
+    REQUIRE( executeResponseDefinition( &session, response, captures, &error ) );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    // The capture wins; ${exit_code}, which no capture names, is the program's.
+    CHECK( sink.written.front() == QByteArrayLiteral( "OUT=NAMED;RC=0" ) );
+    REQUIRE( waitForPrograms( session ) );
+}
+
+TEST_CASE( "A saved action step's expression binding is evaluated with the real ${output} when "
+           "it runs (#259c review)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto action = testAction( 7670 );
+    action.sequence.value = QStringLiteral( "N ${n}" );
+    REQUIRE( manager.importFromDefinitions( { action }, {} ).ok );
+    const auto expression = []( const QString& text ) {
+        return QVariant( QVariantMap{ { QStringLiteral( "source" ), QStringLiteral( "expression" ) },
+                                      { QStringLiteral( "value" ), text } } );
+    };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_EXPRESSION" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+    auto first = fixtureStep( { "--print", "41" } );
+    first.process.capture = true;
+
+    // "41" parsed as a number: with the fire-time stand-in (an empty ${output}) it would not
+    // parse, but it is evaluated only when the step runs, with the program's output.
+    ResponseActionStep send{ action.id, 0 };
+    send.parameters
+        = { { QStringLiteral( "n" ), expression( QStringLiteral( "int(${output}) + 1" ) ) } };
+    auto response = testResponse( 7671 );
+    response.response.steps = { first, send };
+    ScopedProcessApproval approval( response );
+    ActivityJournal::clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    INFO( error.toStdString() );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    CHECK( sink.written.front() == QByteArrayLiteral( "N 42" ) );
+    REQUIRE( waitForPrograms( session ) );
+
+    // A reference without a value still refuses the whole response when it fires.
+    send.parameters
+        = { { QStringLiteral( "n" ), expression( QStringLiteral( "int(${nope259c})" ) ) } };
+    auto unknown = testResponse( 7672 );
+    unknown.response.steps = { first, send };
+    ScopedProcessApproval unknownApproval( unknown );
+    ActivityJournal::clear();
+    CHECK_FALSE( executeResponseDefinition( &session, unknown, {}, &error ) );
+    CHECK( error.contains( QStringLiteral( "nope259c" ) ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
 }
 
 TEST_CASE( "${output} holds the kept lines, and only the last of them past its cap (#259c)",
            "[actionruntime][responses][process]" )
 {
+    // A program gets ${output} as an argument: the cap leaves most of the 32767 characters a
+    // Windows command line may hold to the program and its other arguments.
+    STATIC_REQUIRE( MaxProcessOutputPlaceholderChars == 8192 );
+    STATIC_REQUIRE( MaxProcessOutputPlaceholderChars < 32767 / 2 );
     CHECK( responseProcessOutputText( {} ).isEmpty() );
     CHECK( responseProcessOutputText( { QStringLiteral( "a" ), QStringLiteral( "b" ) } )
            == QStringLiteral( "a\nb" ) );

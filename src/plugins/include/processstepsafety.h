@@ -120,9 +120,13 @@ bool resolvedParsesOwnArguments( const QString& resolvedPath );
 constexpr int MaxOutputTabNameChars = 100;
 
 // Whether `name` is a process step's output tab ("output_tab") CILogg takes: empty (no tab), or
-// text that holds something other than spaces, at most MaxOutputTabNameChars characters (UTF-16
-// code units) and no control or format character (holdsControlCharacter but a plain space). It
-// only names a tab (CILogg makes the file name from it), so it decides nothing about what runs.
+// text that holds something other than spaces, at most MaxOutputTabNameChars characters (code
+// points, as the schema's maxLength counts them: a character outside the Basic Multilingual Plane
+// is one) and no control or format character (holdsControlCharacter but a plain space). It only
+// names a tab (CILogg makes the file name from it), so it decides nothing about what runs.
 bool validOutputTabName( const QString& name );
+
+// How many code points `text` holds: a surrogate pair counts once, a lone surrogate once.
+qsizetype codePointCount( const QString& text );
 
 } // namespace cilogg::plugins::processstep

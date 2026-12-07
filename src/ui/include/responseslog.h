@@ -58,15 +58,20 @@ class ResponsesLog : public QObject {
 
 // The CILogg tabs process steps write their kept output to ("output_tab", #259c). A tab is a
 // file CILogg writes and a tab follows, as a COM capture is: "<name>_<date>_<time>.log", made on
-// the first write to that name in this run of CILogg, in the folder of the capture file of the
-// tab whose line fired (or the folder setDirectory names). Writes are gathered and flushed every
-// FlushIntervalMs (and by flush()), so a chatty program does not open the file for every line.
-// The main window opens the tab when its file is made (tabFileCreated) and reloads it on each
-// flush (tabFileUpdated).
+// the first write to that name from a source capture file in this run of CILogg, in the folder
+// of that capture file (or the folder setDirectory names). Each source capture file gets its own
+// file for a name (two boards writing "Process output" get one each, and a reconnect, which
+// starts a new capture file, starts a new one), so each window opens what its own tab wrote.
+// Writes are gathered and flushed every FlushIntervalMs (and by flush()), so a chatty program
+// does not open the file for every line. The main window opens the tab when its file is made
+// (tabFileCreated) and reloads it on each flush (tabFileUpdated). At most MaxTabs files are
+// followed at once: past it, the one written to longest ago is forgotten (a later write to it
+// makes a new file), and a file that was deleted is made again, new, on the next write.
 class ResponseOutputTabs : public QObject {
     Q_OBJECT
   public:
     static constexpr int FlushIntervalMs = 100;
+    static constexpr qsizetype MaxTabs = 64;
 
     static ResponseOutputTabs& instance();
 
@@ -75,8 +80,11 @@ class ResponseOutputTabs : public QObject {
     void append( const QString& name, const QStringList& lines, const QString& sourceFilePath );
     // Writes what is queued now.
     void flush();
-    // The file of the tab `name` in this run of CILogg, or an empty string before its first write.
-    QString filePath( const QString& name ) const;
+    // The file of the tab `name` written from `sourceFilePath` in this run of CILogg, or an empty
+    // string before its first write.
+    QString filePath( const QString& name, const QString& sourceFilePath ) const;
+    // How many tab files are followed now.
+    qsizetype tabCount() const;
     // The folder new tab files go to; empty (the default) for the source tab's capture folder.
     void setDirectory( const QString& directory );
     // Forgets every tab file (the next write to a name makes a new one): for tests.
@@ -100,12 +108,19 @@ class ResponseOutputTabs : public QObject {
         QString filePath;
         QStringList pending;
         QString sourceFilePath;
+        // When it was last appended to (a counter), to forget the oldest past MaxTabs.
+        quint64 lastUse = 0;
     };
     // Makes the tab's file (its folder too); false when it cannot.
     bool createFile( const QString& name, Tab* tab );
+    // Forgets the tabs written to longest ago, with nothing queued, until at most MaxTabs remain.
+    void forgetOldTabs();
+    // A tab's key: the name's lower case (one tab whatever case a step spells it in) and the
+    // source capture file.
+    static QString keyFor( const QString& name, const QString& sourceFilePath );
 
-    // By the name's lower case: one tab whatever case a step spells it in.
     QHash<QString, Tab> tabs_;
+    quint64 uses_ = 0;
     QString directory_;
     QTimer flushTimer_;
 };

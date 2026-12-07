@@ -251,10 +251,15 @@ never through a shell (unless the program is one), with its arguments as a list:
     `Process output`) or a **named tab** (at most 100 characters, not only spaces, no control or
     invisible format character). The tab is a file CILogg writes and follows, as a COM capture
     is: `<name>_<date>_<time>.log` (characters a file name may not hold become `_`), made on the
-    first write to that name in a run of CILogg, in the folder of the capture file of the tab
-    whose line fired; the window that shows that tab opens it. Every step that names the same tab
-    (any letter case) writes to the same file: each program's lines come between a line saying
-    which response and step started it and a line with how it ended. Lines are written in
+    first write to that name from a capture file in a run of CILogg, in the folder of the capture
+    file of the tab whose line fired; the window that shows that tab opens it. Every step that
+    names the same tab (any letter case) from the same capture file writes to the same file: each
+    program's lines come between a line saying which response and step started it and a line with
+    how it ended. Each capture file gets its own: two boards writing to "Process output" get a
+    file each, beside their own captures, and a reconnect, which starts a new capture file, starts
+    a new tab file too. CILogg follows at most 64 such files at once (past that, the one written
+    to longest ago gets a new file on its next write), and a file that was deleted is made again
+    on the next write. Lines are written in
     batches about every 100 ms. Closing the tab does not stop the writes; open the file again to
     see them.
   - **Marker** (`output_marker`): the kept lines are added to the tab whose line fired, as
@@ -265,8 +270,9 @@ never through a shell (unless the program is one), with its arguments as a list:
     one that is not waited for, its first 20 lines come as they arrive, then how it ended (and how
     many lines were not shown). Each marker line is cut to 500 characters.
 - **`${output}` and `${exit_code}`.** The steps after a process step that **waits** can use its
-  `${output}` (its kept lines joined with a line break; past 32768 characters only the last ones,
-  from the first whole line among them) and its `${exit_code}` (the code it exited with; `-1` when
+  `${output}` (its kept lines joined with a line break; past 8192 characters only the last ones,
+  from the first whole line among them, so a program's command line stays within the 32767
+  characters Windows allows) and its `${exit_code}` (the code it exited with; `-1` when
   it was refused, did not start, timed out or crashed). They work in a later program's arguments
   (each still one argument; cmd.exe and batch files still take no placeholder, and the program
   and the working directory none at all), in an inline step's payload, and in a saved action
@@ -277,8 +283,10 @@ never through a shell (unless the program is one), with its arguments as a list:
   and an inline payload sends it as written. With **Stop on failure** off, the steps after a
   failed program still run and see its `${exit_code}`. A named capture called `output` or
   `exit_code` keeps its own value, as named captures do over the other built-in placeholders.
-  When the response fires, a step that uses them is checked with stand-ins; it is resolved again
-  with the real values when its turn comes.
+  When the response fires, a step after a waiting step is only checked for placeholders without
+  a value (one refuses the whole response); it is resolved with the real values when its turn
+  comes, and an expression binding is evaluated only then, so `int(${output})` works after a
+  program that prints a number.
 - The program belongs to the tab: a new match never kills it, and turning automatic responses off
   (or a new connection, or a pack change) stops only the run's further steps, not the program.
   Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match

@@ -135,11 +135,13 @@ QString expressionWithCaptureTemplates( const QString& expression,
 // `captures` (all of them for an action without typed fields, else those named as its fields);
 // its bindings resolve their references (${name}) against `bindingValues`: the captures, and
 // after a waiting process step ${output} and ${exit_code} too (#259c), which are no capture of
-// the match and so never become parameters on their own.
+// the match and so never become parameters on their own. Without `evaluateExpressions` (a step
+// resolved again when it runs, #259c review) an expression binding is only checked for
+// references without a value, and is evaluated when the step runs, with the real values.
 bool responseStepParameters( const ResponseActionStep& step, const ActionDefinition& action,
                              const QMap<QString, QString>& captures,
                              const QMap<QString, QString>& bindingValues, QVariantMap* out,
-                             QString* errorMessage )
+                             QString* errorMessage, bool evaluateExpressions = true )
 {
     QVariantMap parameters;
     if ( step.parameters.isEmpty() ) {
@@ -200,6 +202,11 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
                       << name.toStdString();
             const auto expression = expressionWithCaptureTemplates( binding.value.toString(),
                                                                     bindingValues, &missing );
+            if ( !evaluateExpressions ) {
+                LOG_DEBUG << "Response step action_id=" << action.id << " evaluates "
+                          << name.toStdString() << " when the step runs";
+                break; // `resolved` stays empty until then
+            }
             const auto evaluated = evaluateActionExpression( expression, expressionVariables );
             if ( !evaluated.ok ) {
                 setError( errorMessage,
@@ -753,6 +760,7 @@ QMap<QString, QString> processOutputValues( const ResponseProcessResult& result 
 
 // What the steps after a waiting process step are checked with when the response fires, before
 // that step ran: a value for each, so only the placeholders that have none refuse the response.
+// Nothing is evaluated with them (an expression binding waits for the real values).
 QMap<QString, QString> pendingOutputValues()
 {
     return { { QStringLiteral( "output" ), QString{} },
@@ -807,10 +815,13 @@ bool resolveProcessRunStep( int responseId, const QMap<QString, QString>& placeh
 // Resolves a run step's values from its source step (its action, for a saved action step, is
 // already set): a process step's arguments, an inline step's substitutions, a saved action's
 // parameters. `output` holds ${output} and ${exit_code} after a waiting process step (#259c),
-// else nothing. False with `errorMessage` when the step cannot run as resolved.
+// else nothing. False with `errorMessage` when the step cannot run as resolved. `finalValues`:
+// the values are the ones the step runs with; else (the check when the response fires, with
+// stand-ins for ${output} and ${exit_code}) a saved action's expression bindings are only checked
+// for references without a value, since only the real values can tell whether they evaluate.
 bool resolveRunStepValues( int responseId, const ResponseStepValues& values,
                            const QMap<QString, QString>& output, ResponseRunStep* runStep,
-                           QString* errorMessage )
+                           QString* errorMessage, bool finalValues = true )
 {
     const auto& step = runStep->source;
     if ( step.isProcess() ) {
@@ -823,7 +834,7 @@ bool resolveRunStepValues( int responseId, const ResponseStepValues& values,
         return true;
     }
     if ( !responseStepParameters( step, runStep->action, values.captures, captures,
-                                  &runStep->parameters, errorMessage ) ) {
+                                  &runStep->parameters, errorMessage, finalValues ) ) {
         LOG_WARNING << "Response id=" << responseId
                     << " failed to resolve response-step parameter bindings";
         return false;
@@ -914,11 +925,16 @@ class ProcessOutputRoute {
     }
 
   private:
+    // To the tab's file for the source tab's capture file as it is now: a reconnect, which
+    // starts a new capture file, starts a new tab file beside it, which its window opens.
     void appendToTab( const QString& text ) const
     {
-        if ( !tab_.isEmpty() ) {
-            ResponseOutputTabs::instance().append( tab_, { text }, sourceFilePath_ );
+        if ( tab_.isEmpty() ) {
+            return;
         }
+        const auto current = session_.isNull() ? QString{} : session_->filePath();
+        const auto source = current.isEmpty() ? sourceFilePath_ : current;
+        ResponseOutputTabs::instance().append( tab_, { text }, source );
     }
 
     // Each line as one line of the capture file, after the response's name and the step.
@@ -1309,8 +1325,16 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
         // also gets here first).
         const bool goesOn = waits || !state->continued;
         reportProcessEnd( *run, index, result, reason, goesOn && failed && stopOnFailure );
-        route->finished( result, failed ? QStringLiteral( "failed: %1" ).arg( reason )
-                                        : QStringLiteral( "exited with code 0" ) );
+        // A stale run (automatic responses turned off, a new connection, a pack change) routes
+        // nothing more: no tab footer, no marker, as it routed none of its lines.
+        if ( run->stale() ) {
+            LOG_DEBUG << "Response id=" << run->responseId << " step index=" << index
+                      << " program ended after its run went stale: nothing routed";
+        }
+        else {
+            route->finished( result, failed ? QStringLiteral( "failed: %1" ).arg( reason )
+                                            : QStringLiteral( "exited with code 0" ) );
+        }
         if ( goesOn ) {
             proceed( failed );
         }
@@ -1523,8 +1547,12 @@ bool resolveRunSteps( const ResponseDefinition& response, const StreamSession& s
             runStep.action = *action;
             runStep.number = savedActions++;
         }
-        const auto output = outputStep >= 0 ? pendingOutputValues() : QMap<QString, QString>{};
-        if ( !resolveRunStepValues( response.id, *values, output, &runStep, errorMessage ) ) {
+        // A step resolved again when it runs is only checked now for placeholders without a
+        // value; its expressions are evaluated then.
+        const bool late = outputStep >= 0;
+        const auto output = late ? pendingOutputValues() : QMap<QString, QString>{};
+        if ( !resolveRunStepValues( response.id, *values, output, &runStep, errorMessage,
+                                    !late ) ) {
             return false;
         }
         runSteps->push_back( runStep );

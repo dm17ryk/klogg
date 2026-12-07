@@ -54,8 +54,10 @@ bool executeResponseDefinition( StreamSession* session,
                                 const QMap<QString, QString>& captures = {},
                                 QString* errorMessage = nullptr,
                                 const QString& lineText = {}, bool* reported = nullptr );
-// #259c: the most characters ${output} holds.
-constexpr qsizetype MaxProcessOutputPlaceholderChars = 32768;
+// #259c: the most characters ${output} holds. A later program gets it as an argument, and on
+// Windows the whole command line (CreateProcess) holds at most 32767 characters, so it stays well
+// below that, leaving room for the program and its other arguments (review of #259c).
+constexpr qsizetype MaxProcessOutputPlaceholderChars = 8192;
 // ${output} as the steps after a waiting process step get it: the step's kept lines joined with
 // "\n"; past MaxProcessOutputPlaceholderChars, only the last ones, from the first line that starts
 // among them (or the last characters as they are, when no line starts there).

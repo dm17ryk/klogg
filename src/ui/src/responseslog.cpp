@@ -103,16 +103,56 @@ void ResponseOutputTabs::append( const QString& name, const QStringList& lines,
     if ( name.isEmpty() || lines.isEmpty() ) {
         return;
     }
-    auto& tab = tabs_[ name.toLower() ];
-    // The first writer's spelling and source tab name the file and the window that opens it.
-    if ( tab.name.isEmpty() ) {
+    const auto key = keyFor( name, sourceFilePath );
+    const bool added = !tabs_.contains( key );
+    auto& tab = tabs_[ key ];
+    // The first writer's spelling names the file; the source names its folder and the window
+    // that opens it.
+    if ( added ) {
         tab.name = name;
         tab.sourceFilePath = sourceFilePath;
     }
     tab.pending.append( lines );
+    tab.lastUse = ++uses_;
+    if ( added ) {
+        forgetOldTabs();
+    }
     if ( !flushTimer_.isActive() ) {
         flushTimer_.start();
     }
+}
+
+QString ResponseOutputTabs::keyFor( const QString& name, const QString& sourceFilePath )
+{
+    const auto source = sourceFilePath.isEmpty()
+                            ? QString{}
+                            : QDir::cleanPath( QFileInfo( sourceFilePath ).absoluteFilePath() );
+    return name.toLower() + QChar( QChar::Null ) + source;
+}
+
+void ResponseOutputTabs::forgetOldTabs()
+{
+    while ( tabs_.size() > MaxTabs ) {
+        auto oldest = tabs_.end();
+        for ( auto tab = tabs_.begin(); tab != tabs_.end(); ++tab ) {
+            const bool older = oldest == tabs_.end() || tab->lastUse < oldest->lastUse;
+            if ( tab->pending.isEmpty() && older ) {
+                oldest = tab;
+            }
+        }
+        // Every tab has lines queued: they are written first, and forgotten at the next flush.
+        if ( oldest == tabs_.end() ) {
+            return;
+        }
+        LOG_DEBUG << "Process output tab \"" << oldest->name.toStdString() << "\" ("
+                  << oldest->filePath.toStdString() << ") is not followed any more";
+        tabs_.erase( oldest );
+    }
+}
+
+qsizetype ResponseOutputTabs::tabCount() const
+{
+    return tabs_.size();
 }
 
 void ResponseOutputTabs::flush()
@@ -127,6 +167,12 @@ void ResponseOutputTabs::flush()
         }
         const auto lines = tab->pending;
         tab->pending.clear();
+        // A file that was deleted is made again, new, and opened again.
+        if ( !tab->filePath.isEmpty() && !QFileInfo::exists( tab->filePath ) ) {
+            LOG_INFO << "Process output tab file " << tab->filePath.toStdString()
+                     << " is gone: a new one is made";
+            tab->filePath.clear();
+        }
         const bool created = tab->filePath.isEmpty();
         if ( created && !createFile( tab->name, &tab.value() ) ) {
             continue;
@@ -144,6 +190,7 @@ void ResponseOutputTabs::flush()
         }
         updatedFiles.append( tab->filePath );
     }
+    forgetOldTabs();
     for ( const auto& [ path, source ] : std::as_const( createdFiles ) ) {
         Q_EMIT tabFileCreated( path, source );
     }
@@ -152,9 +199,9 @@ void ResponseOutputTabs::flush()
     }
 }
 
-QString ResponseOutputTabs::filePath( const QString& name ) const
+QString ResponseOutputTabs::filePath( const QString& name, const QString& sourceFilePath ) const
 {
-    return tabs_.value( name.toLower() ).filePath;
+    return tabs_.value( keyFor( name, sourceFilePath ) ).filePath;
 }
 
 void ResponseOutputTabs::setDirectory( const QString& directory )
@@ -166,6 +213,7 @@ void ResponseOutputTabs::reset()
 {
     flushTimer_.stop();
     tabs_.clear();
+    uses_ = 0;
 }
 
 QString ResponseOutputTabs::fileNameFor( const QString& name, const QDateTime& time )

@@ -777,8 +777,11 @@ protected:
         processOutputTabNameEdit_->setObjectName(
             QStringLiteral( "responseStepProcessOutputTabName" ) );
         processOutputTabNameEdit_->setPlaceholderText( tr( "Tab name" ) );
+        // QLineEdit counts UTF-16 units; the rule counts code points (a character outside the
+        // Basic Multilingual Plane is two units, one code point), checked when the step is saved.
+        // Room for MaxOutputTabNameChars of either, so no valid name is cut when it is shown.
         processOutputTabNameEdit_->setMaxLength(
-            cilogg::plugins::processstep::MaxOutputTabNameChars );
+            2 * cilogg::plugins::processstep::MaxOutputTabNameChars );
         processOutputMarkerCheck_ = new QCheckBox( tr( "Add a marker to the source tab" ),
                                                    processPanel_ );
         processOutputMarkerCheck_->setObjectName(

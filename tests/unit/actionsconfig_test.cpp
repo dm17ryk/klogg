@@ -1802,6 +1802,38 @@ TEST_CASE( "A process step's output routing roundtrips and its tab name is check
         CHECK( error.contains( "output tab" ) );
         CHECK_FALSE( validateResponseDefinition( response, &error ) );
     }
+
+    // The length counts code points, as the schema's maxLength does: a character outside the
+    // Basic Multilingual Plane (two UTF-16 units) is one (review of #259c).
+    const char32_t face = 0x1F600;
+    const auto astral = QString::fromUcs4( &face, 1 );
+    REQUIRE( astral.size() == 2 );
+    CHECK( cilogg::plugins::processstep::codePointCount( astral ) == 1 );
+    CHECK( cilogg::plugins::processstep::codePointCount( QStringLiteral( "ab" ) + astral ) == 3 );
+    // A lone surrogate is one code point too.
+    CHECK( cilogg::plugins::processstep::codePointCount( QString( QChar( 0xD800 ) ) ) == 1 );
+    const auto astralName = []( const QString& character, int count ) {
+        QString name;
+        for ( int index = 0; index < count; ++index ) {
+            name += character;
+        }
+        return name;
+    };
+    const auto longest = astralName( astral, cilogg::plugins::processstep::MaxOutputTabNameChars );
+    REQUIRE( longest.size() == 2 * cilogg::plugins::processstep::MaxOutputTabNameChars );
+    CHECK( cilogg::plugins::processstep::validOutputTabName( longest ) );
+    process.outputTab = longest;
+    CHECK( validateResponseProcessStep( process, &error ) );
+    const auto tooLong
+        = astralName( astral, cilogg::plugins::processstep::MaxOutputTabNameChars + 1 );
+    CHECK_FALSE( cilogg::plugins::processstep::validOutputTabName( tooLong ) );
+    process.outputTab = tooLong;
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+    CHECK( error.contains( "output tab" ) );
+    // Mixed: 99 plain characters and one astral one make 100.
+    CHECK( cilogg::plugins::processstep::validOutputTabName(
+        QString( cilogg::plugins::processstep::MaxOutputTabNameChars - 1, QLatin1Char( 'x' ) )
+        + astral ) );
 }
 
 TEST_CASE( "A definition map refuses output routing it cannot read; a file keeps the step "
