@@ -22,6 +22,36 @@ QString cutEntryText( const QString& text )
     return line.left( ResponsesLog::MaxEntryChars )
            + QStringLiteral( "... (%1 characters)" ).arg( line.size() );
 }
+
+// The longest start of `text` that is at most `maxBytes` bytes in UTF-8, cut between code
+// points (a surrogate pair is never split).
+QString leftUtf8Bytes( const QString& text, qsizetype maxBytes )
+{
+    qsizetype bytes = 0;
+    qsizetype index = 0;
+    while ( index < text.size() ) {
+        const auto unit = text.at( index ).unicode();
+        qsizetype units = 1;
+        qsizetype unitBytes = 3;
+        if ( unit < 0x80 ) {
+            unitBytes = 1;
+        }
+        else if ( unit < 0x800 ) {
+            unitBytes = 2;
+        }
+        else if ( QChar::isHighSurrogate( unit ) && index + 1 < text.size()
+                  && text.at( index + 1 ).isLowSurrogate() ) {
+            units = 2;
+            unitBytes = 4;
+        }
+        if ( bytes + unitBytes > maxBytes ) {
+            break;
+        }
+        bytes += unitBytes;
+        index += units;
+    }
+    return text.left( index );
+}
 } // namespace
 
 ResponsesLog& ResponsesLog::instance()
@@ -225,8 +255,9 @@ QString ResponseOutputTabs::fileNameFor( const QString& name, const QDateTime& t
         const bool unsafe = character.unicode() < 0x20 || forbidden.contains( character );
         stem.append( unsafe ? QChar( QLatin1Char( '_' ) ) : character );
     }
+    // A name of 100 CJK or astral characters is 300 or 400 bytes: too long for one file name.
     return QStringLiteral( "%1_%2.log" )
-        .arg( stem, time.toString( QStringLiteral( "yyyy-MM-dd_HH-mm-ss" ) ) );
+        .arg( leftUtf8Bytes( stem, MaxFileNameStemBytes ),time.toString( QStringLiteral( "yyyy-MM-dd_HH-mm-ss" ) ) );
 }
 
 bool ResponseOutputTabs::createFile( const QString& name, Tab* tab )

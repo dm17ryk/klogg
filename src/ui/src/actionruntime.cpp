@@ -131,13 +131,56 @@ QString expressionWithCaptureTemplates( const QString& expression,
     return result;
 }
 
+// Whether a binding's value (a string, or a list or map of them) matches `pattern` anywhere.
+bool bindingTextMatches( const QVariant& value, const QRegularExpression& pattern )
+{
+    if ( value.metaType().id() == QMetaType::QString ) {
+        return pattern.match( value.toString() ).hasMatch();
+    }
+    if ( value.metaType().id() == QMetaType::QVariantList ) {
+        const auto items = value.toList();
+        return std::any_of( items.cbegin(), items.cend(), [ &pattern ]( const QVariant& item ) {
+            return bindingTextMatches( item, pattern );
+        } );
+    }
+    if ( value.metaType().id() == QMetaType::QVariantMap ) {
+        const auto items = value.toMap();
+        return std::any_of( items.cbegin(), items.cend(), [ &pattern ]( const QVariant& item ) {
+            return bindingTextMatches( item, pattern );
+        } );
+    }
+    return false;
+}
+
+// #259c review round 2: whether a binding uses ${output} or ${exit_code}, the values a waiting
+// process step gives only once it ran.
+bool bindingUsesProcessOutput( const QVariant& value )
+{
+    static const QRegularExpression late( QStringLiteral( R"(\$\{(?:output|exit_code)\})" ) );
+    return bindingTextMatches( value, late );
+}
+
+// Whether an expression binding names one of the parameters `names` (as a whole word), whose
+// value it then reads.
+bool bindingNamesAny( const QVariant& value, const QStringList& names )
+{
+    return std::any_of( names.cbegin(), names.cend(), [ &value ]( const QString& name ) {
+        const QRegularExpression word( QStringLiteral( "(?<![A-Za-z0-9_])%1(?![A-Za-z0-9_])" )
+                                           .arg( QRegularExpression::escape( name ) ) );
+        return bindingTextMatches( value, word );
+    } );
+}
+
 // A saved action step's parameters, into `out`. Without bindings of its own it takes the match's
 // `captures` (all of them for an action without typed fields, else those named as its fields);
 // its bindings resolve their references (${name}) against `bindingValues`: the captures, and
 // after a waiting process step ${output} and ${exit_code} too (#259c), which are no capture of
 // the match and so never become parameters on their own. Without `evaluateExpressions` (a step
-// resolved again when it runs, #259c review) an expression binding is only checked for
-// references without a value, and is evaluated when the step runs, with the real values.
+// resolved again when it runs, #259c review) an expression binding that uses ${output} or
+// ${exit_code}, or a parameter that does, is only checked for references without a value, and is
+// evaluated when the step runs, with the real values; every other expression is evaluated now, so
+// a response whose expression cannot evaluate is refused before anything runs (#259c review
+// round 2).
 bool responseStepParameters( const ResponseActionStep& step, const ActionDefinition& action,
                              const QMap<QString, QString>& captures,
                              const QMap<QString, QString>& bindingValues, QVariantMap* out,
@@ -170,6 +213,8 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
     QStringList missing;
     auto expressionVariables = capturesToParameters( captures );
     QSet<QString> processed;
+    // The parameters whose value is known only once the waiting process step ran.
+    QStringList lateNames;
     const auto resolveBinding = [ & ]( const QString& name, const QVariant& rawValue ) -> bool {
         QString bindingError;
         const auto binding = responseParameterBindingFromVariant( rawValue, &bindingError );
@@ -179,6 +224,20 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
                           .arg( name, bindingError ) );
             return false;
         }
+        const bool isExpression = binding.source == ResponseParameterBindingSource::Expression;
+        // A capture binding may name its capture without "${...}".
+        const auto captureName = binding.source == ResponseParameterBindingSource::Capture
+                                     ? binding.value.toString().trimmed()
+                                     : QString{};
+        // A literal binding is taken as written, never resolved.
+        const bool usesOutput
+            = binding.source != ResponseParameterBindingSource::Literal
+              && ( bindingUsesProcessOutput( binding.value )
+                   || captureName == QLatin1String( "output" )
+                   || captureName == QLatin1String( "exit_code" ) );
+        const bool late
+            = !evaluateExpressions
+              && ( usesOutput || ( isExpression && bindingNamesAny( binding.value, lateNames ) ) );
 
         QVariant resolved;
         switch ( binding.source ) {
@@ -200,9 +259,14 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
         case ResponseParameterBindingSource::Expression: {
             LOG_DEBUG << "Response step action_id=" << action.id << " evaluates expression for "
                       << name.toStdString();
+            const auto missingBefore = missing.size();
             const auto expression = expressionWithCaptureTemplates( binding.value.toString(),
                                                                     bindingValues, &missing );
-            if ( !evaluateExpressions ) {
+            if ( missing.size() > missingBefore ) {
+                // A reference without a value: the step is refused below, naming it.
+                break;
+            }
+            if ( late ) {
                 LOG_DEBUG << "Response step action_id=" << action.id << " evaluates "
                           << name.toStdString() << " when the step runs";
                 break; // `resolved` stays empty until then
@@ -225,6 +289,9 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
                       << name.toStdString() << " uses legacy binding";
             resolved = resolveCaptureReferences( binding.value, bindingValues, &missing );
             break;
+        }
+        if ( late ) {
+            lateNames.append( name );
         }
         parameters.insert( name, resolved );
         expressionVariables.insert( name, resolved );
@@ -562,6 +629,15 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& reque
     return true;
 }
 
+qsizetype responseProcessCommandLineBound( const QString& program, const QStringList& arguments )
+{
+    qsizetype length = 2 * program.size() + 2;
+    for ( const auto& argument : arguments ) {
+        length += 1 + 2 * argument.size() + 2;
+    }
+    return length;
+}
+
 QString responseProcessOutputText( const QStringList& keptLines )
 {
     const auto text = keptLines.join( QLatin1Char( '\n' ) );
@@ -817,8 +893,9 @@ bool resolveProcessRunStep( int responseId, const QMap<QString, QString>& placeh
 // parameters. `output` holds ${output} and ${exit_code} after a waiting process step (#259c),
 // else nothing. False with `errorMessage` when the step cannot run as resolved. `finalValues`:
 // the values are the ones the step runs with; else (the check when the response fires, with
-// stand-ins for ${output} and ${exit_code}) a saved action's expression bindings are only checked
-// for references without a value, since only the real values can tell whether they evaluate.
+// stand-ins for ${output} and ${exit_code}) a saved action's expression bindings that use them are
+// only checked for references without a value, since only the real values can tell whether they
+// evaluate; the others are evaluated as always.
 bool resolveRunStepValues( int responseId, const ResponseStepValues& values,
                            const QMap<QString, QString>& output, ResponseRunStep* runStep,
                            QString* errorMessage, bool finalValues = true )
@@ -1211,6 +1288,18 @@ StepProgress startProcessStep( const std::shared_ptr<ResponseRun>& run, int inde
                 .arg( QDir::toNativeSeparators( resolved ) ),
             errorMessage );
     }
+    // #259c review round 2: the arguments as they run (several ${output} of 8192 characters each
+    // can add up past what a Windows command line holds), counted with the program as it runs.
+    if ( const auto length = responseProcessCommandLineBound( resolved, runStep.spec.arguments );
+         length > MaxProcessCommandLineChars ) {
+        return refuseProcessStep(
+            run, index,
+            QStringLiteral( "Response process step command line would be too long: up to %1 "
+                            "characters with its quoting, past the limit of %2 (a Windows command "
+                            "line holds at most 32767)." )
+                .arg( QString::number( length ), QString::number( MaxProcessCommandLineChars ) ),
+            errorMessage );
+    }
     const auto spec = runStep.spec;
     const auto resultIndex = run->processResults.size();
     ResponseProcessResult initial;
@@ -1547,8 +1636,9 @@ bool resolveRunSteps( const ResponseDefinition& response, const StreamSession& s
             runStep.action = *action;
             runStep.number = savedActions++;
         }
-        // A step resolved again when it runs is only checked now for placeholders without a
-        // value; its expressions are evaluated then.
+        // A step resolved again when it runs is checked now with stand-ins for ${output} and
+        // ${exit_code}: its expressions that use them (or a parameter that does) are evaluated
+        // then, every other one now, so one that cannot evaluate refuses the whole response.
         const bool late = outputStep >= 0;
         const auto output = late ? pendingOutputValues() : QMap<QString, QString>{};
         if ( !resolveRunStepValues( response.id, *values, output, &runStep, errorMessage,

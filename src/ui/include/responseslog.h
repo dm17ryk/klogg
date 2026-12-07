@@ -72,6 +72,10 @@ class ResponseOutputTabs : public QObject {
   public:
     static constexpr int FlushIntervalMs = 100;
     static constexpr qsizetype MaxTabs = 64;
+    // The longest file name stem, in UTF-8 bytes: with the "_<date>_<time>.log" ending (24
+    // bytes) and a uniqueness suffix ("_2", ...) a file name stays well within the 255 bytes
+    // ext4 and APFS allow, whatever script the tab name is in.
+    static constexpr qsizetype MaxFileNameStemBytes = 200;
 
     static ResponseOutputTabs& instance();
 
@@ -91,7 +95,8 @@ class ResponseOutputTabs : public QObject {
     void reset();
 
     // The file name for the tab `name` made at `time`: the name with each character a file name
-    // may not hold replaced by '_', then the date and time.
+    // may not hold replaced by '_', cut on a character boundary to MaxFileNameStemBytes UTF-8
+    // bytes, then the date and time.
     static QString fileNameFor( const QString& name, const QDateTime& time );
 
   Q_SIGNALS:

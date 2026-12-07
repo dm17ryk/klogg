@@ -273,7 +273,12 @@ never through a shell (unless the program is one), with its arguments as a list:
   `${output}` (its kept lines joined with a line break; past 8192 characters only the last ones,
   from the first whole line among them, so a program's command line stays within the 32767
   characters Windows allows) and its `${exit_code}` (the code it exited with; `-1` when
-  it was refused, did not start, timed out or crashed). They work in a later program's arguments
+  it was refused, did not start, timed out or crashed). Several `${output}` arguments can still
+  add up to more than Windows allows: a program whose command line, counted with room for its
+  quoting (each argument twice its length plus 2, plus the program and the spaces), would pass
+  32000 characters is not started. That step fails as a refused program does (its `${exit_code}`
+  is `-1`, and the run stops only with **Stop on failure**), on every platform, so a response
+  behaves the same everywhere. They work in a later program's arguments
   (each still one argument; cmd.exe and batch files still take no placeholder, and the program
   and the working directory none at all), in an inline step's payload, and in a saved action
   step's parameter bindings (`${output}` in a capture or expression binding); they never become
@@ -285,8 +290,11 @@ never through a shell (unless the program is one), with its arguments as a list:
   `exit_code` keeps its own value, as named captures do over the other built-in placeholders.
   When the response fires, a step after a waiting step is only checked for placeholders without
   a value (one refuses the whole response); it is resolved with the real values when its turn
-  comes, and an expression binding is evaluated only then, so `int(${output})` works after a
-  program that prints a number.
+  comes, and an expression binding that uses `${output}` or `${exit_code}` (or a parameter that
+  does) is evaluated only then, so `int(${output})` works after a program that prints a number.
+  Every other expression binding is evaluated when the response fires, so one that cannot
+  evaluate (say `int(${1})` with a capture that is not a number) refuses the whole response
+  before any program starts.
 - The program belongs to the tab: a new match never kills it, and turning automatic responses off
   (or a new connection, or a pack change) stops only the run's further steps, not the program.
   Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match

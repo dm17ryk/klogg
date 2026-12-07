@@ -3347,6 +3347,62 @@ TEST_CASE( "${output} and ${exit_code} of a waiting process step reach the later
     CHECK( arguments.at( 3 ).toString() == QStringLiteral( "got 0" ) );
 }
 
+TEST_CASE( "A program whose ${output} arguments add up past the command line limit is refused, "
+           "starting nothing (#259c review round 2)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    STATIC_REQUIRE( MaxProcessCommandLineChars < 32767 );
+    CHECK( responseProcessCommandLineBound( QStringLiteral( "p" ), { QStringLiteral( "ab" ) } )
+           == 2 + 2 + 1 + 4 + 2 );
+    ScopedActionsState restore;
+    ActionsManager::instance().setAutoResponsesEnabled( true );
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto record = folder.filePath( "too_long.json" );
+    // About 8 KB of output: ten lines of 800 characters (${output} keeps the last ones within
+    // its 8192 characters).
+    QStringList printArguments;
+    for ( int line = 0; line < 10; ++line ) {
+        printArguments << QStringLiteral( "--print" ) << QString( 800, QLatin1Char( 'x' ) );
+    }
+    auto first = fixtureStep( printArguments );
+    first.process.capture = true;
+    // Five ${output}: each fits, together they do not. "Stop on failure" is off, so the step
+    // after it runs and sees its ${exit_code}.
+    auto tooLong = fixtureStep( { "--record", record, "${output}", "${output}", "${output}",
+                                  "${output}", "${output}" } );
+    tooLong.process.stopOnFailure = false;
+    auto response = testResponse( 7690 );
+    response.response.steps
+        = { first, tooLong, inlineResponseStep( QStringLiteral( "RC=${exit_code}" ), 0 ) };
+    ScopedProcessApproval approval( response );
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_TOO_LONG" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+    ActivityJournal::clear();
+    ResponsesLog::instance().clear();
+    QString error;
+    REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
+    INFO( error.toStdString() );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    REQUIRE( waitForPrograms( session ) );
+    CHECK( sink.written.front() == QByteArrayLiteral( "RC=-1" ) );
+    // Only the first program started; the second recorded nothing.
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    CHECK_FALSE( QFileInfo::exists( record ) );
+    const auto refused = responseEntries( QStringLiteral( "process_failed" ) );
+    REQUIRE( refused.size() == 1 );
+    CHECK( refused.front().data.value( QStringLiteral( "refused" ) ).toBool() );
+    CHECK( refused.front().data.value( QStringLiteral( "exitCode" ) ).toInt() == -1 );
+    const auto texts = responsesLogTexts( response.id, false );
+    const auto limit = QStringLiteral( "past the limit of %1" ).arg( MaxProcessCommandLineChars );
+    CHECK( std::any_of( texts.cbegin(), texts.cend(), [ &limit ]( const QString& text ) {
+        return text.startsWith( QStringLiteral( "step 2: " ) ) && text.contains( limit )
+               && text.contains( QStringLiteral( "exit code -1" ) );
+    } ) );
+}
+
 TEST_CASE( "${exit_code} is the waiting step's exit code, or -1 when it did not exit by itself "
            "(#259c)",
            "[serial][session][actions][actionruntime][responses][process]" )
@@ -3608,7 +3664,11 @@ TEST_CASE( "A captured program that is not waited for streams its kept lines as 
     QTemporaryDir folder;
     REQUIRE( folder.isValid() );
     ScopedOutputTabs tabs( folder.path() );
-    auto step = fixtureStep( { "--print", "EARLY", "--sleep", "1500", "--print", "LATE" }, false );
+    // The program prints LATE only once the test made `go`, after it checked EARLY (#259c review
+    // round 2: no timing to race).
+    const auto go = folder.filePath( QStringLiteral( "go" ) );
+    auto step
+        = fixtureStep( { "--print", "EARLY", "--wait-file", go, "--print", "LATE" }, false );
     step.process.capture = true;
     step.process.outputTab = QStringLiteral( "Streaming 259c" );
     step.process.outputMarker = true;
@@ -3645,6 +3705,10 @@ TEST_CASE( "A captured program that is not waited for streams its kept lines as 
     CHECK_FALSE( lines.contains( QStringLiteral( "LATE" ) ) );
 
     // Then the rest, and its end.
+    {
+        QFile goFile( go );
+        REQUIRE( goFile.open( QIODevice::WriteOnly ) );
+    }
     REQUIRE( QTest::qWaitFor( [] { return processEnds() == 1; }, 15000 ) );
     CHECK( responsesLogTexts( id, true ) == QStringList{ early, late } );
     REQUIRE( markers.appended.size() == 3 );
@@ -3956,6 +4020,23 @@ TEST_CASE( "A saved action step's expression binding is evaluated with the real 
     CHECK_FALSE( executeResponseDefinition( &session, unknown, {}, &error ) );
     CHECK( error.contains( QStringLiteral( "nope259c" ) ) );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+
+    // #259c review round 2: an expression that does not use ${output} or ${exit_code} is
+    // evaluated when the response fires, as before process steps: a capture that does not parse
+    // refuses the whole response, before the waiting program starts, and nothing is sent.
+    sink.written.clear();
+    send.parameters = { { QStringLiteral( "n" ), expression( QStringLiteral( "int(${1})" ) ) } };
+    auto unparsable = testResponse( 7673 );
+    unparsable.response.steps = { first, send };
+    ScopedProcessApproval unparsableApproval( unparsable );
+    ActivityJournal::clear();
+    error.clear();
+    const QMap<QString, QString> notNumeric{ { QStringLiteral( "1" ), QStringLiteral( "abc" ) } };
+    CHECK_FALSE( executeResponseDefinition( &session, unparsable, notNumeric, &error ) );
+    CHECK( error.contains( QStringLiteral( "expression failed" ) ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    QTest::qWait( 200 );
+    CHECK( sink.written.isEmpty() );
 }
 
 TEST_CASE( "${output} holds the kept lines, and only the last of them past its cap (#259c)",
@@ -4038,4 +4119,50 @@ TEST_CASE( "An output tab's file is named after the tab, without characters a fi
            == QStringLiteral( "a_b_c___2026-12-07_09-08-07.log" ) );
     CHECK( ResponseOutputTabs::fileNameFor( QStringLiteral( "..\\up|<x>\"" ), time )
            == QStringLiteral( ".._up__x___2026-12-07_09-08-07.log" ) );
+}
+
+TEST_CASE( "An output tab's file name stays within 255 UTF-8 bytes for any valid tab name "
+           "(#259c review)",
+           "[actionruntime][responses][process]" )
+{
+    using cilogg::plugins::processstep::MaxOutputTabNameChars;
+    using cilogg::plugins::processstep::validOutputTabName;
+    constexpr qsizetype MaxFileNameBytes = 255;
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    const char32_t astralCodePoint = 0x1F600; // 4 bytes in UTF-8
+    QString astral;
+    QString cjk;
+    for ( int index = 0; index < MaxOutputTabNameChars; ++index ) {
+        astral.append( QChar( QChar::highSurrogate( astralCodePoint ) ) );
+        astral.append( QChar( QChar::lowSurrogate( astralCodePoint ) ) );
+        cjk.append( QChar( 0x4E2D ) ); // 3 bytes in UTF-8
+    }
+    // The same first 200 bytes as `cjk`: its file name must still be its own.
+    auto cjkTwin = cjk;
+    cjkTwin.back() = QLatin1Char( 'x' );
+    const QStringList names{ astral, cjk, cjkTwin };
+    QStringList paths;
+    for ( const auto& name : names ) {
+        REQUIRE( validOutputTabName( name ) );
+        const auto fileName = ResponseOutputTabs::fileNameFor( name, QDateTime::currentDateTime() );
+        CHECK( fileName.toUtf8().size() <= MaxFileNameBytes );
+        // Cut between characters: nothing is replaced in the round trip.
+        CHECK( QString::fromUtf8( fileName.toUtf8() ) == fileName );
+        CHECK_FALSE( fileName.contains( QChar( QChar::ReplacementCharacter ) ) );
+
+        // The file is made and written.
+        const QStringList lines{ QStringLiteral( "line %1" ).arg( paths.size() ) };
+        outputTabs.append( name, lines, QString{} );
+        outputTabs.flush();
+        const auto path = outputTabs.filePath( name, QString{} );
+        REQUIRE_FALSE( path.isEmpty() );
+        CHECK( QFileInfo( path ).fileName().toUtf8().size() <= MaxFileNameBytes );
+        CHECK( outputTabLines( path ) == lines );
+        paths.append( path );
+    }
+    CHECK( paths.at( 1 ) != paths.at( 2 ) );
+    CHECK( paths.removeDuplicates() == 0 );
 }

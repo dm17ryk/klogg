@@ -58,6 +58,14 @@ bool executeResponseDefinition( StreamSession* session,
 // Windows the whole command line (CreateProcess) holds at most 32767 characters, so it stays well
 // below that, leaving room for the program and its other arguments (review of #259c).
 constexpr qsizetype MaxProcessOutputPlaceholderChars = 8192;
+// #259c review round 2: the longest command line a process step starts, as
+// responseProcessCommandLineBound counts it, below the 32767 characters of a Windows command line.
+// Several ${output} arguments can add up to more: such a step is refused, starting nothing.
+constexpr qsizetype MaxProcessCommandLineChars = 32000;
+// An upper bound of the command line QProcess builds for `program` and `arguments` on Windows:
+// each argument may at worst double in length when quoted and escaped, plus its two quotes, and
+// the program (quoted too) and a space before each argument.
+qsizetype responseProcessCommandLineBound( const QString& program, const QStringList& arguments );
 // ${output} as the steps after a waiting process step get it: the step's kept lines joined with
 // "\n"; past MaxProcessOutputPlaceholderChars, only the last ones, from the first line that starts
 // among them (or the last characters as they are, when no line starts there).
