@@ -14,15 +14,20 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTimer>
 #include <QTreeWidget>
 #include <functional>
 
+#include "actionsmanager.h"
 #include "packcanonical.h"
 #include "packeditors.h"
+#include "persistentinfo.h"
 #include "pluginmanager.h"
+#include "pluginrepository.h"
 #include "pluginupdatenotices.h"
 #include "previewmanager.h"
 #include "previewpackregistry.h"
@@ -689,4 +694,267 @@ TEST_CASE( "An automatic pack update that needs a merge says so", "[packeditors]
     CHECK( notice->text().contains( "Example pack 1.2.0 changes items you edited" ) );
     CHECK( notice->findChild<QPushButton*>( "pluginUpdateNoticeOpen" ) );
     notice->close();
+}
+
+namespace {
+constexpr auto ProgramsPackId = "org.example.programs";
+
+// A pack whose response 1 starts `notify.exe` with `arguments` (#259b).
+QString writeProgramsPackage( const QString& folder, const QString& version,
+                              const QJsonArray& arguments )
+{
+    REQUIRE( QDir().mkpath( folder ) );
+    const QJsonObject manifest{ { "id", ProgramsPackId },
+                                { "name", "Programs pack" },
+                                { "version", version },
+                                { "protocol_version", 1 },
+                                { "kind", "config-pack" },
+                                { "pack_format", 1 },
+                                { "content", QJsonObject{ { "actions", "actions.json" } } } };
+    const QJsonObject step{ { "kind", "process" },
+                            { "program", "notify.exe" },
+                            { "arguments", arguments },
+                            { "wait", false } };
+    const QJsonObject actions{
+        { "version", 5 },
+        { "actions", QJsonArray{} },
+        { "responses",
+          QJsonArray{ QJsonObject{ { "id", 1 },
+                                   { "order", 0 },
+                                   { "enabled", true },
+                                   { "hidden", false },
+                                   { "name", "Notify" },
+                                   { "description", "" },
+                                   { "match", QJsonObject{ { "type", "string" }, { "value", "READY" } } },
+                                   { "response", QJsonObject{ { "steps", QJsonArray{ step } } } } } } } };
+    const auto write = [ &folder ]( const QString& name, const QJsonObject& json ) {
+        QFile file( folder + '/' + name );
+        REQUIRE( file.open( QIODevice::WriteOnly | QIODevice::Truncate ) );
+        file.write( QJsonDocument( json ).toJson() );
+    };
+    write( "plugin.json", manifest );
+    write( "actions.json", actions );
+    return folder;
+}
+
+// Answers every message box that opens while it lives, recording its text.
+class MessageBoxAnswerer {
+public:
+    explicit MessageBoxAnswerer( QMessageBox::StandardButton answer )
+    {
+        timer_.setInterval( 20 );
+        QObject::connect( &timer_, &QTimer::timeout, [ this, answer ] {
+            auto* box = qobject_cast<QMessageBox*>( QApplication::activeModalWidget() );
+            if ( box && box->isVisible() ) {
+                texts.append( box->text() );
+                box->done( answer );
+            }
+        } );
+        timer_.start();
+    }
+    QStringList texts;
+
+private:
+    QTimer timer_;
+};
+
+QVariantMap runInstall( PluginManager& manager, const QString& path,
+                        const QVector<ResponseDefinition>& trusted = {} )
+{
+    CommanderRequest request;
+    request.action = CommanderAction::PluginManage;
+    request.pluginOperation = "install";
+    request.pluginArguments = { { "path", path } };
+    request.origin = CommanderOriginGui;
+    QWidget host;
+    QVariantMap last;
+    bool done = false;
+    pluginsui::runPackAwareInstall(
+        &host, &manager, executorFor( manager ), request, "Programs pack",
+        [ &last, &done ]( const QVariantMap& job ) {
+            last = job;
+            done = true;
+        },
+        trusted );
+    QElapsedTimer timer;
+    timer.start();
+    while ( !done && timer.elapsed() < 30000 ) {
+        QCoreApplication::processEvents( QEventLoop::AllEvents, 50 );
+    }
+    REQUIRE( done );
+    return last;
+}
+
+bool programsApproved( PluginManager& manager )
+{
+    return pluginsui::unapprovedPackPrograms( &manager, ProgramsPackId ).isEmpty();
+}
+} // namespace
+
+TEST_CASE( "A local pack install asks about its programs, before and after (#259b review)",
+           "[packeditors][packs][process][E16]" )
+{
+    // Install Folder / Install ZIP name no pack in their request: the programs question used the
+    // request's pack and so was never asked. It follows the job's pack, and the question before
+    // the install names the programs too.
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    const auto approvals = QStringLiteral( "Actions/processApprovals/pack/%1" ).arg( ProgramsPackId );
+    settings.remove( approvals );
+    const auto cleanup = qScopeGuard( [ &settings, &approvals ] { settings.remove( approvals ); } );
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    PluginManager manager( root.filePath( "data" ), root.filePath( "none" ) );
+    const auto v1 = writeProgramsPackage( root.filePath( "v1" ), "1.0.0", { "${port}" } );
+    {
+        MessageBoxAnswerer answer( QMessageBox::No );
+        const auto first = runInstall( manager, v1 );
+        REQUIRE( first.value( "state" ) == "completed" );
+        // A pack that is not enabled runs nothing: asked when it is enabled.
+        CHECK( answer.texts.isEmpty() );
+    }
+    REQUIRE( manager.manage( "enable", ProgramsPackId, {} ).ok() );
+    CHECK_FALSE( programsApproved( manager ) );
+
+    // An install of the enabled pack from a folder asks after the install; Yes approves.
+    {
+        MessageBoxAnswerer answer( QMessageBox::Yes );
+        const auto job = runInstall( manager, v1 );
+        REQUIRE( job.value( "state" ) == "completed" );
+        REQUIRE( answer.texts.size() == 1 );
+        CHECK( answer.texts.front().contains( "notify.exe \"${port}\"" ) );
+    }
+    CHECK( programsApproved( manager ) );
+
+    // A new version with other arguments: asked before the install, naming them, and not again
+    // after it.
+    const auto v2 = writeProgramsPackage( root.filePath( "v2" ), "1.1.0", { "--v2", "${line}" } );
+    QVector<ResponseDefinition> trusted;
+    {
+        MessageBoxAnswerer answer( QMessageBox::Yes );
+        CHECK( pluginsui::confirmLocalPackInstall( nullptr, &manager, v2, &trusted ) );
+        REQUIRE( answer.texts.size() == 1 );
+        CHECK( answer.texts.front().contains( "\"--v2\" \"${line}\"" ) );
+        CHECK( trusted.size() == 1 );
+    }
+    {
+        MessageBoxAnswerer answer( QMessageBox::No );
+        const auto job = runInstall( manager, v2, trusted );
+        REQUIRE( job.value( "state" ) == "completed" );
+        CHECK( answer.texts.isEmpty() );
+    }
+    CHECK( programsApproved( manager ) );
+
+    // Refused before the install: false, and nothing is trusted.
+    const auto v3 = writeProgramsPackage( root.filePath( "v3" ), "1.2.0", { "--v3" } );
+    {
+        MessageBoxAnswerer answer( QMessageBox::No );
+        QVector<ResponseDefinition> none;
+        CHECK_FALSE( pluginsui::confirmLocalPackInstall( nullptr, &manager, v3, &none ) );
+        CHECK( answer.texts.size() == 1 );
+        CHECK( none.isEmpty() );
+    }
+    // Its programs read from the package, before any install.
+    const auto read = pluginsui::packagePackPrograms(
+        v3, PluginRepository::packageManifest( v3 ) );
+    REQUIRE( read.size() == 1 );
+    CHECK( read.front().id == 1 );
+    CHECK( read.front().response.steps.front().process.arguments == QStringList{ "--v3" } );
+
+    // Editing the pack's response so that it starts something else asks again (the text editor,
+    // and the same question for the form, History and Reset).
+    for ( const bool allow : { false, true } ) {
+        CAPTURE( allow );
+        QStringList asked;
+        whenOpen( "packItemEditor", [ allow, &asked ]( QWidget* editor ) {
+            auto* text = editor->findChild<QPlainTextEdit*>( "packItemEditorText" );
+            REQUIRE( text );
+            const auto edited = allow ? QStringLiteral( "--edited-yes" ) : QStringLiteral( "--edited-no" );
+            text->setPlainText( text->toPlainText().replace( "--v2", edited ) );
+            whenModal( []( QWidget* widget ) { return qobject_cast<QMessageBox*>( widget ) != nullptr; },
+                       [ allow, &asked ]( QWidget* widget ) {
+                           auto* box = qobject_cast<QMessageBox*>( widget );
+                           asked.append( box->text() );
+                           box->done( allow ? QMessageBox::Yes : QMessageBox::No );
+                       } );
+            buttonIn( editor, "packItemEditorSave" )->click();
+        } );
+        pluginsui::openPackItemEditor( nullptr, executorFor( manager ), ProgramsPackId,
+                                       "Programs pack", "responses/1.json" );
+        REQUIRE( asked.size() == 1 );
+        CHECK( asked.front().contains( "--edited-" ) );
+        CHECK( programsApproved( manager ) == allow );
+        if ( !allow ) {
+            // Back to the approved arguments for the next round: the edit that was refused.
+            REQUIRE( manager.manage( "pack_reset", ProgramsPackId, { { "path", "responses/1.json" } } )
+                         .ok() );
+        }
+    }
+}
+
+TEST_CASE( "An edited pack response's changed programs are asked about, only when they changed",
+           "[packeditors][packs][process]" )
+{
+    const auto packId = QStringLiteral( "org.example.edited" );
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    const auto approvals = QStringLiteral( "Actions/processApprovals/pack/%1" ).arg( packId );
+    settings.remove( approvals );
+    const auto cleanup = qScopeGuard( [ &settings, &approvals ] { settings.remove( approvals ); } );
+    const QJsonObject response{
+        { "id", 7 },
+        { "name", "Edited" },
+        { "match", QJsonObject{ { "type", "string" }, { "value", "READY" } } },
+        { "response",
+          QJsonObject{ { "steps", QJsonArray{ QJsonObject{ { "kind", "process" },
+                                                           { "program", "tool.exe" },
+                                                           { "arguments", QJsonArray{ "a" } } } } } } } };
+    {
+        // Not a response item: nothing is asked.
+        MessageBoxAnswerer answer( QMessageBox::Yes );
+        pluginsui::confirmEditedPackResponsePrograms( nullptr, packId, "Edited pack",
+                                                      "actions/7.json", {}, response );
+        QTest::qWait( 100 );
+        CHECK( answer.texts.isEmpty() );
+    }
+    {
+        MessageBoxAnswerer answer( QMessageBox::Yes );
+        pluginsui::confirmEditedPackResponsePrograms( nullptr, packId, "Edited pack",
+                                                      "responses/7.json", {}, response );
+        REQUIRE( answer.texts.size() == 1 );
+        CHECK( answer.texts.front().contains( "tool.exe \"a\"" ) );
+    }
+    // Approved by the pack-local id of the path, as the pack's trust is.
+    const auto unapproved = [ &packId ]( const QJsonObject& item ) {
+        auto definition = responseDefinitionFromVariantMap( item.toVariantMap() );
+        definition.id = 7;
+        return !ActionsManager::instance().unapprovedPackProcesses( packId, { definition } ).isEmpty();
+    };
+    CHECK_FALSE( unapproved( response ) );
+    // Other arguments: asked; No leaves them unapproved.
+    auto changed = response;
+    auto run = changed[ "response" ].toObject();
+    auto steps = run[ "steps" ].toArray();
+    auto step = steps[ 0 ].toObject();
+    step[ "arguments" ] = QJsonArray{ "b" };
+    steps[ 0 ] = step;
+    run[ "steps" ] = steps;
+    changed[ "response" ] = run;
+    {
+        MessageBoxAnswerer answer( QMessageBox::No );
+        pluginsui::confirmEditedPackResponsePrograms( nullptr, packId, "Edited pack",
+                                                      "responses/7.json", response, changed );
+        REQUIRE( answer.texts.size() == 1 );
+        CHECK( answer.texts.front().contains( "tool.exe \"b\"" ) );
+    }
+    CHECK( unapproved( changed ) );
+    {
+        // An edit of anything else (its name) asks nothing, approved or not.
+        auto renamed = changed;
+        renamed[ "name" ] = "Renamed";
+        MessageBoxAnswerer answer( QMessageBox::Yes );
+        pluginsui::confirmEditedPackResponsePrograms( nullptr, packId, "Edited pack",
+                                                      "responses/7.json", changed, renamed );
+        QTest::qWait( 100 );
+        CHECK( answer.texts.isEmpty() );
+        CHECK( unapproved( renamed ) );
+    }
 }

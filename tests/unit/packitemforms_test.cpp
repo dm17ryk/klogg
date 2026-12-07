@@ -22,6 +22,7 @@
 #include <QTest>
 #include <QTimer>
 #include <functional>
+#include <memory>
 
 #include "actioneditdialog.h"
 #include "highlighterset.h"
@@ -616,4 +617,91 @@ TEST_CASE( "A pack's highlighter set opens in the set editor and saves to the pa
     } );
     pluginsui::editPackHighlighterSet( nullptr, executor, PackId, "Example actions", path );
     CHECK( textOpened );
+}
+
+TEST_CASE( "A pack response's process steps survive a form edit", "[packitemforms][E16][process]" )
+{
+    // #259b in #270's form: a pack response that starts a program opens in its form, saves an edit
+    // of another field without touching its steps, and asks for no approval of its own (the pack's
+    // trust covers its programs).
+    const auto processPack = QByteArray( R"json({ "version": 5,
+  "actions": [ { "id": 3, "name": "Reset", "sequence": { "type": "string", "value": "reset\n" } } ],
+  "responses": [ { "id": 3, "name": "Notify", "x_note": "kept",
+                   "match": { "type": "string", "value": "boot done" },
+                   "response": { "skip_if_running": true,
+                                 "steps": [ { "action_id": 3, "delay_ms": 0 },
+                                            { "kind": "process", "program": "notify",
+                                              "arguments": [ "${port}", "two words" ],
+                                              "wait": false,
+                                              "filter": { "pattern": "^OK", "group": 0 },
+                                              "delay_ms": 10 } ] } } ] })json" );
+    QTemporaryDir root;
+    REQUIRE( root.isValid() );
+    PluginManager manager( root.filePath( "data" ), root.filePath( "none" ) );
+    installPack( manager, writePackage( root.filePath( "package" ), QStringLiteral( "1.0.0" ),
+                                        processPack ) );
+    const auto executor = executorFor( manager );
+    const auto original = stored( manager, ResponsePath );
+    REQUIRE( original.value( "response" ).toObject().value( "steps" ).toArray().size() == 2 );
+    ActionDefinition reset;
+    reset.id = 3;
+    reset.name = QStringLiteral( "Reset" );
+    reset.sequence.value = QStringLiteral( "reset\n" );
+
+    // A message box while the form saves would be an approval prompt; the watcher stops looking
+    // once the form is closed, so it answers no later test's box.
+    const auto asked = std::make_shared<bool>( false );
+    const auto watching = std::make_shared<bool>( true );
+    whenOpen( "responseEditDialog", [ asked, watching ]( QWidget* dialog ) {
+        whenModal(
+            [ watching ]( QWidget* widget ) {
+                return *watching && qobject_cast<QMessageBox*>( widget ) != nullptr;
+            },
+                   [ asked ]( QWidget* widget ) {
+                       *asked = true;
+                       qobject_cast<QMessageBox*>( widget )->reject();
+                   } );
+        auto* steps = dialog->findChild<QTableWidget*>();
+        REQUIRE( steps );
+        REQUIRE( steps->rowCount() == 2 );
+        nameField( dialog, "responseNameEdit" )->setText( "Notify, edited" );
+        standardButton( dialog, QDialogButtonBox::Ok )->click();
+    } );
+    pluginsui::editPackResponse( nullptr, executor, PackId, "Example actions", ResponsePath,
+                                 { reset } );
+    *watching = false;
+    CHECK_FALSE( *asked );
+    const auto edited = stored( manager, ResponsePath );
+    CHECK( edited.value( "name" ).toString() == "Notify, edited" );
+    CHECK( edited.value( "x_note" ).toString() == "kept" );
+    // The steps and skip_if_running exactly as stored: no defaults added to the process step.
+    CHECK( edited.value( "response" ) == original.value( "response" ) );
+
+    // packItemWithEdit itself: a process step changed in its place is the form's, an unchanged
+    // action step stays as stored.
+    QString error;
+    auto definition = responseDefinitionFromVariantMap( original.toVariantMap(), &error );
+    REQUIRE( error.isEmpty() );
+    const auto before = responseDefinitionToVariantMap( definition );
+    REQUIRE( definition.response.steps.size() == 2 );
+    REQUIRE( definition.response.steps.at( 1 ).isProcess() );
+    definition.response.steps[ 1 ].process.arguments = { QStringLiteral( "--quiet" ) };
+    const auto changed
+        = pluginsui::packItemWithEdit( original, before, responseDefinitionToVariantMap( definition ) );
+    const auto steps = changed.value( "response" ).toObject().value( "steps" ).toArray();
+    REQUIRE( steps.size() == 2 );
+    CHECK( steps.at( 0 ) == original.value( "response" ).toObject().value( "steps" ).toArray().at( 0 ) );
+    const auto process = steps.at( 1 ).toObject();
+    CHECK( process.value( "kind" ).toString() == "process" );
+    CHECK( process.value( "program" ).toString() == "notify" );
+    CHECK( process.value( "arguments" ).toArray() == QJsonArray{ "--quiet" } );
+    CHECK_FALSE( process.value( "wait" ).toBool() );
+    CHECK( process.value( "delay_ms" ).toInt() == 10 );
+    CHECK( changed.value( "response" ).toObject().value( "skip_if_running" ).toBool() );
+    // And the result is a response the pack store takes.
+    auto file = QJsonDocument::fromJson( processPack ).object();
+    file[ "responses" ] = QJsonArray{ changed };
+    QString refused;
+    CHECK( !packcanonical::fromActions( QJsonDocument( file ).toJson(), &refused ).isEmpty() );
+    INFO( refused.toStdString() );
 }

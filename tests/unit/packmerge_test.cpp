@@ -20,10 +20,16 @@
 #include <functional>
 #include <tuple>
 
+#include "actionsconfigparser.h"
+#include "actionsmanager.h"
 #include "packcanonical.h"
 #include "packmerge.h"
+#include "persistentinfo.h"
+#include "pluginsandpacks.h"
 #include "packstore.h"
 #include "pluginmanager.h"
+#include "processstepcases.h"
+#include "processstepsafety.h"
 
 using namespace cilogg::plugins;
 
@@ -1043,6 +1049,372 @@ TEST_CASE( "Pack actions files take inline response steps and version 5", "[pack
     refused.clear();
     CHECK( packcanonical::fromActions( withSteps( mixed, 4 ), &refused ).isEmpty() );
     CHECK( refused.contains( "version 5" ) );
+}
+
+TEST_CASE( "Pack actions files take process response steps, and such a pack asks for trust",
+           "[packmerge][E16]" )
+{
+    // #259b: a process step starts a program, so it runs no action of the file either.
+    const auto withSteps = []( const QJsonArray& steps, bool skip ) {
+        return actionsJson( [ &steps, skip ]( QJsonObject& root ) {
+            root[ "version" ] = 5;
+            auto responses = root[ "responses" ].toArray();
+            auto item = responses.first().toObject();
+            QJsonObject run{ { "steps", steps } };
+            if ( skip ) {
+                run[ "skip_if_running" ] = true;
+            }
+            item[ "response" ] = run;
+            responses[ 0 ] = item;
+            root[ "responses" ] = responses;
+        } );
+    };
+    const QJsonObject processStep{ { "kind", "process" },
+                                   { "program", "notify" },
+                                   { "arguments", QJsonArray{ "${port}", "two words" } },
+                                   { "wait", false },
+                                   { "delay_ms", 10 } };
+    const QJsonArray steps{ QJsonObject{ { "kind", "action" }, { "action_id", 3 } }, processStep };
+    QString error;
+    const auto files = packcanonical::fromActions( withSteps( steps, true ), &error );
+    INFO( error.toStdString() );
+    REQUIRE( error.isEmpty() );
+    const auto json = packcanonical::toActions( files, &error );
+    REQUIRE( error.isEmpty() );
+    const auto back = QJsonDocument::fromJson( json ).object();
+    CHECK( back.value( "version" ) == 5 );
+    const auto run = listed( back, "responses", 3 ).value( "response" ).toObject();
+    CHECK( run.value( "steps" ) == QJsonValue( steps ) );
+    CHECK( run.value( "skip_if_running" ).toBool() );
+    // skip_if_running alone also needs version 5.
+    const auto skipOnly = packcanonical::fromActions(
+        withSteps( { QJsonObject{ { "action_id", 3 } } }, true ) );
+    REQUIRE( !skipOnly.isEmpty() );
+    CHECK( QJsonDocument::fromJson( packcanonical::toActions( skipOnly ) ).object().value( "version" )
+           == 5 );
+
+    // Every field of a process step is taken, its kind in any case, and the pack also loads as
+    // CILogg reads it (no warning, which would keep the pack from loading).
+    const QJsonObject fullStep{
+        { "kind", " Process " },
+        { "program", "notify" },
+        { "arguments", QJsonArray{ "a", "b c" } },
+        { "working_directory", "/tmp" },
+        { "wait", true },
+        { "timeout_ms", 0 },
+        { "capture", true },
+        { "capture_stderr", true },
+        { "filter", QJsonObject{ { "pattern", "^OK (?<n>\\d)" },
+                                 { "invert", false },
+                                 { "case_insensitive", true },
+                                 { "group", "n" } } },
+        { "stop_on_failure", true },
+        { "delay_ms", 0 } };
+    for ( const auto& group : { QJsonValue( "n" ), QJsonValue( 1 ) } ) {
+        auto step = fullStep;
+        auto filter = step.value( "filter" ).toObject();
+        filter[ "group" ] = group;
+        step[ "filter" ] = filter;
+        const auto full = withSteps( { step }, false );
+        QString why;
+        CHECK( !packcanonical::fromActions( full, &why ).isEmpty() );
+        INFO( why.toStdString() );
+        const auto loaded = ActionsConfigParser().parseJson( full );
+        CHECK( loaded.errors.isEmpty() );
+        CHECK( loaded.warnings.isEmpty() );
+        REQUIRE( loaded.responses.size() == 1 );
+        REQUIRE( loaded.responses.first().response.steps.size() == 1 );
+        CHECK( loaded.responses.first().response.steps.first().isProcess() );
+    }
+
+    // A process step needs its program, names no action and holds only a process step's
+    // properties, each as CILogg reads it (merge of #277 into #259b).
+    const auto process = []( const QJsonObject& extra ) {
+        QJsonObject step{ { "kind", "process" }, { "program", "p" } };
+        for ( auto field = extra.begin(); field != extra.end(); ++field ) {
+            step.insert( field.key(), field.value() );
+        }
+        return QJsonArray{ step };
+    };
+    const QVector<std::pair<const char*, QJsonArray>> bad{
+        { "a process step without a program", { QJsonObject{ { "kind", "process" } } } },
+        { "a process step with a blank program", process( { { "program", "  " } } ) },
+        { "a process step with an action", process( { { "action_id", 3 } } ) },
+        { "a process step with a pack action", process( { { "pack_action", "a/1" } } ) },
+        { "a process step with parameter bindings",
+          process( { { "parameters", QJsonObject{ { "x", "1" } } } } ) },
+        { "a process step with an inline payload",
+          process( { { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } ) },
+        { "a process step with an unknown property", process( { { "timeout", 5 } } ) },
+        { "a process step whose arguments are not a list", process( { { "arguments", "a b" } } ) },
+        { "a process step with an argument that is not text",
+          process( { { "arguments", QJsonArray{ "a", 1 } } } ) },
+        { "a process step whose working directory is not text",
+          process( { { "working_directory", 1 } } ) },
+        { "a process step whose wait is not a boolean", process( { { "wait", "yes" } } ) },
+        { "a process step whose capture is not a boolean", process( { { "capture", 1 } } ) },
+        { "a process step whose stop_on_failure is not a boolean",
+          process( { { "stop_on_failure", "no" } } ) },
+        { "a process step with a negative timeout", process( { { "timeout_ms", -1 } } ) },
+        { "a process step with a fractional timeout", process( { { "timeout_ms", 1.5 } } ) },
+        { "a process step with a negative delay", process( { { "delay_ms", -1 } } ) },
+        { "a process step whose filter is not an object", process( { { "filter", "^OK" } } ) },
+        { "a process step whose filter has an unknown property",
+          process( { { "filter", QJsonObject{ { "regex", "^OK" } } } } ) },
+        { "a process step with an invalid filter pattern",
+          process( { { "filter", QJsonObject{ { "pattern", "(" } } } } ) },
+        { "a process step whose filter invert is not a boolean",
+          process( { { "filter", QJsonObject{ { "invert", 1 } } } } ) },
+        { "a process step with a negative filter group",
+          process( { { "filter", QJsonObject{ { "group", -1 } } } } ) },
+        { "a process step whose filter group does not fit an int",
+          process( { { "filter", QJsonObject{ { "group", 2147483648.0 } } } } ) },
+        // #259b review: the log may not choose what runs, nor reach cmd.exe.
+        { "a process step with a placeholder in its program", process( { { "program", "${1}" } } ) },
+        { "a process step with a placeholder in its working directory",
+          process( { { "working_directory", "C:/logs/${port}" } } ) },
+        { "a batch file with a placeholder argument",
+          process( { { "program", "C:/x/Run.CMD " }, { "arguments", QJsonArray{ "a", "${line}" } } } ) },
+        { "an action step with a process field",
+          { QJsonObject{ { "action_id", 3 }, { "program", "p" } } } },
+        { "an inline step with a process field",
+          { QJsonObject{ { "kind", "inline" },
+                         { "wait", true },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+    };
+    for ( const auto& [ why, badSteps ] : bad ) {
+        INFO( why );
+        QString refused;
+        CHECK( packcanonical::fromActions( withSteps( badSteps, false ), &refused ).isEmpty() );
+        CHECK( refused.startsWith( "The pack's actions file is not valid" ) );
+    }
+    // Review round 2: the pack check uses the validation's rule (processstepsafety.h), so the
+    // same table refuses and takes the same programs, with the message the pack check gives.
+    const auto programStep = []( const char* program, const QString& argument ) {
+        return QJsonArray{ QJsonObject{ { "kind", "process" },
+                                        { "program", QString::fromLatin1( program ) },
+                                        { "arguments", QJsonArray{ argument } } } };
+    };
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( interpreter, QStringLiteral( "${line}" ) ), false ),
+                   &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "cmd.exe or a batch file" ) );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions(
+                         withSteps( programStep( interpreter, QStringLiteral( "/c" ) ), false ), &why )
+                         .isEmpty() );
+    }
+    for ( const auto* other : processstepcases::Plain ) {
+        CAPTURE( other );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions(
+                         withSteps( programStep( other, QStringLiteral( "${line}" ) ), false ), &why )
+                         .isEmpty() );
+    }
+    for ( const auto* quoted : processstepcases::Quoted ) {
+        CAPTURE( quoted );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( quoted, QStringLiteral( "--fixed" ) ), false ), &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "remove the quotes" ) );
+    }
+    // Review round 3: a colon other than the drive's (an NTFS stream) is refused, whatever the
+    // arguments.
+    for ( const auto* stream : processstepcases::Streams ) {
+        CAPTURE( stream );
+        QString refused;
+        CHECK( packcanonical::fromActions(
+                   withSteps( programStep( stream, QStringLiteral( "--fixed" ) ), false ), &refused )
+                   .isEmpty() );
+        CHECK( refused.contains( "colon other than its drive's" ) );
+        CHECK( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( stream ) ) );
+    }
+    // Review round 5: a shape Windows rewrites ("run.bat\." runs run.bat) is refused, whatever
+    // the arguments.
+    for ( const auto* shape : processstepcases::Shapes ) {
+        CAPTURE( shape );
+        for ( const auto& argument : { QStringLiteral( "--fixed" ), QStringLiteral( "${line}" ) } ) {
+            QString refused;
+            CHECK( packcanonical::fromActions( withSteps( programStep( shape, argument ), false ),
+                                               &refused )
+                       .isEmpty() );
+            CHECK( refused.contains( "whose program is not a plain path" ) );
+        }
+        CHECK( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( shape ) ) );
+    }
+    for ( const auto* name : processstepcases::Interpreters ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( name ) ) );
+    }
+    for ( const auto* name : processstepcases::Plain ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsAmbiguousShape( QString::fromLatin1( name ) ) );
+    }
+    // Behind the shape rule, the interpreter test still sees through what Windows drops.
+    for ( const auto* name : processstepcases::ShapedInterpreters ) {
+        CAPTURE( name );
+        CHECK( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( name ) ) );
+    }
+    // Review round 4: a control or format character, or whitespace but a plain space (run.bat<TAB>x
+    // runs run.bat), in the program or the working directory, whatever the arguments; a NUL too.
+    auto controlCharacters = QStringList{ QStringLiteral( "run.bat" ) + QChar( 0 ) + "foo" };
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        controlCharacters.append( QString::fromUtf16( text ) );
+    }
+    for ( const auto& text : controlCharacters ) {
+        CAPTURE( text );
+        QString refused;
+        const QJsonArray inProgram{ QJsonObject{ { "kind", "process" },
+                                                 { "program", text },
+                                                 { "arguments", QJsonArray{ "--fixed" } } } };
+        CHECK( packcanonical::fromActions( withSteps( inProgram, false ), &refused ).isEmpty() );
+        CHECK( refused.contains( "whose program holds a control character" ) );
+        const QJsonArray inFolder{ QJsonObject{ { "kind", "process" },
+                                                { "program", "tool.exe" },
+                                                { "working_directory", "C:/w" + text } } };
+        CHECK( packcanonical::fromActions( withSteps( inFolder, false ), &refused ).isEmpty() );
+        CHECK( refused.contains( "whose working_directory holds a control character" ) );
+        CHECK( cilogg::plugins::processstep::holdsControlCharacter( text ) );
+        CHECK( cilogg::plugins::processstep::refusal( text, {}, {} )
+               == cilogg::plugins::processstep::Refusal::ProgramControlCharacter );
+        CHECK( cilogg::plugins::processstep::refusal( QStringLiteral( "tool.exe" ), text, {} )
+               == cilogg::plugins::processstep::Refusal::WorkingDirectoryControlCharacter );
+    }
+    for ( const auto* plain : { "tool.exe", "C:\\Program Files\\tool.exe", "C:/a b/c.bat" } ) {
+        CAPTURE( plain );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsControlCharacter( QString::fromLatin1( plain ) ) );
+    }
+    CHECK_FALSE(
+        cilogg::plugins::processstep::holdsControlCharacter( QStringLiteral( "C:/Donn\u00E9es/\u6587.exe" ) ) );
+    // The helper itself, as both layers call it.
+    for ( const auto* interpreter : processstepcases::Interpreters ) {
+        CAPTURE( interpreter );
+        CHECK( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( interpreter ) ) );
+    }
+    for ( const auto* other : processstepcases::Plain ) {
+        CAPTURE( other );
+        CHECK_FALSE( cilogg::plugins::processstep::parsesOwnArguments( QString::fromLatin1( other ) ) );
+    }
+    for ( const auto* name : processstepcases::Interpreters ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( name ) ) );
+    }
+    for ( const auto* name : processstepcases::Plain ) {
+        CAPTURE( name );
+        CHECK_FALSE( cilogg::plugins::processstep::holdsNonDriveColon( QString::fromLatin1( name ) ) );
+    }
+    // Streams are refused, so normalising strips only trailing dots, spaces and separators.
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( " C:\\t\\x.bat. . " ) )
+           == QStringLiteral( "C:\\t\\x.bat" ) );
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:\\t\\x.bat\\.\\." ) )
+           == QStringLiteral( "C:\\t\\x.bat" ) );
+    CHECK( cilogg::plugins::processstep::normalisedProgram( QStringLiteral( "C:cmd.exe:s" ) )
+           == QStringLiteral( "C:cmd.exe:s" ) );
+
+    // A batch file without placeholders, and an exe with one in its arguments, are taken, and
+    // load as CILogg reads them.
+    for ( const auto& extra :
+          { QJsonObject{ { "program", "run.bat" }, { "arguments", QJsonArray{ "fixed" } } },
+            QJsonObject{ { "program", "tool.exe" }, { "arguments", QJsonArray{ "${line}" } } } } ) {
+        const auto file = withSteps( process( extra ), false );
+        QString why;
+        CHECK_FALSE( packcanonical::fromActions( file, &why ).isEmpty() );
+        INFO( why.toStdString() );
+        const auto loaded = ActionsConfigParser().parseJson( file );
+        CHECK( loaded.warnings.isEmpty() );
+        REQUIRE( loaded.responses.size() == 1 );
+        CHECK( loaded.responses.first().response.steps.size() == 1 );
+    }
+    {
+        QString refused;
+        auto root
+            = QJsonDocument::fromJson( withSteps( { QJsonObject{ { "action_id", 3 } } }, false ) )
+                  .object();
+        auto responses = root[ "responses" ].toArray();
+        auto item = responses.first().toObject();
+        auto response = item[ "response" ].toObject();
+        response[ "skip_if_running" ] = "yes";
+        item[ "response" ] = response;
+        responses[ 0 ] = item;
+        root[ "responses" ] = responses;
+        CHECK( packcanonical::fromActions( QJsonDocument( root ).toJson(), &refused ).isEmpty() );
+        CHECK( refused.contains( "skip_if_running" ) );
+    }
+
+    // Process steps and skip_if_running need version 5: a file that says it is older may not hold
+    // them, in the pack store and as CILogg reads the file.
+    for ( const bool skip : { false, true } ) {
+        CAPTURE( skip );
+        auto root = QJsonDocument::fromJson(
+                        withSteps( skip ? QJsonArray{ QJsonObject{ { "action_id", 3 } } }
+                                        : QJsonArray{ processStep },
+                                   skip ) )
+                        .object();
+        root[ "version" ] = 4;
+        const auto older = QJsonDocument( root ).toJson();
+        QString refused;
+        CHECK( packcanonical::fromActions( older, &refused ).isEmpty() );
+        CHECK( refused.contains( "version 5" ) );
+        const auto parsed = ActionsConfigParser().parseJson( older );
+        REQUIRE( !parsed.errors.isEmpty() );
+        CHECK( parsed.errors.first().contains( "version 5" ) );
+    }
+
+    // The trust prompt: Lua, Python decoders, or responses that start programs.
+    CHECK_FALSE( pluginsui::packNeedsTrust( { "actions", "previews" }, {} ) );
+    CHECK( pluginsui::packNeedsTrust( { "actions" }, { "Notify: notify" } ) );
+    CHECK( pluginsui::packNeedsTrust( { "lua" }, {} ) );
+    CHECK( pluginsui::packNeedsTrust( { "python_decoders" }, {} ) );
+    ResponseDefinition starting;
+    starting.id = 3;
+    starting.name = QStringLiteral( "Notify" );
+    ResponseActionStep step;
+    step.kind = ResponseStepKind::Process;
+    step.process.program = QStringLiteral( "notify" );
+    starting.response.steps = { step, step };
+    starting.response.steps[ 1 ].process.arguments = { QStringLiteral( "${port}" ),
+                                                        QStringLiteral( "two words" ) };
+    starting.response.steps[ 1 ].process.workingDirectory = QStringLiteral( "C:/work" );
+    // Each full command: program, arguments and working directory (#259b review).
+    CHECK( pluginsui::packProgramLines( { starting } )
+           == QStringList{ QStringLiteral(
+               "Notify: notify; notify \"${port}\" \"two words\" (in C:/work)" ) } );
+    // Review round 4: a name with line breaks or a bidi override is escaped as the commands are,
+    // so it cannot forge a line of the question or push the real commands out of sight.
+    auto forged = starting;
+    // U+202E built at run time: GCC's -Werror=bidi-chars refuses a bidi control in a literal.
+    const QChar rightToLeftOverride( 0x202E );
+    forged.name = QStringLiteral( "Notify\nOther: harmless.exe\n\n\n" ) + rightToLeftOverride
+                  + QStringLiteral( "txt.exe" );
+    const auto forgedLines = pluginsui::packProgramLines( { forged } );
+    REQUIRE( forgedLines.size() == 1 );
+    CHECK_FALSE( forgedLines.front().contains( QLatin1Char( '\n' ) ) );
+    CHECK_FALSE( forgedLines.front().contains( QChar( 0x202E ) ) );
+    CHECK( forgedLines.front().startsWith(
+        QStringLiteral( "\"Notify\\nOther: harmless.exe\\n\\n\\n\\u202Etxt.exe\": notify; " ) ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ),
+                                       QStringLiteral( "Pack\n" ) + rightToLeftOverride
+                                           + QStringLiteral( "x" ) )
+           == QStringLiteral( "\"Pack\\n\\u202Ex\"" ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QString{} ) == QStringLiteral( "p.id" ) );
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QStringLiteral( "My pack" ) )
+           == QStringLiteral( "My pack" ) );
+    // A trusted pack's programs count as approved while they stay the same.
+    auto& manager = ActionsManager::instance();
+    const auto packId = QStringLiteral( "test.process-trust" );
+    CHECK( manager.unapprovedPackProcesses( packId, { starting } ).size() == 1 );
+    manager.approvePackProcesses( packId, { starting } );
+    CHECK( manager.unapprovedPackProcesses( packId, { starting } ).isEmpty() );
+    auto changed = starting;
+    changed.response.steps[ 1 ].process.arguments = { QStringLiteral( "--more" ) };
+    CHECK( manager.unapprovedPackProcesses( packId, { changed } ).size() == 1 );
+    PersistentInfo::getSettings( app_settings{} )
+        .remove( QStringLiteral( "Actions/processApprovals/pack/%1" ).arg( packId ) );
 }
 
 TEST_CASE( "Pack items merge item by item and field by field", "[packmerge][E16]" )

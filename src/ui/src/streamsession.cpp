@@ -812,7 +812,12 @@ void StreamSession::handleIncomingLine( const QByteArray& lineBytes,
         }
 
         QString errorMessage;
-        if ( !executeResponseDefinition( this, response, match.captures, &errorMessage ) ) {
+        // A response that reports why it did not run (once per response: a refused process
+        // step, programs not approved) is not logged again here on every line it matches.
+        bool reported = false;
+        if ( !executeResponseDefinition( this, response, match.captures, &errorMessage,
+                                         match.lineText, &reported )
+             && !reported ) {
             LOG_WARNING << "Failed to execute response action for " << response.name.toStdString()
                         << ": " << errorMessage.toStdString();
         }

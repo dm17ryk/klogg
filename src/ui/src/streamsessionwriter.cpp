@@ -27,10 +27,7 @@ bool matches( const WriteEpoch& epoch, const QString& id, quint64 generation )
 } // namespace
 qint64 StreamSession::writerNow() const
 {
-    return writerClock_ ? writerClock_()
-                        : std::chrono::duration_cast<std::chrono::nanoseconds>(
-                              std::chrono::steady_clock::now() - writerOrigin_ )
-                              .count();
+    return writerClock_->nowNs();
 }
 void StreamSession::publishWritePolicy()
 {
@@ -139,7 +136,7 @@ void StreamSession::setupCheckedWorker()
     worker_ = workerFactory_ ? workerFactory_( settings_ ) : new SerialCaptureWorker( settings_ );
     Q_ASSERT( worker_ );
     worker_->writeContext_
-        = SerialWriteContext{ { writerEndpointId_, generation }, writerOrigin_, writePolicy_ };
+        = SerialWriteContext{ { writerEndpointId_, generation }, writerClock_, writePolicy_ };
     threadRetirement_ = std::make_shared<BackendThreadRetirement>();
     worker_->threadRetirement_ = threadRetirement_;
     worker_->loggingEnabled_ = loggingEnabled_;

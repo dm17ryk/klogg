@@ -228,26 +228,41 @@ StagedPlugin PluginRepository::stage( const QString& source, const QString& inst
 
 QJsonObject PluginRepository::packageManifest( const QString& source )
 {
+    return QJsonDocument::fromJson( packageFile( source, QStringLiteral( "plugin.json" ),
+                                                 MaxMessageBytes ) )
+        .object();
+}
+
+QByteArray PluginRepository::packageFile( const QString& source, const QString& relativePath,
+                                          qint64 maxBytes )
+{
+    // Only a plain path inside the package.
+    const auto clean = QDir::cleanPath( relativePath );
+    if ( clean.isEmpty() || QDir::isAbsolutePath( clean ) || clean.startsWith( QLatin1String( ".." ) )
+         || clean.contains( QLatin1Char( ':' ) ) || clean.contains( QLatin1Char( '\\' ) ) ) {
+        return {};
+    }
     QByteArray bytes;
     const QFileInfo info( source );
     if ( info.isDir() ) {
-        QFile file( QDir( source ).filePath( "plugin.json" ) );
-        if ( file.open( QIODevice::ReadOnly ) && file.size() <= MaxMessageBytes ) {
+        QFile file( QDir( source ).filePath( clean ) );
+        if ( !QFileInfo( file.fileName() ).isSymLink() && file.open( QIODevice::ReadOnly )
+             && file.size() <= maxBytes ) {
             bytes = file.readAll();
         }
     }
     else if ( info.isFile() && info.size() <= MaxPackageBytes ) {
         KZip zip( source );
         if ( zip.open( QIODevice::ReadOnly ) ) {
-            const auto* entry = zip.directory()->entry( "plugin.json" );
+            const auto* entry = zip.directory()->entry( clean );
             const auto* file = entry && entry->isFile() ? static_cast<const KArchiveFile*>( entry )
                                                         : nullptr;
-            if ( file && file->size() <= MaxMessageBytes ) {
+            if ( file && file->size() <= maxBytes ) {
                 bytes = file->data();
             }
         }
     }
-    return QJsonDocument::fromJson( bytes ).object();
+    return bytes;
 }
 
 QString PluginRepository::commit( const StagedPlugin& stage, const QString& installRoot )
