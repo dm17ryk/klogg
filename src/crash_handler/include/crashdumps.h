@@ -41,6 +41,9 @@ public:
     // True where CILogg writes minidumps (Windows). Elsewhere a crash leaves the text record
     // (with the stack) and, when the system allows it, a core dump.
     static bool minidumpsSupported();
+    // #315: the stack, in bytes, that the calling thread keeps for a stack overflow's handler; on
+    // Windows install() sets it for the thread that installs the handlers, 0 elsewhere.
+    static unsigned long overflowStackGuarantee();
 
     // Writes a minidump of this process now (all threads, no crash). False and *error where
     // minidumps are not supported or the file cannot be written.

@@ -1666,7 +1666,9 @@
         {
           "id": "F01g",
           "status": "implemented_pending_gates",
-          "integrationState": "open_pr",
+          "integrationState": "merged",
+          "commit": "be0054b48f6836ff08a156fa787c625850091f65",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/302",
           "base": "46e10161fb8f444dabcf026d49ae4b1df78de858",
           "branch": "AgentK/f01g-query-spec",
           "scope": "Versioned QuerySpec envelope (stages with stable IDs, kinds, input field IDs, typed outputs, FieldValue literals, bounded scalar parameters; Limit/Top count) with queryHash, and DatasetDescriptor / DatasetPage value types with completion rules, schema-checked rows, revision-bound cursors and checkPageCursor; strict v1 codecs",
@@ -1681,6 +1683,27 @@
             "No producer or transport publishes these shapes yet: describe_dataset / typed get_analysis_results GUI/CLI/MCP parity (F01h) and AnalysisDatasetService paging (F07) remain.",
             "The formal wire schema (schemas/cilogg-dataset-v1.schema.json, F01f, merged) does not describe queryspec/descriptor/page yet; extending it is a follow-up slice.",
             "Lineage handles on rows are left to F10."
+          ]
+        },
+        {
+          "id": "F01h1",
+          "status": "implemented_pending_gates",
+          "integrationState": "open_pr",
+          "base": "be0054b48f6836ff08a156fa787c625850091f65",
+          "branch": "AgentK/f01h1-capture-dataset",
+          "scope": "Pure capture-dataset adapter translating retained AnalysisJobService regex-capture result pages into the F01g DatasetDescriptor / DatasetPage (physicalLine, matched, up to 7 typed captures), with opt-in typed get_analysis_results and a new describe_dataset on the direct path",
+          "rulings": [
+            "Typed output is opt-in through the request member 'dataset'; without it the untyped get_analysis_results output is byte-for-byte unchanged.",
+            "One dataset row per retained physical line, taking the first match of the chosen subpattern; physicalLine is the row's lineNumber, never a table index; row IDs are absolute retained-row positions.",
+            "datasetRevision is a documented constant 1 until F11 live epochs; the typed cursor token is <service cursor>|<selection hash>, bound to the revision stamp and to the capture selection (stale_cursor / invalid_cursor).",
+            "Conversion failures and over-long values become Invalid with the cut raw lexeme and reason; at most 7 captures so one row always fits; typed pages are split while they exceed the F01g unit budget or an 8 MiB - 64 KiB JSON byte bound.",
+            "Value-count jobs give unsupported_dataset_kind; expired jobs give job_expired, never an empty dataset."
+          ],
+          "localVerification": "Scratch clang build of the adapter and F01g sources: 35 cases, 3582 assertions (capturedataset 17 cases, 504 assertions); clang -fsyntax-only (-Wshadow-all -Wconversion -Wsign-conversion -Wshorten-64-to-32) and GCC 13.2 (-Wdangling-reference) checks clean on every changed translation unit. Three independent local review rounds (3, 4 and 5 findings: cursor-selection binding, page blocking, selection errors, a status/results race, error paths, lexeme-cut and byte-estimate tests, a JSON byte bound, a zero page count, duplicate group names) all fixed before the first push. MSVC build and the direct-path UI tests pending a build slot.",
+          "limitations": [
+            "CLI, commander and MCP wiring plus byte-for-byte direct/CLI/MCP parity are F01h2.",
+            "Selection errors (unknown subpattern or capture group) surface when a row exercises them: the job status does not expose the compiled pattern's group names.",
+            "Rows carry physical line numbers but no byte offsets (provenance is not in the retained rows)."
           ]
         }
       ]

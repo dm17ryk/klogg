@@ -1,10 +1,12 @@
 // Copyright (C) 2026 CILogg contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "analysiscommands.h"
+#include "datasetpage.h"
 #include "logdata.h"
 #include "logfiltereddata.h"
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
@@ -21,6 +23,31 @@ QVariantMap finishCommandJob( AnalysisJobService& service, const QString& id )
         },
         10000 ) );
     return service.status( id );
+}
+QVariantMap captureDatasetWire( const QString& type = QStringLiteral( "uint64" ) )
+{
+    return { { "schemaVersion", 1 },
+             { "subpattern", 0 },
+             { "captures", QVariantList{ QVariantMap{ { "capture", "value" },
+                                                      { "fieldId", "value" },
+                                                      { "name", "Value" },
+                                                      { "type", type } } } } };
+}
+QString startCaptureJob( AnalysisJobService& service )
+{
+    const auto started = executeAnalysisOperation(
+        service, "regex_evaluate",
+        { { "scope", "text" },
+          { "pattern", "(?<value>\\d+)" },
+          { "text", "a 1\nnone\nb 18446744073709551615\nc 3" },
+          { "requestRevision", "5" } },
+        {}, ANALYSIS_WORKER_PATH );
+    REQUIRE( started.ok );
+    return started.payload.value( "jobId" ).toString();
+}
+QByteArray compactJson( const QVariantMap& value )
+{
+    return QJsonDocument::fromVariant( value ).toJson( QJsonDocument::Compact );
 }
 std::shared_ptr<LogData> commandSource( const QString& path )
 {
@@ -77,6 +104,156 @@ TEST_CASE( "Analysis JSON operations preserve identity captures and paging",
     CHECK( executeAnalysisOperation( service, "get_analysis_job", { { "jobId", id } } )
                .payload.value( "reason" )
            == "job_expired" );
+}
+
+TEST_CASE( "Typed capture datasets describe and page a regex job directly",
+           "[logdata][analysiscommands][data][F01][capturedataset]" )
+{
+    AnalysisJobService service;
+    const auto id = startCaptureJob( service );
+    REQUIRE( finishCommandJob( service, id ).value( "complete" ).toBool() );
+    // Without `dataset` the existing output is unchanged.
+    const auto untyped = executeAnalysisOperation( service, "get_analysis_results",
+                                                   { { "jobId", id }, { "pageSize", 2 } } );
+    REQUIRE( untyped.ok );
+    CHECK( compactJson( untyped.payload ) == compactJson( service.results( id, {}, 2 ) ) );
+    CHECK_FALSE( untyped.payload.contains( "schemaVersion" ) );
+
+    const auto described = executeAnalysisOperation(
+        service, "describe_dataset", { { "jobId", id }, { "dataset", captureDatasetWire() } } );
+    REQUIRE( described.ok );
+    const auto descriptor = decodeDatasetDescriptor( described.payload );
+    REQUIRE( descriptor.value );
+    CHECK( descriptor.value->completion().state == DatasetState::Complete );
+    CHECK( descriptor.value->revision().requestRevision() == 5 );
+    CHECK( descriptor.value->schema().columns().size() == 3 );
+
+    const auto first = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "pageSize", 2 } } );
+    REQUIRE( first.ok );
+    const auto firstPage = decodeDatasetPage(
+        QJsonDocument::fromJson( compactJson( first.payload ) ).object().toVariantMap() );
+    REQUIRE( firstPage.value );
+    REQUIRE( firstPage.value->schema() );
+    REQUIRE( firstPage.value->rows().size() == 2 );
+    REQUIRE( firstPage.value->nextCursor() );
+    // Physical lines are the matching lines' numbers, not their positions in the results.
+    const auto& rows = firstPage.value->rows();
+    CHECK( rows[ 0 ].rowId() == "0" );
+    CHECK( std::get<quint64>( rows[ 0 ].values()[ 0 ].payload() ) == 1 );
+    CHECK( std::get<quint64>( rows[ 0 ].values()[ 2 ].payload() ) == 1 );
+    CHECK( rows[ 1 ].rowId() == "1" );
+    CHECK( std::get<quint64>( rows[ 1 ].values()[ 0 ].payload() ) == 3 );
+    CHECK( std::get<quint64>( rows[ 1 ].values()[ 2 ].payload() ) == 18446744073709551615ULL );
+
+    const auto cursor = first.payload.value( "nextCursor" ).toMap();
+    const auto second = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "cursor", cursor } } );
+    REQUIRE( second.ok );
+    const auto secondPage = decodeDatasetPage( second.payload );
+    REQUIRE( secondPage.value );
+    CHECK_FALSE( secondPage.value->schema() );
+    CHECK_FALSE( secondPage.value->nextCursor() );
+    REQUIRE( secondPage.value->rows().size() == 1 );
+    CHECK( secondPage.value->rows()[ 0 ].rowId() == "2" );
+    CHECK( std::get<quint64>( secondPage.value->rows()[ 0 ].values()[ 0 ].payload() ) == 4 );
+}
+
+TEST_CASE( "Typed capture dataset cursors are bound to their job and spec",
+           "[logdata][analysiscommands][data][F01][capturedataset]" )
+{
+    AnalysisJobService service;
+    const auto id = startCaptureJob( service );
+    const auto other = startCaptureJob( service );
+    finishCommandJob( service, id );
+    finishCommandJob( service, other );
+    const auto firstOf = [ & ]( const QString& job ) {
+        const auto result = executeAnalysisOperation(
+            service, "get_analysis_results",
+            { { "jobId", job }, { "dataset", captureDatasetWire() }, { "pageSize", 1 } } );
+        REQUIRE( result.ok );
+        return result.payload.value( "nextCursor" ).toMap();
+    };
+    const auto reason = [ & ]( const QVariantMap& arguments ) {
+        const auto result = executeAnalysisOperation( service, "get_analysis_results", arguments );
+        CHECK_FALSE( result.ok );
+        return result.payload.value( "reason" ).toString();
+    };
+    const auto cursor = firstOf( id );
+    CHECK( reason( { { "jobId", id },
+                     { "dataset", captureDatasetWire( QStringLiteral( "int64" ) ) },
+                     { "cursor", cursor } } )
+           == "stale_cursor" );
+    CHECK( reason( { { "jobId", id },
+                     { "dataset", captureDatasetWire() },
+                     { "cursor", firstOf( other ) } } )
+           == "stale_cursor" );
+    // Same columns, another selection: group 1 instead of "value", or another subpattern.
+    auto byNumber = captureDatasetWire();
+    auto columns = byNumber[ "captures" ].toList();
+    auto column = columns[ 0 ].toMap();
+    column[ "capture" ] = 1;
+    columns[ 0 ] = column;
+    byNumber[ "captures" ] = columns;
+    auto otherSubpattern = captureDatasetWire();
+    otherSubpattern[ "subpattern" ] = 1;
+    for ( const auto& selection : { byNumber, otherSubpattern } )
+        CHECK( reason( { { "jobId", id }, { "dataset", selection }, { "cursor", cursor } } )
+               == "stale_cursor" );
+    CHECK( reason( { { "jobId", id },
+                     { "dataset", captureDatasetWire() },
+                     { "cursor", cursor.value( "token" ) } } )
+           == "invalid_cursor" );
+    const auto notMap = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "cursor", "text" } } );
+    CHECK( notMap.payload.value( "reason" ) == "invalid_cursor" );
+    CHECK( notMap.payload.value( "fieldId" ) == "cursor" );
+    auto forged = cursor;
+    const auto token = cursor.value( "token" ).toString();
+    const auto suffix = token.mid( token.indexOf( QLatin1Char( '|' ) ) );
+    forged[ "token" ] = QStringLiteral( "forged" ) + suffix;
+    CHECK( reason( { { "jobId", id }, { "dataset", captureDatasetWire() }, { "cursor", forged } } )
+           == "invalid_cursor" );
+    auto noToken = cursor;
+    noToken.remove( "token" );
+    const auto noTokenResult = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "cursor", noToken } } );
+    CHECK( noTokenResult.payload.value( "reason" ) == "invalid_dataset_reference" );
+    CHECK( noTokenResult.payload.value( "fieldId" ) == "cursor" );
+    forged[ "token" ] = "forged";
+    CHECK( reason( { { "jobId", id }, { "dataset", captureDatasetWire() }, { "cursor", forged } } )
+           == "invalid_cursor" );
+    auto malformed = captureDatasetWire();
+    malformed[ "subpattern" ] = 64;
+    const auto rejected = executeAnalysisOperation( service, "describe_dataset",
+                                                    { { "jobId", id }, { "dataset", malformed } } );
+    CHECK( rejected.payload.value( "reason" ) == "invalid_subpattern" );
+    CHECK( rejected.payload.value( "fieldId" ) == "dataset.subpattern" );
+    CHECK( reason( { { "jobId", id }, { "dataset", "spec" } } ) == "invalid_capture_dataset_spec" );
+    CHECK( executeAnalysisOperation( service, "describe_dataset", { { "jobId", id } } )
+               .payload.value( "reason" )
+           == "invalid_request" );
+    const auto badSize = executeAnalysisOperation(
+        service, "get_analysis_results",
+        { { "jobId", id }, { "dataset", captureDatasetWire() }, { "pageSize", 1.5 } } );
+    CHECK( badSize.payload.value( "reason" ) == "invalid_page_size" );
+    CHECK( badSize.payload.value( "fieldId" ) == "pageSize" );
+    REQUIRE( executeAnalysisOperation( service, "release_analysis_job", { { "jobId", id } } ).ok );
+    for ( const auto& operation : { "describe_dataset", "get_analysis_results" } ) {
+        const auto expired = executeAnalysisOperation(
+            service, operation, { { "jobId", id }, { "dataset", captureDatasetWire() } } );
+        CHECK( expired.payload.value( "reason" ) == "job_expired" );
+        CHECK( expired.payload.value( "fieldId" ) == "jobId" );
+    }
+    // The untyped operations keep their reason-only errors.
+    const auto untyped
+        = executeAnalysisOperation( service, "get_analysis_results", { { "jobId", id } } );
+    CHECK( untyped.payload.value( "reason" ) == "job_expired" );
+    CHECK_FALSE( untyped.payload.contains( "fieldId" ) );
 }
 
 TEST_CASE( "Analysis operation validation and cancellation remain deterministic",

@@ -1405,14 +1405,19 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
     // Review round 4: a name with line breaks or a bidi override is escaped as the commands are,
     // so it cannot forge a line of the question or push the real commands out of sight.
     auto forged = starting;
-    forged.name = QStringLiteral( "Notify\nOther: harmless.exe\n\n\n\u202Etxt.exe" );
+    // U+202E built at run time: GCC's -Werror=bidi-chars refuses a bidi control in a literal.
+    const QChar rightToLeftOverride( 0x202E );
+    forged.name = QStringLiteral( "Notify\nOther: harmless.exe\n\n\n" ) + rightToLeftOverride
+                  + QStringLiteral( "txt.exe" );
     const auto forgedLines = pluginsui::packProgramLines( { forged } );
     REQUIRE( forgedLines.size() == 1 );
     CHECK_FALSE( forgedLines.front().contains( QLatin1Char( '\n' ) ) );
     CHECK_FALSE( forgedLines.front().contains( QChar( 0x202E ) ) );
     CHECK( forgedLines.front().startsWith(
         QStringLiteral( "\"Notify\\nOther: harmless.exe\\n\\n\\n\\u202Etxt.exe\": notify; " ) ) );
-    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QStringLiteral( "Pack\n\u202Ex" ) )
+    CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ),
+                                       QStringLiteral( "Pack\n" ) + rightToLeftOverride
+                                           + QStringLiteral( "x" ) )
            == QStringLiteral( "\"Pack\\n\\u202Ex\"" ) );
     CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QString{} ) == QStringLiteral( "p.id" ) );
     CHECK( pluginsui::packPromptLabel( QStringLiteral( "p.id" ), QStringLiteral( "My pack" ) )

@@ -1726,6 +1726,9 @@ TEST_CASE( "A response skips while its program still runs, and runs nothing unap
     REQUIRE( executeResponseDefinition( &session, response, {}, &error ) );
     CHECK( responseEntries( QStringLiteral( "skipped_running" ) ).size() == 1 );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).size() == 1 );
+    // A step that does not wait goes on once its program has started: on Windows that is inside
+    // start(), on Linux and macOS only when the event loop delivers started().
+    CHECK( QTest::qWaitFor( [] { return journaledSends().size() == 1; }, 5000 ) );
     CHECK( journaledSends().size() == 1 );
     REQUIRE( waitForPrograms( session ) );
     // Once it has exited, it runs again; without skip_if_running it would not have waited.
