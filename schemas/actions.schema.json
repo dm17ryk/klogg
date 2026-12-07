@@ -39,7 +39,7 @@
             }
         }
     },
-    "$comment": "Inline response steps need version 5: a file of version 1, 3 or 4 may not hold them (#259).",
+    "$comment": "Inline and process response steps and skip_if_running need version 5: a file of version 1, 3 or 4 may not hold them (#259, #259b).",
     "if": {
         "required": [
             "version"
@@ -60,6 +60,11 @@
                 "items": {
                     "properties": {
                         "response": {
+                            "not": {
+                                "required": [
+                                    "skip_if_running"
+                                ]
+                            },
                             "properties": {
                                 "steps": {
                                     "items": {
@@ -69,7 +74,10 @@
                                             ],
                                             "properties": {
                                                 "kind": {
-                                                    "const": "inline"
+                                                    "enum": [
+                                                        "inline",
+                                                        "process"
+                                                    ]
                                                 }
                                             }
                                         }
@@ -489,10 +497,82 @@
                 }
             }
         },
+        "responseStepWithoutProcessFields": {
+            "description": "A step of kind \"action\" or \"inline\" holds none of a process step's fields (#259b).",
+            "not": {
+                "anyOf": [
+                    {
+                        "required": [
+                            "program"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "arguments"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "working_directory"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "wait"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "timeout_ms"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "capture"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "capture_stderr"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "filter"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "stop_on_failure"
+                        ]
+                    }
+                ]
+            }
+        },
+        "processStepWithoutBatchPlaceholders": {
+            "description": "A step of kind \"process\" whose program parses its own arguments as a command line holds no placeholder in its arguments: cmd.exe reads them by its own rules, so text from the log could run other commands. Such a program is cmd or cmd.exe, or a batch file (.bat or .cmd), any case, after a drive (C:cmd.exe is cmd.exe in the drive's current folder) (processstepsafety.h). The pattern below still strips trailing dots and spaces, as Windows does, though the program's own rule refuses them (and a last \".\" or \"..\" part, and empty parts) first. A program with an NTFS stream (file.txt:run.bat) is refused by the program's own rule.",
+            "not": {
+                "required": [
+                    "program",
+                    "arguments"
+                ],
+                "properties": {
+                    "program": {
+                        "pattern": "^\\s*(?:[A-Za-z]:|[\\\\/]{2}[?.][\\\\/][A-Za-z]:)?(?:[^\\\\/]*[\\\\/])*(?:[^\\\\/:]*\\.(?:[bB][aA][tT]|[cC][mM][dD])|[cC][mM][dD](?:\\.[eE][xX][eE])?)[.\\s]*$"
+                    },
+                    "arguments": {
+                        "contains": {
+                            "type": "string",
+                            "pattern": "\\$\\{"
+                        }
+                    }
+                }
+            }
+        },
         "responseStep": {
             "type": "object",
             "additionalProperties": false,
-            "description": "One step of a response, run in order. delay_ms counts from the previous step (or from the match for the first step). A step of kind \"action\" (the default when kind is absent) sends a saved action; a step of kind \"inline\" sends its own inline action.",
+            "description": "One step of a response, run in order. delay_ms counts from the previous step (or from the match for the first step; for a step after a process step that waits, from the program's exit). A step of kind \"action\" (the default when kind is absent) sends a saved action; a step of kind \"inline\" sends its own inline action; a step of kind \"process\" starts a program.",
             "oneOf": [
                 {
                     "required": [
@@ -503,11 +583,18 @@
                             "const": "action"
                         }
                     },
-                    "not": {
-                        "required": [
-                            "action"
-                        ]
-                    }
+                    "allOf": [
+                        {
+                            "not": {
+                                "required": [
+                                    "action"
+                                ]
+                            }
+                        },
+                        {
+                            "$ref": "#/$defs/responseStepWithoutProcessFields"
+                        }
+                    ]
                 },
                 {
                     "required": [
@@ -540,6 +627,53 @@
                                     "parameters"
                                 ]
                             }
+                        },
+                        {
+                            "$ref": "#/$defs/responseStepWithoutProcessFields"
+                        }
+                    ]
+                },
+                {
+                    "required": [
+                        "kind",
+                        "program"
+                    ],
+                    "properties": {
+                        "kind": {
+                            "const": "process"
+                        }
+                    },
+                    "allOf": [
+                        {
+                            "not": {
+                                "required": [
+                                    "action_id"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "pack_action"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "parameters"
+                                ]
+                            }
+                        },
+                        {
+                            "not": {
+                                "required": [
+                                    "action"
+                                ]
+                            }
+                        },
+                        {
+                            "$ref": "#/$defs/processStepWithoutBatchPlaceholders"
                         }
                     ]
                 }
@@ -548,10 +682,92 @@
                 "kind": {
                     "enum": [
                         "action",
-                        "inline"
+                        "inline",
+                        "process"
                     ],
                     "default": "action",
-                    "description": "What the step sends: a saved action (action_id) or an inline action (action). Steps of kind \"inline\" need version 5."
+                    "description": "What the step does: send a saved action (action_id) or an inline action (action), or start a program (program). Steps of kind \"inline\" or \"process\" need version 5."
+                },
+                "program": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "not": {
+                        "pattern": "\\$\\{|\"|[\u0000-\u001F\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\uD804\uDCBD\uD804\uDCCD\uD80D\uDC30-\uD80D\uDC3F\uD82F\uDCA0-\uD82F\uDCA3\uD834\uDD73-\uD834\uDD7A\uDB40\uDC01\uDB40\uDC20-\uDB40\uDC7F]|^(?!\\s*(?:[A-Za-z]:|[\\\\/]{2}[?.][\\\\/][A-Za-z]:)?[^:]*$)|^(?!\\s*(?:[\\\\/]{2}[?.][\\\\/](?:[A-Za-z]:[\\\\/]?)?[^\\\\/:]*[^\\\\/:. ](?:[\\\\/][^\\\\/:]*[^\\\\/:. ])*|(?:[\\\\/]{2}(?![?.][\\\\/])|[A-Za-z]:[\\\\/]?|[\\\\/])?(?:(?:\\.\\.?|[^\\\\/:]*[^\\\\/:. ])[\\\\/])*[^\\\\/:]*[^\\\\/:. ])\\s*$)"
+                    },
+                    "description": "The program a step of kind \"process\" starts, directly (never through a shell unless it is one), as written: it may not be blank and may hold no placeholder (${...}), so the log never chooses what runs, no quote (CILogg quotes the path itself: remove the quotes around a copied path), no control or invisible format character and no whitespace but a plain space (Windows ends the program at a tab as at a space, so run.bat<TAB>x would run run.bat), and no colon but its drive's (C:\\tools\\x.exe, C:x.exe, \\\\?\\C:\\x.exe): file.txt:run.bat names an NTFS stream, which is refused. It must be a plain path, as Windows would otherwise change it before it runs it: it may not end in \\, / or a . or .. part, nor hold an empty part (C:\\x\\\\run.bat; the leading \\\\ of a UNC path or of a \\\\?\\ prefix is not one), or a part that ends in a dot or a space (run.bat\\. would run run.bat, and run.bat. is refused rather than read as run.bat). A . or .. folder before the file name is allowed (./run.sh, ..\\bin\\tool.exe, C:\\x\\..\\cmd.exe), except after a \\\\?\\ or \\\\.\\ prefix. cmd.exe, and a batch file (.bat or .cmd), which runs through cmd.exe, read their own command line by rules QProcess does not quote for, so their arguments may hold no placeholder. A program that treats an argument as code (powershell -Command ${line}, python -c ${line}) runs the log text as code by design."
+                },
+                "arguments": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "description": "The program's arguments, each passed as one argument (spaces included) after its placeholders are replaced. Placeholders: ${line}, ${match}, ${1}.., named captures, ${port}, ${tab}, ${timestamp}. Not allowed when the program is cmd.exe or a batch file (.bat or .cmd)."
+                },
+                "working_directory": {
+                    "type": "string",
+                    "default": "",
+                    "not": {
+                        "pattern": "\\$\\{|[\u0000-\u001F\u007F-\u00A0\u00AD\u0600-\u0605\u061C\u06DD\u070F\u0890\u0891\u08E2\u1680\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2064\u2066-\u206F\u3000\uFEFF\uFFF9-\uFFFB\uD804\uDCBD\uD804\uDCCD\uD80D\uDC30-\uD80D\uDC3F\uD82F\uDCA0-\uD82F\uDCA3\uD834\uDD73-\uD834\uDD7A\uDB40\uDC01\uDB40\uDC20-\uDB40\uDC7F]"
+                    },
+                    "description": "The program's working directory, as written (no placeholder, no control or invisible format character, no whitespace but a plain space); empty for CILogg's own."
+                },
+                "wait": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "The next step starts after the program exits (or times out); false starts it at once."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "default": 30000,
+                    "description": "While waiting: a program still running after this long is killed and the step fails. 0 waits without a limit."
+                },
+                "capture": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Read the program's output (stdout); without it the output is discarded."
+                },
+                "capture_stderr": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Read stderr too, merged with stdout."
+                },
+                "filter": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Which captured output lines are kept: all while pattern is empty; else the lines the regular expression matches (or, inverted, those it does not), whole or only the group's text.",
+                    "properties": {
+                        "pattern": {
+                            "type": "string",
+                            "default": ""
+                        },
+                        "invert": {
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "case_insensitive": {
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "group": {
+                            "type": [
+                                "string",
+                                "integer"
+                            ],
+                            "minimum": 0,
+                            "maximum": 2147483647,
+                            "default": "",
+                            "description": "The capture group to keep, by number or name; empty keeps the whole line."
+                        }
+                    }
+                },
+                "stop_on_failure": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "A program that fails to start, exits with a code other than 0 or times out ends the response's run; else the failure is only logged."
                 },
                 "action_id": {
                     "type": "integer",
@@ -630,6 +846,11 @@
                 "stop_communication": {
                     "type": "boolean",
                     "default": false
+                },
+                "skip_if_running": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "A match while a program an earlier run of this response started on the tab still runs starts no new run. Needs version 5."
                 }
             },
             "allOf": [

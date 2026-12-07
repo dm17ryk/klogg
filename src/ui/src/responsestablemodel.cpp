@@ -89,9 +89,16 @@ QVariant ResponsesTableModel::data( const QModelIndex& index, int role ) const
         break;
     case 2:
         if ( role == Qt::DisplayRole ) {
-            return origin.packId.isEmpty()
-                       ? response.name
-                       : QStringLiteral( "%1 (%2)" ).arg( response.name, origin.packName );
+            // A response that starts programs says so (#259b), and one a refused process step
+            // keeps from running at all (review round 6) says that instead.
+            const auto name
+                = !responseProcessRefusal( response ).isEmpty()
+                      ? tr( "%1 [cannot run: a process step is refused]" ).arg( response.name )
+                  : responseProcessPrograms( response ).isEmpty()
+                      ? response.name
+                      : tr( "%1 [starts programs]" ).arg( response.name );
+            return origin.packId.isEmpty() ? name
+                                           : QStringLiteral( "%1 (%2)" ).arg( name, origin.packName );
         }
         break;
     case 3:
@@ -224,9 +231,20 @@ QString ResponsesTableModel::tooltipForResponse( const ResponseDefinition& respo
         if ( step.isInline() ) {
             inlineSteps.append( tr( "Inline: %1" ).arg( truncateText( step.inlineAction.value, 64 ) ) );
         }
-        else {
+        else if ( step.runsAction() ) {
             ++linkedActions;
         }
+    }
+    // The programs it starts (#259b), first: they run on this computer.
+    const auto programs = responseProcessPrograms( response );
+    if ( !programs.isEmpty() ) {
+        tooltip.append( '\n' );
+        tooltip.append( tr( "Starts programs: %1" ).arg( programs.join( QStringLiteral( ", " ) ) ) );
+    }
+    // Review round 6: why it runs none of its steps, until the step is fixed in Edit Response.
+    if ( const auto refusal = responseProcessRefusal( response ); !refusal.isEmpty() ) {
+        tooltip.append( '\n' );
+        tooltip.append( tr( "Cannot run, none of its steps runs: %1" ).arg( refusal ) );
     }
     if ( linkedActions == 0 && response.response.hasActionId ) {
         linkedActions = 1;

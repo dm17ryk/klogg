@@ -9,7 +9,9 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -33,11 +35,29 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <limits>
 
+#include "actionsmanager.h"
 #include "configuration.h"
 #include "previewdecodeutils.h"
 
 namespace {
+// A process step's arguments as the form's one-per-line text holds them: one per line, a
+// trailing carriage return dropped, an empty line no argument.
+QStringList processArgumentsFromLines( const QString& text )
+{
+    QStringList arguments;
+    for ( auto argument : text.split( QLatin1Char( '\n' ) ) ) {
+        if ( argument.endsWith( QLatin1Char( '\r' ) ) ) {
+            argument.chop( 1 );
+        }
+        if ( !argument.isEmpty() ) {
+            arguments.append( argument );
+        }
+    }
+    return arguments;
+}
+
 QByteArray displayedStringToBytes( const QString& text )
 {
     QByteArray bytes;
@@ -237,6 +257,9 @@ class ResponseActionStepDialog : public QDialog {
                              responseStepKindToString( ResponseStepKind::Action ) );
         kindCombo_->addItem( tr( "Inline action" ),
                              responseStepKindToString( ResponseStepKind::Inline ) );
+        kindCombo_->addItem( tr( "Run program" ),
+                             responseStepKindToString( ResponseStepKind::Process ) );
+        createProcessPanel();
 
         filterEdit_ = new QLineEdit( this );
         filterEdit_->setObjectName( QStringLiteral( "responseStepFilterEdit" ) );
@@ -387,6 +410,7 @@ class ResponseActionStepDialog : public QDialog {
         layout->addLayout( kindLayout );
         layout->addWidget( actionPanel_ );
         layout->addWidget( inlinePanel_ );
+        layout->addWidget( processPanel_ );
         layout->addLayout( delayLayout );
         layout->addStretch( 1 );
         layout->addWidget( buttons_ );
@@ -412,6 +436,9 @@ class ResponseActionStepDialog : public QDialog {
             inlineTypeCombo_->setCurrentIndex( typeIndex >= 0 ? typeIndex : 0 );
             inlineValueEdit_->setPlainText( step.inlineAction.value );
         }
+        else if ( step.isProcess() ) {
+            setProcess( step.process );
+        }
         else {
             filterEdit_->clear();
             parametersEdit_->setPlainText( QString::fromUtf8(
@@ -430,6 +457,13 @@ class ResponseActionStepDialog : public QDialog {
             result.kind = ResponseStepKind::Inline;
             result.delayMs = delaySpin_->value();
             result.inlineAction = inlineSequence();
+            return result;
+        }
+        if ( isProcessKind() ) {
+            ResponseActionStep result;
+            result.kind = ResponseStepKind::Process;
+            result.delayMs = delaySpin_->value();
+            result.process = processStep();
             return result;
         }
         ResponseActionStep result{ actionCombo_->currentData().toInt(), delaySpin_->value() };
@@ -474,6 +508,15 @@ protected:
             QString errorMessage;
             if ( !validateResponseInlineStep( tr( "Inline action" ), inlineSequence(),
                                               &errorMessage ) ) {
+                QMessageBox::warning( this, tr( "Response Step" ), errorMessage );
+                return;
+            }
+            QDialog::accept();
+            return;
+        }
+        if ( isProcessKind() ) {
+            QString errorMessage;
+            if ( !validateResponseProcessStep( processStep(), &errorMessage ) ) {
                 QMessageBox::warning( this, tr( "Response Step" ), errorMessage );
                 return;
             }
@@ -567,6 +610,213 @@ protected:
                == ResponseStepKind::Inline;
     }
 
+    bool isProcessKind() const
+    {
+        return responseStepKindFromString( kindCombo_->currentData().toString() )
+               == ResponseStepKind::Process;
+    }
+
+    // What a process step (#259b) starts and how: its program, arguments (one per line),
+    // working directory, wait and timeout, output capture and filter, and stop on failure.
+    void createProcessPanel()
+    {
+        processPanel_ = new QWidget( this );
+        processPanel_->setObjectName( QStringLiteral( "responseStepProcessPanel" ) );
+        const auto named = []( QWidget* widget, const char* name ) {
+            widget->setObjectName( QLatin1String( name ) );
+            return widget;
+        };
+        processProgramEdit_ = new QLineEdit( processPanel_ );
+        named( processProgramEdit_, "responseStepProcessProgram" );
+        processProgramEdit_->setToolTip(
+            tr( "The program to start, as written (no ${...} placeholder, no quotes: CILogg "
+                "quotes the path itself). It is started directly, not through a shell." ) );
+        auto* browse = new QPushButton( tr( "Browse..." ), processPanel_ );
+        named( browse, "responseStepProcessBrowse" );
+        connect( browse, &QPushButton::clicked, this, [ this ]() {
+            const auto path
+                = QFileDialog::getOpenFileName( this, tr( "Program" ), processProgramEdit_->text() );
+            if ( !path.isEmpty() ) {
+                processProgramEdit_->setText( QDir::toNativeSeparators( path ) );
+            }
+        } );
+        auto* programRow = new QHBoxLayout;
+        programRow->setContentsMargins( 0, 0, 0, 0 );
+        programRow->addWidget( processProgramEdit_, 1 );
+        programRow->addWidget( browse );
+
+        processArgumentsEdit_ = new QPlainTextEdit( processPanel_ );
+        named( processArgumentsEdit_, "responseStepProcessArguments" );
+        processArgumentsEdit_->setAccessibleName( tr( "Program arguments" ) );
+        processArgumentsEdit_->setToolTip(
+            tr( "One argument per line; each stays one argument, spaces included. ${line}, "
+                "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced; not for "
+                "cmd.exe or a batch file (.bat or .cmd), which parse their own command line." ) );
+        processArgumentsEdit_->setTabChangesFocus( true );
+        processArgumentsEdit_->setMinimumHeight( 70 );
+        // #259b review round 3: arguments one per line cannot show (an empty one, one with a line
+        // break, from a file or Commander) are kept as they are, shown quoted and read only.
+        processArgumentsNote_ = new QLabel(
+            tr( "Some arguments are empty or hold a line break, which one argument per line cannot "
+                "show: they are shown quoted and kept as they are. Change them in the response's "
+                "JSON text." ),
+            processPanel_ );
+        named( processArgumentsNote_, "responseStepProcessArgumentsNote" );
+        processArgumentsNote_->setWordWrap( true );
+        processArgumentsNote_->setVisible( false );
+        auto* argumentsColumn = new QVBoxLayout;
+        argumentsColumn->setContentsMargins( 0, 0, 0, 0 );
+        argumentsColumn->addWidget( processArgumentsEdit_ );
+        argumentsColumn->addWidget( processArgumentsNote_ );
+
+        processWorkingDirectoryEdit_ = new QLineEdit( processPanel_ );
+        named( processWorkingDirectoryEdit_, "responseStepProcessWorkingDirectory" );
+        processWorkingDirectoryEdit_->setPlaceholderText( tr( "CILogg's own" ) );
+
+        processWaitCheck_ = new QCheckBox( tr( "Wait for exit" ), processPanel_ );
+        named( processWaitCheck_, "responseStepProcessWait" );
+        processWaitCheck_->setToolTip( tr( "The next step starts after the program exits; "
+                                           "else at once." ) );
+        processTimeoutSpin_ = new QSpinBox( processPanel_ );
+        named( processTimeoutSpin_, "responseStepProcessTimeout" );
+        // Every timeout the validation takes (a whole number from 0 that fits an int), so a
+        // larger one read from a file is kept, not clipped.
+        processTimeoutSpin_->setRange( 0, std::numeric_limits<int>::max() );
+        processTimeoutSpin_->setSuffix( tr( " ms" ) );
+        processTimeoutSpin_->setSpecialValueText( tr( "No limit" ) );
+        processTimeoutSpin_->setToolTip(
+            tr( "A program still running then is stopped and the step fails." ) );
+        auto* waitRow = new QHBoxLayout;
+        waitRow->setContentsMargins( 0, 0, 0, 0 );
+        waitRow->addWidget( processWaitCheck_ );
+        waitRow->addWidget( new QLabel( tr( "Timeout" ), processPanel_ ) );
+        waitRow->addWidget( processTimeoutSpin_ );
+        waitRow->addStretch( 1 );
+
+        processCaptureCheck_ = new QCheckBox( tr( "Capture output" ), processPanel_ );
+        named( processCaptureCheck_, "responseStepProcessCapture" );
+        processCaptureStderrCheck_ = new QCheckBox( tr( "Include errors (stderr)" ), processPanel_ );
+        named( processCaptureStderrCheck_, "responseStepProcessCaptureStderr" );
+        auto* captureRow = new QHBoxLayout;
+        captureRow->setContentsMargins( 0, 0, 0, 0 );
+        captureRow->addWidget( processCaptureCheck_ );
+        captureRow->addWidget( processCaptureStderrCheck_ );
+        captureRow->addStretch( 1 );
+
+        processFilterPatternEdit_ = new QLineEdit( processPanel_ );
+        named( processFilterPatternEdit_, "responseStepProcessFilterPattern" );
+        processFilterPatternEdit_->setPlaceholderText( tr( "Regular expression; empty keeps every line" ) );
+        processFilterInvertCheck_ = new QCheckBox( tr( "Invert" ), processPanel_ );
+        named( processFilterInvertCheck_, "responseStepProcessFilterInvert" );
+        processFilterCaseCheck_ = new QCheckBox( tr( "Case-insensitive" ), processPanel_ );
+        named( processFilterCaseCheck_, "responseStepProcessFilterCaseInsensitive" );
+        processFilterGroupEdit_ = new QLineEdit( processPanel_ );
+        named( processFilterGroupEdit_, "responseStepProcessFilterGroup" );
+        processFilterGroupEdit_->setPlaceholderText( tr( "Whole line" ) );
+        processFilterGroupEdit_->setToolTip(
+            tr( "Keep only this capture group (its number or name) of each matching line." ) );
+        auto* filterRow = new QHBoxLayout;
+        filterRow->setContentsMargins( 0, 0, 0, 0 );
+        filterRow->addWidget( processFilterInvertCheck_ );
+        filterRow->addWidget( processFilterCaseCheck_ );
+        filterRow->addWidget( new QLabel( tr( "Group" ), processPanel_ ) );
+        filterRow->addWidget( processFilterGroupEdit_ );
+
+        processStopOnFailureCheck_ = new QCheckBox( tr( "Stop the response if it fails" ),
+                                                    processPanel_ );
+        named( processStopOnFailureCheck_, "responseStepProcessStopOnFailure" );
+        processStopOnFailureCheck_->setToolTip(
+            tr( "A program that fails to start, exits with a code other than 0 or times out "
+                "ends the response's run." ) );
+
+        auto* processLayout = new QFormLayout( processPanel_ );
+        processLayout->setContentsMargins( 0, 0, 0, 0 );
+        processLayout->addRow( tr( "Program" ), programRow );
+        processLayout->addRow( tr( "Arguments" ), argumentsColumn );
+        processLayout->addRow( tr( "Working directory" ), processWorkingDirectoryEdit_ );
+        processLayout->addRow( QString(), waitRow );
+        processLayout->addRow( QString(), captureRow );
+        processLayout->addRow( tr( "Filter" ), processFilterPatternEdit_ );
+        processLayout->addRow( QString(), filterRow );
+        processLayout->addRow( QString(), processStopOnFailureCheck_ );
+
+        connect( processWaitCheck_, &QCheckBox::toggled, this,
+                 [ this ]( bool ) { updateProcessState(); } );
+        connect( processCaptureCheck_, &QCheckBox::toggled, this,
+                 [ this ]( bool ) { updateProcessState(); } );
+        setProcess( ResponseProcessStep{} );
+    }
+
+    void setProcess( const ResponseProcessStep& process )
+    {
+        shownProcess_ = process;
+        processProgramEdit_->setText( process.program );
+        // The step's own arguments, kept as they are unless the text is edited (#259b review
+        // round 3): one per line, when that reads back the same; else each quoted and escaped, read
+        // only, with a note.
+        shownArguments_ = process.arguments;
+        processArgumentsEdit_->setPlainText( process.arguments.join( QLatin1Char( '\n' ) ) );
+        const bool onePerLine
+            = processArgumentsFromLines( processArgumentsEdit_->toPlainText() ) == process.arguments;
+        if ( !onePerLine ) {
+            QStringList quoted;
+            for ( const auto& argument : process.arguments ) {
+                quoted.append( responseProcessQuotedText( argument ) );
+            }
+            processArgumentsEdit_->setPlainText( quoted.join( QLatin1Char( '\n' ) ) );
+        }
+        processArgumentsEdit_->setReadOnly( !onePerLine );
+        processArgumentsNote_->setVisible( !onePerLine );
+        shownArgumentsText_ = processArgumentsEdit_->toPlainText();
+        processWorkingDirectoryEdit_->setText( process.workingDirectory );
+        processWaitCheck_->setChecked( process.wait );
+        processTimeoutSpin_->setValue( process.timeoutMs );
+        processCaptureCheck_->setChecked( process.capture );
+        processCaptureStderrCheck_->setChecked( process.captureStderr );
+        processFilterPatternEdit_->setText( process.filter.pattern );
+        processFilterInvertCheck_->setChecked( process.filter.invert );
+        processFilterCaseCheck_->setChecked( process.filter.caseInsensitive );
+        processFilterGroupEdit_->setText( process.filter.group );
+        processStopOnFailureCheck_->setChecked( process.stopOnFailure );
+        updateProcessState();
+    }
+
+    ResponseProcessStep processStep() const
+    {
+        ResponseProcessStep process;
+        process.program = processProgramEdit_->text().trimmed();
+        // One argument per line; an empty line is no argument. Text that was not edited keeps the
+        // step's own arguments exactly (#259b review round 3).
+        const auto argumentsText = processArgumentsEdit_->toPlainText();
+        process.arguments = argumentsText == shownArgumentsText_
+                                ? shownArguments_
+                                : processArgumentsFromLines( argumentsText );
+        process.workingDirectory = processWorkingDirectoryEdit_->text().trimmed();
+        process.wait = processWaitCheck_->isChecked();
+        process.timeoutMs = processTimeoutSpin_->value();
+        process.capture = processCaptureCheck_->isChecked();
+        process.captureStderr = processCaptureStderrCheck_->isChecked();
+        process.filter.pattern = processFilterPatternEdit_->text();
+        process.filter.invert = processFilterInvertCheck_->isChecked();
+        process.filter.caseInsensitive = processFilterCaseCheck_->isChecked();
+        process.filter.group = processFilterGroupEdit_->text().trimmed();
+        process.stopOnFailure = processStopOnFailureCheck_->isChecked();
+        carryResponseProcessStepSource( &process, shownProcess_ );
+        return process;
+    }
+
+    // The timeout applies while waiting; stderr and the filter while capturing.
+    void updateProcessState()
+    {
+        processTimeoutSpin_->setEnabled( processWaitCheck_->isChecked() );
+        const bool capture = processCaptureCheck_->isChecked();
+        processCaptureStderrCheck_->setEnabled( capture );
+        processFilterPatternEdit_->setEnabled( capture );
+        processFilterInvertCheck_->setEnabled( capture );
+        processFilterCaseCheck_->setEnabled( capture );
+        processFilterGroupEdit_->setEnabled( capture );
+    }
+
     ActionSequence inlineSequence() const
     {
         ActionSequence sequence;
@@ -595,12 +845,14 @@ protected:
     void updateKindVisibility()
     {
         const bool inlineKind = isInlineKind();
-        actionPanel_->setVisible( !inlineKind );
+        const bool processKind = isProcessKind();
+        actionPanel_->setVisible( !inlineKind && !processKind );
         inlinePanel_->setVisible( inlineKind );
+        processPanel_->setVisible( processKind );
         noActionsLabel_->setVisible( actions_.isEmpty() );
         const bool hasActions = actionCombo_->count() > 0 && currentActionId() >= 0;
         if ( auto* okButton = buttons_->button( QDialogButtonBox::Ok ) ) {
-            okButton->setEnabled( inlineKind || hasActions );
+            okButton->setEnabled( inlineKind || processKind || hasActions );
         }
     }
 
@@ -842,6 +1094,26 @@ protected:
     QComboBox* kindCombo_ = nullptr;
     QWidget* actionPanel_ = nullptr;
     QWidget* inlinePanel_ = nullptr;
+    QWidget* processPanel_ = nullptr;
+    QLineEdit* processProgramEdit_ = nullptr;
+    QPlainTextEdit* processArgumentsEdit_ = nullptr;
+    QLabel* processArgumentsNote_ = nullptr;
+    // The arguments setProcess showed, and the text it showed them as.
+    QStringList shownArguments_;
+    QString shownArgumentsText_;
+    // The step as it was shown (#259b review round 6): an unedited step keeps what only its
+    // source holds (a field this CILogg does not know).
+    ResponseProcessStep shownProcess_;
+    QLineEdit* processWorkingDirectoryEdit_ = nullptr;
+    QCheckBox* processWaitCheck_ = nullptr;
+    QSpinBox* processTimeoutSpin_ = nullptr;
+    QCheckBox* processCaptureCheck_ = nullptr;
+    QCheckBox* processCaptureStderrCheck_ = nullptr;
+    QLineEdit* processFilterPatternEdit_ = nullptr;
+    QCheckBox* processFilterInvertCheck_ = nullptr;
+    QCheckBox* processFilterCaseCheck_ = nullptr;
+    QLineEdit* processFilterGroupEdit_ = nullptr;
+    QCheckBox* processStopOnFailureCheck_ = nullptr;
     QLabel* noActionsLabel_ = nullptr;
     QComboBox* inlineTypeCombo_ = nullptr;
     QPlainTextEdit* inlineValueEdit_ = nullptr;
@@ -960,6 +1232,10 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     timestampCheck_ = new QCheckBox( tr( "Prefix timestamp" ), this );
     snapshotCheck_ = new QCheckBox( tr( "Request snapshot" ), this );
     stopCommunicationCheck_ = new QCheckBox( tr( "Stop communication" ), this );
+    skipIfRunningCheck_ = new QCheckBox( tr( "Skip if still running" ), this );
+    skipIfRunningCheck_->setObjectName( QStringLiteral( "responseSkipIfRunningCheck" ) );
+    skipIfRunningCheck_->setToolTip( tr( "A match while a program this response started on the "
+                                         "tab still runs starts no new run." ) );
 
     auto* formLayout = new QFormLayout;
     formLayout->addRow( tr( "Name" ), nameEdit_ );
@@ -973,6 +1249,7 @@ ResponseEditDialog::ResponseEditDialog( QWidget* parent )
     formLayout->addRow( QString(), timestampCheck_ );
     formLayout->addRow( QString(), snapshotCheck_ );
     formLayout->addRow( QString(), stopCommunicationCheck_ );
+    formLayout->addRow( QString(), skipIfRunningCheck_ );
 
     buttons_ = new QDialogButtonBox( QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this );
     connect( buttons_, &QDialogButtonBox::accepted, this, &ResponseEditDialog::accept );
@@ -1030,6 +1307,7 @@ void ResponseEditDialog::setNote( const QString& text )
 {
     noteLabel_->setText( text );
     noteLabel_->setVisible( !text.isEmpty() );
+    packResponse_ = true;
 }
 
 QPushButton* ResponseEditDialog::addButton( const QString& text, const QString& objectName )
@@ -1042,9 +1320,10 @@ QPushButton* ResponseEditDialog::addButton( const QString& text, const QString& 
 
 void ResponseEditDialog::editAsJson()
 {
-    if ( !collect() ) {
-        return;
-    }
+    // Not validated here (#259b review round 7): a response the validation refuses (a kept step
+    // the safety rules refuse, say) must open, to be fixed as text. Apply validates the text, and
+    // OK in the form validates the form.
+    readForm();
     // The id and the place in the list are not the text's to change.
     const auto id = response_.id;
     const auto order = response_.order;
@@ -1097,11 +1376,30 @@ bool ResponseEditDialog::eventFilter( QObject* watched, QEvent* event )
 void ResponseEditDialog::accept()
 {
     if ( collect() ) {
+        // Asked here, stored by the caller once the response is saved (#259b review round 2).
+        processesAllowed_
+            = !packResponse_ && askResponseProcessApproval( this, response_, tr( "Edit Response" ) );
         QDialog::accept();
     }
 }
 
+bool ResponseEditDialog::processesAllowed() const
+{
+    return processesAllowed_;
+}
+
 bool ResponseEditDialog::collect()
+{
+    readForm();
+    QString errorMessage;
+    if ( !validateResponseDefinition( response_, &errorMessage ) ) {
+        QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
+        return false;
+    }
+    return true;
+}
+
+void ResponseEditDialog::readForm()
 {
     response_.name = nameEdit_->text().trimmed();
     response_.description = descriptionEdit_->toPlainText().trimmed();
@@ -1143,13 +1441,34 @@ bool ResponseEditDialog::collect()
     response_.response.timestamp = timestampCheck_->isChecked();
     response_.response.snapshot = snapshotCheck_->isChecked();
     response_.response.stopCommunication = stopCommunicationCheck_->isChecked();
+    response_.response.skipIfRunning = skipIfRunningCheck_->isChecked();
+}
 
-    QString errorMessage;
-    if ( !validateResponseDefinition( response_, &errorMessage ) ) {
-        QMessageBox::warning( this, tr( "Edit Response" ), errorMessage );
+bool askResponseProcessApproval( QWidget* parent, const ResponseDefinition& response,
+                                 const QString& title )
+{
+    // A response that starts programs runs them only once the user allowed exactly these (#259b):
+    // asked when they are new or changed. No saves it all the same; it runs none of its steps
+    // until they are allowed.
+    if ( responseProcessPrograms( response ).isEmpty()
+         || ActionsManager::instance().processesApproved( response ) ) {
         return false;
     }
-    return true;
+    // Each full command: program, arguments and working directory (independent review of #259b).
+    // Plain text, as the pack questions are (#259b review round 5): rich text would fold "a     b"
+    // into "a b", so two different arguments could look the same; plain text shows every space
+    // and needs no HTML escaping (the commands spell out their line breaks and controls).
+    QMessageBox question( QMessageBox::Warning, title,
+                          ResponseEditDialog::tr( "This response starts programs:\n\n%1\n\n"
+                                                  "They run on this computer, with your "
+                                                  "permissions, whenever the response matches. "
+                                                  "Allow?" )
+                              .arg( responseProcessCommands( response ).join( QLatin1Char( '\n' ) ) ),
+                          QMessageBox::Yes | QMessageBox::No, parent );
+    question.setObjectName( QStringLiteral( "responseProcessApprovalBox" ) );
+    question.setTextFormat( Qt::PlainText );
+    question.setDefaultButton( QMessageBox::No );
+    return question.exec() == QMessageBox::Yes;
 }
 
 void ResponseEditDialog::populateFromResponse( const ResponseDefinition& response )
@@ -1171,6 +1490,7 @@ void ResponseEditDialog::populateFromResponse( const ResponseDefinition& respons
     timestampCheck_->setChecked( response.response.timestamp );
     snapshotCheck_->setChecked( response.response.snapshot );
     stopCommunicationCheck_->setChecked( response.response.stopCommunication );
+    skipIfRunningCheck_->setChecked( response.response.skipIfRunning );
     updateMatchEditorMode();
 }
 
@@ -1275,6 +1595,12 @@ void ResponseEditDialog::refreshStepTable()
             }
             label = tr( "Inline (%1): %2" ).arg( inlineTypeLabel( step.inlineAction.type ), value );
         }
+        else if ( step.isProcess() ) {
+            // A process step shows the command it starts (#259b).
+            label = tr( "Run: %1" ).arg( ( QStringList{ step.process.program }
+                                           + step.process.arguments )
+                                             .join( QLatin1Char( ' ' ) ) );
+        }
         else {
             // A pack action no enabled pack has is shown by its name (E16c3).
             const bool listed = std::any_of(
@@ -1287,6 +1613,9 @@ void ResponseEditDialog::refreshStepTable()
         auto* actionItem = new QTableWidgetItem( label );
         if ( step.isInline() ) {
             actionItem->setToolTip( step.inlineAction.value );
+        }
+        else if ( step.isProcess() ) {
+            actionItem->setToolTip( label );
         }
         actionItem->setData( Qt::UserRole, step.actionId );
         auto* delayItem = new QTableWidgetItem( QString::number( step.delayMs ) );
@@ -1338,7 +1667,7 @@ void ResponseEditDialog::editSelectedStep()
     const bool listed = std::any_of(
         actions_.cbegin(), actions_.cend(),
         [ &current ]( const ActionDefinition& action ) { return action.id == current.actionId; } );
-    if ( !current.isInline() && !current.packAction.isEmpty() && !listed ) {
+    if ( current.runsAction() && !current.packAction.isEmpty() && !listed ) {
         QMessageBox::information(
             this, tr( "Edit Response" ),
             tr( "This step runs the pack action %1, which no enabled pack has. Enable that pack to "

@@ -14,6 +14,15 @@ namespace pluginsui {
 // with Open in External Editor, History and Reset to Pack Version.
 void openPackItemEditor( QWidget* parent, Executor executor, const QString& packId,
                          const QString& packName, const QString& path );
+// The pack's response item `path` as stored, or an empty object (not a response, or none).
+QJsonObject storedPackItem( const Executor& executor, const QString& packId, const QString& path );
+// After the pack item `path` changed from `before` (storedPackItem before the change: an edit,
+// History, Reset): reads it as stored and, when it is a response whose programs the change made
+// other and that are not approved, asks to allow them (confirmEditedPackResponsePrograms, #259b
+// review). Returns the item as it now is.
+QJsonObject confirmStoredPackItemPrograms( QWidget* parent, const Executor& executor,
+                                           const QString& packId, const QString& packName,
+                                           const QString& path, const QJsonObject& before );
 // The items of a pack with their state (pack, edited, added, deleted): Edit, History, Reset.
 void openPackFiles( QWidget* parent, Executor executor, const QString& packId,
                     const QString& packName );
@@ -63,8 +72,11 @@ QString jobWarningSuffix( const QVariantMap& job );
 // Runs an install or update request from the GUI and follows its job. When the job needs a pack
 // merge, opens the merge window and, on Apply, runs the request again with the resolutions (and,
 // once that is installed, the merge's Keep Both copies; one that fails adds a warning). `done`
-// gets the final job (the failed one when the merge was cancelled).
+// gets the final job (the failed one when the merge was cancelled). Once installed, an enabled
+// pack's unapproved programs are asked about (confirmInstalledPackPrograms; `trusted` are those
+// the user already allowed before the install).
 void runPackAwareInstall( QWidget* parent, QPointer<cilogg::plugins::PluginManager> manager,
                           Executor executor, const CommanderRequest& request, const QString& name,
-                          const std::function<void( const QVariantMap& )>& done );
+                          const std::function<void( const QVariantMap& )>& done,
+                          const QVector<ResponseDefinition>& trusted = {} );
 } // namespace pluginsui

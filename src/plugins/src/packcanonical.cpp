@@ -1,6 +1,7 @@
 #include "packcanonical.h"
 
 #include "configpack.h"
+#include "processstepsafety.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -35,21 +36,24 @@ constexpr char ResponseOrderFile[] = "responses/order.txt";
 constexpr char JsonSuffix[] = ".json";
 constexpr char SetSuffix[] = ".set";
 // The actions file's version this CILogg writes (ActionsRepository) when no response needs step
-// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline response steps, and a file is
-// written as 5 only when a response has one, so older CILogg keeps reading the others.
+// kinds; it reads 1, 3, 4 and 5. Version 5 (#259) adds inline and process (#259b) response steps
+// and "skip_if_running", and a file is written as 5 only when a response has one, so older CILogg
+// keeps reading the others.
 constexpr int ActionsVersion = 4;
 constexpr int ActionsStepKindsVersion = 5;
 
-// Whether a response item (as the actions file holds it) has an inline step: only a file of
-// version 5 can hold it.
-bool hasInlineStep( const QJsonObject& response )
+// Whether a response item (as the actions file holds it) has an inline or a process step, or
+// "skip_if_running": only a file of version 5 can hold it.
+bool needsStepKinds( const QJsonObject& response )
 {
-    const auto steps = response.value( "response" ).toObject().value( "steps" ).toArray();
-    return std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
-        // In any case and with spaces, as CILogg reads the kind.
-        return step.toObject().value( "kind" ).toString().trimmed().toLower()
-               == QLatin1String( "inline" );
-    } );
+    const auto run = response.value( "response" ).toObject();
+    const auto steps = run.value( "steps" ).toArray();
+    return run.contains( "skip_if_running" )
+           || std::any_of( steps.begin(), steps.end(), []( const QJsonValue& step ) {
+                  // In any case and with spaces, as CILogg reads the kind.
+                  const auto kind = step.toObject().value( "kind" ).toString().trimmed().toLower();
+                  return kind == QLatin1String( "inline" ) || kind == QLatin1String( "process" );
+              } );
 }
 // The filters file's group and the newest version this CILogg writes (PredefinedFiltersCollection).
 constexpr char FiltersGroup[] = "PredefinedFiltersCollection";
@@ -323,14 +327,134 @@ QString inlineStepError( const QJsonObject& step )
     return {};
 }
 
-// Why a response runs an action that is not in `actions`, or an empty string: its "action_id" (an
-// action of the file, or -1 for none) and the "action_id" of each step (an action of the file:
-// CILogg drops a step that runs none, so the pack would change), except an inline step ("kind":
-// "inline" with an "action" object), which runs none. A pack's response runs its own pack's
-// actions, so no step names another's ("pack_action").
+// Why a process step (#259b) is not one CILogg reads without a warning (a pack's warnings keep it
+// from loading), or an empty string, as parseProcessStep and validateResponseProcessStep read it:
+// a program that is text and not blank, arguments a list of texts, a working directory that is
+// text, wait / capture / capture_stderr / stop_on_failure booleans, timeout_ms a whole number from
+// 0, and a filter object of a valid regular expression pattern, invert and case_insensitive
+// booleans and a group that is a name or a whole number from 0. It names no action.
+QString processStepError( const QJsonObject& step )
+{
+    if ( step.contains( "action_id" ) || step.contains( "pack_action" )
+         || step.contains( "parameters" ) ) {
+        return QStringLiteral( "that also has a saved action's fields" );
+    }
+    const auto program = step.value( "program" );
+    if ( !program.isString() || program.toString().trimmed().isEmpty() ) {
+        return QStringLiteral( "without a program" );
+    }
+    if ( step.contains( "arguments" ) ) {
+        const auto arguments = step.value( "arguments" );
+        const auto list = arguments.toArray();
+        if ( !arguments.isArray() || std::any_of( list.begin(), list.end(), []( const QJsonValue& value ) {
+                 return !value.isString();
+             } ) ) {
+            return QStringLiteral( "whose arguments are not a list of texts" );
+        }
+    }
+    if ( step.contains( "working_directory" ) && !step.value( "working_directory" ).isString() ) {
+        return QStringLiteral( "whose working_directory is not text" );
+    }
+    // The same rule as responseProcessStepRefusal (processstepsafety.h): the log may not choose
+    // what runs (a placeholder in the program or the working directory, a quoted program), nor
+    // reach cmd.exe's own parsing through the arguments of cmd or a batch file (independent review
+    // of #259b). CILogg leaves such a step out with a warning.
+    QStringList argumentTexts;
+    for ( const auto& argument : step.value( "arguments" ).toArray() ) {
+        argumentTexts.append( argument.toString() );
+    }
+    switch ( processstep::refusal( program.toString(), step.value( "working_directory" ).toString(),
+                                   argumentTexts ) ) {
+    case processstep::Refusal::None:
+        break;
+    case processstep::Refusal::ProgramPlaceholder:
+        return QStringLiteral( "whose program holds a placeholder" );
+    case processstep::Refusal::ProgramControlCharacter:
+        return QStringLiteral( "whose program holds a control character, an invisible format "
+                               "character or whitespace other than a plain space (a tab, ...)" );
+    case processstep::Refusal::ProgramQuoted:
+        return QStringLiteral( "whose program holds quotes (remove the quotes around the program path)" );
+    case processstep::Refusal::ProgramColon:
+        return QStringLiteral( "whose program holds a colon other than its drive's (a file stream "
+                               "such as file.txt:run.bat is not a program)" );
+    case processstep::Refusal::ProgramShape:
+        return QStringLiteral( "whose program is not a plain path (it ends in \\ or /, or holds an "
+                               "empty, \".\" or \"..\" part, or a part that ends in a dot or a "
+                               "space)" );
+    case processstep::Refusal::WorkingDirectoryPlaceholder:
+        return QStringLiteral( "whose working_directory holds a placeholder" );
+    case processstep::Refusal::WorkingDirectoryControlCharacter:
+        return QStringLiteral( "whose working_directory holds a control character, an invisible "
+                               "format character or whitespace other than a plain space" );
+    case processstep::Refusal::InterpreterArgumentPlaceholder:
+        return QStringLiteral(
+            "that runs cmd.exe or a batch file with a placeholder in its arguments" );
+    }
+    const auto wholeFromZero = []( const QJsonValue& value ) {
+        return value.isDouble() && value.toDouble() >= 0
+               && value.toDouble() <= std::numeric_limits<int>::max()
+               && value.toDouble() == std::floor( value.toDouble() );
+    };
+    for ( const auto* key : { "wait", "capture", "capture_stderr", "stop_on_failure" } ) {
+        if ( step.contains( QLatin1String( key ) ) && !step.value( QLatin1String( key ) ).isBool() ) {
+            return QStringLiteral( "whose %1 is not true or false" ).arg( QLatin1String( key ) );
+        }
+    }
+    if ( step.contains( "timeout_ms" ) && !wholeFromZero( step.value( "timeout_ms" ) ) ) {
+        return QStringLiteral( "whose timeout_ms is not a whole number from 0" );
+    }
+    if ( !step.contains( "filter" ) ) {
+        return {};
+    }
+    if ( !step.value( "filter" ).isObject() ) {
+        return QStringLiteral( "whose filter is not an object" );
+    }
+    const auto filter = step.value( "filter" ).toObject();
+    static const QStringList filterKeys{ "pattern", "invert", "case_insensitive", "group" };
+    for ( const auto& key : filter.keys() ) {
+        if ( !filterKeys.contains( key ) ) {
+            return QStringLiteral( "whose filter has an unknown property \"%1\"" ).arg( key.left( 64 ) );
+        }
+    }
+    if ( filter.contains( "pattern" ) ) {
+        if ( !filter.value( "pattern" ).isString() ) {
+            return QStringLiteral( "whose filter pattern is not text" );
+        }
+        if ( !QRegularExpression( filter.value( "pattern" ).toString() ).isValid() ) {
+            return QStringLiteral( "whose filter pattern is not a valid regular expression" );
+        }
+    }
+    for ( const auto* key : { "invert", "case_insensitive" } ) {
+        if ( filter.contains( QLatin1String( key ) )
+             && !filter.value( QLatin1String( key ) ).isBool() ) {
+            return QStringLiteral( "whose filter %1 is not true or false" ).arg( QLatin1String( key ) );
+        }
+    }
+    if ( filter.contains( "group" ) && !filter.value( "group" ).isString()
+         && !wholeFromZero( filter.value( "group" ) ) ) {
+        return QStringLiteral( "whose filter group is not a name or a whole number from 0" );
+    }
+    return {};
+}
+
+// Why a response's steps are not ones CILogg reads as they stand, or an empty string. Its
+// "action_id" (an action of the file, or -1 for none) and the "action_id" of each action step are
+// actions of the file: CILogg drops a step that runs none, so the pack would change. An inline step
+// (#259) and a process step (#259b) run no action. A pack's response runs its own pack's actions,
+// so no step names another's ("pack_action"). Each step holds only the properties of its kind
+// (trimmed and lowercased; none means "action"): an action step kind, action_id, pack_action,
+// delay_ms and parameters; an inline step kind, action and delay_ms; a process step kind, delay_ms,
+// program, arguments, working_directory, wait, timeout_ms, capture, capture_stderr, filter and
+// stop_on_failure. Every delay_ms is a whole number from 0, and "skip_if_running" is a boolean.
 QString responseLinkError( int id, const QJsonObject& response, const QSet<int>& actions )
 {
     const auto run = response.value( "response" ).toObject();
+    // CILogg warns on a skip_if_running that is not a boolean, and a pack's warnings keep it from
+    // loading.
+    if ( run.contains( "skip_if_running" ) && !run.value( "skip_if_running" ).isBool() ) {
+        return QStringLiteral( "response %1 has a skip_if_running that is not true or false." )
+            .arg( id );
+    }
     QVector<std::pair<QJsonValue, bool>> links; // the link, and whether -1 (none) may be it
     if ( run.contains( "action_id" ) ) {
         links.append( { run.value( "action_id" ), true } );
@@ -358,16 +482,24 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
         }
         // A step holds only its kind's properties, as the schema says: CILogg reads a step without
         // the others, so a pack that has them would lose them (an action step's inline payload, a
-        // misspelt key). Reviews of #277.
+        // misspelt key). Reviews of #277. An inline or a process step may also hold the saved
+        // action's fields here: its own check refuses them with a clearer reason.
         if ( step.isObject() ) {
-            const bool inlineKind = object.value( "kind" ).toString().trimmed().toLower()
-                                    == QLatin1String( "inline" );
+            const auto stepKind = object.value( "kind" ).toString().trimmed().toLower();
             static const QStringList actionKeys{ "kind", "action_id", "pack_action", "delay_ms",
                                                  "parameters" };
             static const QStringList inlineKeys{ "kind", "action", "delay_ms", "action_id",
                                                  "pack_action", "parameters" };
+            static const QStringList processKeys{
+                "kind",           "delay_ms",       "program",     "arguments",
+                "working_directory", "wait",        "timeout_ms",  "capture",
+                "capture_stderr", "filter",         "stop_on_failure", "action_id",
+                "pack_action",    "parameters" };
+            const auto& allowed = stepKind == QLatin1String( "inline" )    ? inlineKeys
+                                  : stepKind == QLatin1String( "process" ) ? processKeys
+                                                                           : actionKeys;
             for ( const auto& key : object.keys() ) {
-                if ( !( inlineKind ? inlineKeys : actionKeys ).contains( key ) ) {
+                if ( !allowed.contains( key ) ) {
                     return key == QLatin1String( "action" )
                                ? QStringLiteral( "response %1 has an action step with an inline "
                                                  "action payload." )
@@ -388,6 +520,15 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
                 // of #277): a string or hex payload, nothing that names an action.
                 if ( const auto why = inlineStepError( object ); !why.isEmpty() ) {
                     return QStringLiteral( "response %1 has an inline step %2." ).arg( id ).arg( why );
+                }
+                continue;
+            }
+            // A process step starts a program (#259b): it runs no action either. The pack is
+            // trusted before its programs run (the pack trust prompt). Its fields are checked as
+            // CILogg reads them, so a pack the store takes also loads.
+            if ( kind == QLatin1String( "process" ) ) {
+                if ( const auto why = processStepError( object ); !why.isEmpty() ) {
+                    return QStringLiteral( "response %1 has a process step %2." ).arg( id ).arg( why );
                 }
                 continue;
             }
@@ -1013,13 +1154,13 @@ PackFiles fromActions( const QByteArray& actionsJson, QString* error )
                   && *version != ActionsStepKindsVersion ) ) {
             return reject( QStringLiteral( "its version is not 1, 3, 4 or 5." ) );
         }
-        // Inline steps need version 5, which is what keeps an older CILogg from reading them as
-        // nothing (Codex review of #277).
+        // Inline and process steps and "skip_if_running" need version 5, which is what keeps an
+        // older CILogg from reading them as nothing (Codex review of #277), as the parser says.
         if ( *version < ActionsStepKindsVersion ) {
             for ( const auto& response : root.value( "responses" ).toArray() ) {
-                if ( hasInlineStep( response.toObject() ) ) {
-                    return reject( QStringLiteral( "a response has an inline step, which needs "
-                                                   "version 5." ) );
+                if ( needsStepKinds( response.toObject() ) ) {
+                    return reject( QStringLiteral( "a response has an inline or process step or "
+                                                   "skip_if_running, which needs version 5." ) );
                 }
             }
         }
@@ -1124,7 +1265,7 @@ QByteArray toActions( const PackFiles& files, QString* error )
             auto item = ordered.at( index ).second;
             item[ "id" ] = ordered.at( index ).first;
             item[ "order" ] = static_cast<int>( index );
-            if ( list.kind == QLatin1String( "response" ) && hasInlineStep( item ) ) {
+            if ( list.kind == QLatin1String( "response" ) && needsStepKinds( item ) ) {
                 root[ "version" ] = ActionsStepKindsVersion;
             }
             array.append( item );

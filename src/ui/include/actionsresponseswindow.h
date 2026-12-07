@@ -70,6 +70,10 @@ class ActionsResponsesWindow : public QWidget {
     void sendSelectedAction();
 
   private:
+    // A duplicate or a copy (saved already) whose programs are not approved asks to allow them,
+    // as saving in Edit Response does; a Yes is stored (#259b review round 2).
+    void askToAllowCopiedPrograms( int copyId, const QString& title );
+
     ActionsTableModel* actionsModel_ = nullptr;
     ResponsesTableModel* responsesModel_ = nullptr;
     QSortFilterProxyModel* actionsProxy_ = nullptr;

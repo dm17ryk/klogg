@@ -964,8 +964,39 @@ lost on the way to the store. In the store each action is `actions/<id>.json` an
 and `responses/order.txt`; items merge field by field like filters (the `id` is the identity,
 compared as a number, so no edit or resolution changes it), the orders as text (edited, never
 deleted), and `toActions` writes the content folder's actions file back (version 4, or 5 when a
-response has an inline step, `order` from the list order). A response step of kind `inline` (an
-`action` object and no `action_id`, #259) runs no action, so it links to none. An edit, a merge result or a reset must leave every item one CILogg reads back the
+response has an inline or a process step or `skip_if_running`, `order` from the list order). A response step of kind `inline` (an
+`action` object and no `action_id`, #259) runs no action, so it links to none; nor does a step of
+kind `process` (a `program`, #259b), which starts a program on the user's computer. A pack whose
+responses start programs is trusted as one with Lua: enabling it asks (the trust prompt names
+each response and its full commands: program, arguments, working directory), and so does an
+install or update of an enabled pack, once the package is installed (the pack is the one the job
+installed, a local folder or ZIP included). A local folder or ZIP is also read before it replaces
+an enabled pack, and the question before the install names its programs; those allowed there are
+not asked about again after the install unless the install changed them. Trusting it approves
+those programs, kept as `Actions/processApprovals/pack/<pack-id>/<local-id>` (a hash of the
+programs, arguments and working directories); an edit of a pack's response in the GUI (its form,
+the text editor, History, Reset to Pack Version) that changes them asks again. A response whose
+programs are not approved, or have changed since (an update, or an edit not allowed), runs none of
+its steps until it is allowed or the pack is disabled and enabled and trusted again; the trust is
+checked again just before each program starts, so a run waiting on a delay when it is removed
+starts nothing (`process_not_approved`, `approval_revoked`). The pack's and the responses' names in
+these questions are escaped as the commands are (a line break shows as `\n`). A process
+step's program and working directory may hold no placeholder and no control character, invisible
+format character (Unicode Cc, Cf) or whitespace other than a plain space (Windows ends an unquoted
+program at a tab, so `run.bat<TAB>x` would run `run.bat`), its program no quote and no colon
+other than its drive's (an NTFS stream such as `notes.txt:run.bat` is refused), its program
+must be a plain path (no trailing `\`, `/`, `.` or `..` part, no empty part, no part ending in a
+dot or a space but a `.` or `..` folder before the file name, as in `./run.sh` or
+`C:\x\..\cmd.exe`, which is allowed outside a `\\?\` or `\\.\` path: Windows would rewrite
+`run.bat\.` into `run.bat`), nor may the arguments of cmd.exe or a batch file (`.bat`, `.cmd`,
+also drive-relative as `C:cmd.exe`) hold a placeholder: the store refuses such a pack, by the same
+rule as Edit Response. (The user's own actions file keeps such a step as written, with a warning,
+and its response runs none of its steps; a pack is refused whole instead.) Just before a program
+starts, CILogg resolves it to the file that will run, checks that file (and the file it links to)
+again, and starts it by that absolute path; the journal names that file (`resolvedProgram`). The
+trust, like a user's approval, covers the commands as written: a program named without a folder
+is found along `PATH` when it runs, so a pack's programs are best given as absolute paths. A pack enabled from Commander, the CLI, MCP or Python is not asked, so its
+programs do not run until it is trusted in the GUI. An edit, a merge result or a reset must leave every item one CILogg reads back the
 same (`actionsInvalid` in `contentInvalid`), so an action a response of the pack runs cannot be
 removed; a version without an actions file takes the items with it (`droppedEdits` says "action
 7"). Stores from before E16c3 kept the actions file under `files/<path>`: `fromLegacyDocuments`

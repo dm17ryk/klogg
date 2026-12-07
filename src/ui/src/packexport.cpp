@@ -477,7 +477,8 @@ QString Builder::linkResponses()
         }
         return ActionKey{ step.packAction.left( slash ), local };
     };
-    // Per response: the action each step runs (none for an inline step, #259), and the legacy
+    // Per response: the action each step runs (none for an inline or a process step, #259), and
+    // the legacy
     // action id's when no step runs an action. Plain values with flags, not std::optional: GCC
     // 12 and 14 report a maybe-uninitialized ActionKey when copying the optionals (-Werror).
     struct StepLink {
@@ -495,7 +496,7 @@ QString Builder::linkResponses()
         Links responseLinks;
         QVector<ActionKey> keys;
         for ( const auto& step : definition.steps ) {
-            if ( step.isInline() ) {
+            if ( !step.runsAction() ) {
                 responseLinks.steps.append( StepLink{} );
                 continue;
             }
