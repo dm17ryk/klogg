@@ -5,6 +5,7 @@
 #include <QThread>
 #include <catch2/catch.hpp>
 #include <chrono>
+#include <thread>
 #ifdef KLOGG_SHARED_SERIAL_WRITER
 #include "../serial_owner_fixture.h"
 using namespace cilogg_test;
@@ -189,9 +190,8 @@ TEST_CASE( "Disabling Actions withdraws queued writes while retaining accepted I
 }
 TEST_CASE( "Deadline wakeups retain uncertainty until the backend retires", "[serial][D01c-owner]" )
 {
-    qint64 now = 0;
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [ & ] { return now; } );
+    const auto now = StreamSessionTestAccess::clock( *f.session );
     f.port->autoDrain = false;
     f.session->start();
     REQUIRE( f.ready() );
@@ -204,7 +204,7 @@ TEST_CASE( "Deadline wakeups retain uncertainty until the backend retires", "[se
             return w && w->awaitingDrain;
         },
         5000 ) );
-    now = 1000000001;
+    *now = 1000000001;
     StreamSessionTestAccess::tick( *f.session );
     const auto expired = StreamSessionTestAccess::write( *f.session, id );
     REQUIRE( expired );
@@ -217,6 +217,31 @@ TEST_CASE( "Deadline wakeups retain uncertainty until the backend retires", "[se
     REQUIRE( retired->ioUnconfirmed );
     REQUIRE_FALSE( retired->awaitingDrain );
     REQUIRE( f.sent() == "WAIT" );
+}
+TEST_CASE( "A stalled worker checks the write deadline against the session's clock",
+           "[serial][D01c-owner][D01c-owner-expiry]" )
+{
+    // #305: the driver used to check the deadline (fake now + 1 s) against real time, so more
+    // than 1 s of real time before the offer dropped the write as expired.
+    OwnerFixture f;
+    StreamSessionTestAccess::clock( *f.session ); // fixed at 0: the write never expires
+    f.session->start();
+    REQUIRE( f.ready() );
+    StreamSessionTestAccess::postWorker( *f.session, []( SerialCaptureWorker& ) {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 1500 ) );
+    } );
+    const auto result = f.session->submitActionWrite( "LATE", false, f.stamp() );
+    REQUIRE( result.value );
+    const auto id = result.value->receipt.requestId();
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            const auto w = StreamSessionTestAccess::write( *f.session, id );
+            return w && w->receipt.writtenBytes() == 4;
+        },
+        10000 ) );
+    const auto written = StreamSessionTestAccess::write( *f.session, id );
+    REQUIRE( written->receipt.errorCode().isEmpty() );
+    REQUIRE( f.sent() == "LATE" );
 }
 TEST_CASE( "Capture rotation refuses an unfinished acknowledged TX record", "[serial][D01c-owner]" )
 {
@@ -414,7 +439,7 @@ TEST_CASE( "A policy disable reaches an issued offer before the backend call",
 TEST_CASE( "Serial requests are bounded before the Qt worker queue", "[serial][D01c-owner]" )
 {
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [] { return qint64( 0 ); } );
+    StreamSessionTestAccess::clock( *f.session ); // fixed at 0
     f.port->autoDrain = false;
     f.session->start();
     REQUIRE( f.ready() );
@@ -478,9 +503,8 @@ TEST_CASE( "A direct TX observer can submit the next serial write",
 TEST_CASE( "Expiry after zero acceptance permits a fresh logical write",
            "[serial][D01c-owner][D01c-owner-expiry]" )
 {
-    qint64 now = 0;
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [ & ] { return now; } );
+    const auto now = StreamSessionTestAccess::clock( *f.session );
     f.port->returns = { 0, 2 };
     f.session->start();
     REQUIRE( f.ready() );
@@ -492,7 +516,7 @@ TEST_CASE( "Expiry after zero acceptance permits a fresh logical write",
             return f.port->calls.load() == 1 && w && !w->awaitingAcceptance;
         },
         5000 ) );
-    now = 1000000001;
+    *now = 1000000001;
     StreamSessionTestAccess::tick( *f.session );
     const auto next = f.session->submitActionWrite( "OK", false, f.stamp() );
     REQUIRE( next.value );
@@ -536,9 +560,8 @@ TEST_CASE( "Logging disabled during Opening stays disabled after readiness",
 TEST_CASE( "Unexpected write expiry publishes one redacted public failure",
            "[serial][D01c-owner][D01c-review]" )
 {
-    qint64 now = 0;
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [ & ] { return now; } );
+    const auto now = StreamSessionTestAccess::clock( *f.session );
     f.port->returns = { 0 };
     SECTION( "No bytes accepted" ) {}
     SECTION( "Accepted bytes await drain" )
@@ -558,7 +581,7 @@ TEST_CASE( "Unexpected write expiry publishes one redacted public failure",
             return w && !w->awaitingAcceptance && f.port->calls.load() == 1;
         },
         5000 ) );
-    now = 1000000001;
+    *now = 1000000001;
     StreamSessionTestAccess::tick( *f.session );
     REQUIRE( errors.size() == 1 );
     REQUIRE_FALSE( errors.front().front().toString().contains( "PRIVATE_BODY" ) );
@@ -569,9 +592,8 @@ TEST_CASE( "Unexpected write expiry publishes one redacted public failure",
 TEST_CASE( "Queued expiry reports failure without entering a second backend call",
            "[serial][D01c-owner][D01c-review]" )
 {
-    qint64 now = 0;
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [ & ] { return now; } );
+    const auto now = StreamSessionTestAccess::clock( *f.session );
     f.port->autoDrain = false;
     f.session->start();
     REQUIRE( f.ready() );
@@ -587,7 +609,7 @@ TEST_CASE( "Queued expiry reports failure without entering a second backend call
         5000 ) );
     const auto queued = f.session->submitActionWrite( "PRIVATE_BODY", true, f.stamp() );
     REQUIRE( queued.value );
-    now = 1000000001;
+    *now = 1000000001;
     StreamSessionTestAccess::tick( *f.session );
     REQUIRE( errors.size() == 2 );
     for ( const auto& error : errors )
@@ -624,9 +646,8 @@ TEST_CASE( "A TX observer restart fences the old fault snapshot",
 TEST_CASE( "A write-failure observer may delete the session safely",
            "[serial][D01c-owner][D01c-review]" )
 {
-    qint64 now = 0;
     OwnerFixture f;
-    StreamSessionTestAccess::clock( *f.session, [ & ] { return now; } );
+    const auto now = StreamSessionTestAccess::clock( *f.session );
     f.port->returns = { 0 };
     f.session->start();
     REQUIRE( f.ready() );
@@ -643,7 +664,7 @@ TEST_CASE( "A write-failure observer may delete the session safely",
     QPointer<StreamSession> guard( session );
     QObject::connect( session, &StreamSession::errorOccurred, session,
                       [ session ] { delete session; } );
-    now = 1000000001;
+    *now = 1000000001;
     StreamSessionTestAccess::tick( *session );
     REQUIRE( guard.isNull() );
 }

@@ -25,7 +25,7 @@ struct SerialCaptureWorkerTestAccess {
         auto policy = std::make_shared<StreamWritePolicyPublication>();
         policy->publish( { 1, 0, 0, true, false, false, false } );
         w.writeContext_
-            = SerialWriteContext{ { "test-owner", 1 }, std::chrono::steady_clock::now(), policy };
+            = SerialWriteContext{ { "test-owner", 1 }, std::make_shared<WriterClock>(), policy };
     }
     static QSerialPort* port( SerialCaptureWorker& w )
     {
