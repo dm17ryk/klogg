@@ -413,8 +413,21 @@ bool PreviewDecoderSettings::check( const QVariantMap& value, QString* error ) c
 void PreviewDecoderSettings::invalidate()
 {
     revision_ = QUuid::createUuid().toString( QUuid::WithoutBraces );
+    // A Lua failure belongs to the revision it happened in (#290).
+    luaFailure_.clear();
     LOG_DEBUG << "Preview decoder settings invalidated revision=" << revision_;
     Q_EMIT changed();
+}
+QString PreviewDecoderSettings::luaFailure() const
+{
+    return luaFailure_;
+}
+void PreviewDecoderSettings::noteLuaFailure( const QString& revision, const QString& diagnostics )
+{
+    if ( revision != revision_ || diagnostics.isEmpty() || diagnostics == luaFailure_ )
+        return;
+    luaFailure_ = diagnostics;
+    Q_EMIT luaFailureChanged();
 }
 void PreviewDecoderSettings::watchFiles()
 {

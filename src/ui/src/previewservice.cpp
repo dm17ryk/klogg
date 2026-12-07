@@ -610,6 +610,13 @@ public:
             result[ "decoderAttempts" ] = QVariantList{ "json_preview" };
             result[ "fallbackReason" ] = "no_applicable_decoder";
         }
+        // #290: what TShark said about a Lua file, for the TShark / Lua dialog to mark its row.
+        if ( result.value( "reason" ) == "lua_failure"
+             || result.value( "fallbackReason" ) == "lua_failure" ) {
+            PreviewDecoderSettings::instance().noteLuaFailure(
+                snapshot_.revision,
+                result.value( "engineDetails" ).toMap().value( "diagnostics" ).toString() );
+        }
         LOG_DEBUG << "Preview request finished id=" << id_
                   << " state=" << result.value( "state" ).toString()
                   << " reason=" << result.value( "reason" ).toString()
@@ -684,6 +691,8 @@ public:
                  && failed.value( "state" ) == "failed" ) {
                 externalBackend_ = TsharkBackend;
                 fallbackCarrier_ = carrier;
+                // Its stage, times and diagnostics stay with the fallback, as an engine's do.
+                engineDetails_ = engineDetailsOf( failed );
                 fallBack( failed.value( "reason" ).toString() );
                 return;
             }

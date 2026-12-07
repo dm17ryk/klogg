@@ -362,6 +362,20 @@ global Wireshark folder into its session folder and checks it with
 `tshark -G folders` first, so an older copy of a pack's dissector there does
 not load next to the pack's.
 
+The TShark / Lua dialog marks the file a Lua error names (#290): its row in
+the Lua list gets a warning icon, and its tooltip the error lines
+("line 3: ..."). TShark names only the worker's copy: exactly `<pack-id>/<file>`
+for a pack's file, and `preview-<random>/selected-<n>.lua` in the session
+folder for the user's n-th file. The dialog maps it back to the file, a pack
+file first; a name Lua cut to its last 56 characters is compared with the end
+of each `<pack-id>/<file>`. A line that fits two files (two files of one pack
+with the same name, or a cut name that ends two files' names) marks neither.
+The mark
+belongs to the settings revision it happened in:
+changing the settings or the packs, or an edit of a watched Lua file, clears
+it. An error that names no listed file (a decode error) shows only in the
+pane.
+
 A completed processing
 result does not establish protocol integrity. Engine offsets refer to decoded
 buffers and have unresolved source mapping, not guaranteed positions in the

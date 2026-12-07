@@ -2342,6 +2342,9 @@ TEST_CASE( "A TShark failure shows its stage, stage times and Lua error", "[prev
            == "Lua error while TShark started (cold start, start 11.4 s): probe.lua:3: Proto_new: "
               "there cannot be two protocols with the same description" );
     CHECK( PreviewService::tooltipHtml( result ).contains( "<pre>Lua: Error during loading:" ) );
+    // #290: the TShark / Lua dialog gets the failure of the current settings.
+    CHECK( PreviewDecoderSettings::instance().luaFailure()
+           == details.value( "diagnostics" ).toString() );
     // Explicit TShark: the failure itself carries them.
     TsharkPreviewClient::instance().reset();
     request.decoder = "tshark";

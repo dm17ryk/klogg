@@ -17,6 +17,7 @@
 #include <QFormLayout>
 #include <QHash>
 #include <QHeaderView>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -29,6 +30,7 @@
 #include <QStandardPaths>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -495,6 +497,9 @@ PreviewDecoderSettingsDialog::PreviewDecoderSettingsDialog( QWidget* parent )
     // A preview imported, removed or renamed while the dialog is open is offered at once.
     connect( &PreviewManager::instance(), &PreviewManager::previewsChanged, this,
              [ this ] { refreshChoices(); } );
+    // #290: TShark reported a Lua error: its file's row shows it (cleared with the revision).
+    connect( &PreviewDecoderSettings::instance(), &PreviewDecoderSettings::luaFailureChanged,
+             this, [ this ] { showPackLua(); } );
     layout->addWidget( tabs, 1 );
     choicesStatus_ = new QLabel( this );
     identity( choicesStatus_, "decoderChoicesStatus", tr( "Offered dissectors" ) );
@@ -748,26 +753,53 @@ QStringList PreviewDecoderSettingsDialog::userScripts() const
 
 void PreviewDecoderSettingsDialog::showPackLua()
 {
-    const auto packs = PreviewDecoderSettings::instance().packs();
+    const auto& settings = PreviewDecoderSettings::instance();
+    const auto packs = settings.packs();
+    // #290: the Lua errors TShark reported in the current revision, by file.
+    const auto failures = previewroutes::luaFailures(
+        settings.luaFailure(), settings.configuration().value( "lua" ).toStringList(),
+        choices_.lua );
+    const auto failureText = [ &failures ]( const QString& path ) {
+        const auto lines = failures.value( path );
+        return lines.isEmpty() ? QString()
+                               : tr( "TShark Lua error:\n%1" ).arg( lines.join( QLatin1Char( '\n' ) ) );
+    };
+    // The user's rows: marked in place (no rebuild, so a selected row stays selected).
+    for ( int i = 0; i < scripts_->count(); ++i ) {
+        auto* item = scripts_->item( i );
+        if ( !item->data( PackLuaRole ).toString().isEmpty() )
+            continue;
+        const auto error = failureText( item->text() );
+        item->setIcon( error.isEmpty() ? QIcon()
+                                       : style()->standardIcon( QStyle::SP_MessageBoxWarning ) );
+        item->setToolTip( error.isEmpty()
+                              ? QString()
+                              : plainTip( error ).replace( QLatin1String( "\n" ),
+                                                           QLatin1String( "<br>" ) ) );
+    }
     struct Row {
         QString text;
         QString tip;
         QString pack;
+        bool failed;
     };
     QVector<Row> rows;
     for ( const auto& file : std::as_const( choices_.lua ) ) {
         if ( file.pack.isEmpty() )
             continue;
         const auto label = packLuaLabel( packs, file.pack );
+        const auto error = failureText( file.path );
         // The path and the pack's name are text, never markup.
-        const auto tip = tr( "%1\nFrom the configuration pack \"%2\" (%3). %4\nManaged in Plugins "
-                             "and Packs." )
-                             .arg( QDir::toNativeSeparators( file.path ), label, file.pack,
-                                   registers( file.names ) );
+        auto tip = tr( "%1\nFrom the configuration pack \"%2\" (%3). %4\nManaged in Plugins "
+                       "and Packs." )
+                       .arg( QDir::toNativeSeparators( file.path ), label, file.pack,
+                             registers( file.names ) );
+        if ( !error.isEmpty() )
+            tip += QLatin1Char( '\n' ) + error;
         rows.append( { tr( "%1 (pack %2, read-only)" ).arg( QFileInfo( file.path ).fileName(),
                                                            label ),
                        plainTip( tip ).replace( QLatin1String( "\n" ), QLatin1String( "<br>" ) ),
-                       file.pack } );
+                       file.pack, !error.isEmpty() } );
     }
     // The pack rows follow the user's; they are rebuilt only when they change, so a selected row
     // stays selected.
@@ -786,6 +818,8 @@ void PreviewDecoderSettingsDialog::showPackLua()
         auto* item = new QListWidgetItem( row.text );
         item->setData( PackLuaRole, row.pack );
         item->setToolTip( row.tip );
+        if ( row.failed )
+            item->setIcon( style()->standardIcon( QStyle::SP_MessageBoxWarning ) );
         // Shown apart from the user's own files: they are the pack's.
         auto font = item->font();
         font.setItalic( true );
