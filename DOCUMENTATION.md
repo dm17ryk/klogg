@@ -259,9 +259,20 @@ never through a shell (unless the program is one), with its arguments as a list:
     file each, beside their own captures, and a reconnect, which starts a new capture file, starts
     a new tab file too. CILogg follows at most 64 such files at once (past that, the one written
     to longest ago gets a new file on its next write), and a file that was deleted is made again
-    on the next write. Lines are written in
+    on the next write. The tabs CILogg opened for them are bounded the same way: when CILogg stops
+    following a file (past the 64, or because it was deleted), it closes the tab it opened of it,
+    unless that tab is the one its window shows, which stays open and stops following; a tab you
+    opened yourself is left as it is, and a file that is open already is shown in its tab, never
+    opened twice. CILogg also never keeps more than 64 tabs it opened this way: opening one more
+    closes (or stops following) the one it opened longest ago. Lines are written in
     batches about every 100 ms. Closing the tab does not stop the writes; open the file again to
-    see them.
+    see them. A write that fails (a full disk, a quota, a file that cannot be opened) is not
+    shown as written: it is logged as a warning in the debug log and once in the Responses log
+    (naming the tab and the file) until the file can be written again, which the Responses log
+    also says. Its lines are kept, the last 5000 of them, and written again every 2 seconds and
+    with each later write to the tab; when lines were dropped past those 5000, the file gets one
+    line saying how many. Past the 64, when no tab is idle, a tab whose file cannot be written is
+    forgotten, with the lines it kept, so the bound holds.
   - **Marker** (`output_marker`): the kept lines are added to the tab whose line fired, as
     markers (lines of the capture file, as `add_comment` adds them), each after
     `[<response name> step <n>] `. After a program that is waited for, they come in one block
@@ -294,7 +305,9 @@ never through a shell (unless the program is one), with its arguments as a list:
   does) is evaluated only then, so `int(${output})` works after a program that prints a number.
   Every other expression binding is evaluated when the response fires, so one that cannot
   evaluate (say `int(${1})` with a capture that is not a number) refuses the whole response
-  before any program starts.
+  before any program starts. That includes one whose `${output}` or `${exit_code}` is a named
+  capture of the match: its value is known then, so `int(${output})` with a capture `output`
+  of `abc` refuses the whole response before anything is sent or started.
 - The program belongs to the tab: a new match never kills it, and turning automatic responses off
   (or a new connection, or a pack change) stops only the run's further steps, not the program.
   Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match

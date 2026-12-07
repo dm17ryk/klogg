@@ -1,5 +1,6 @@
 #include "responseslog.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <QCoreApplication>
@@ -128,27 +129,43 @@ ResponseOutputTabs& ResponseOutputTabs::instance()
 }
 
 void ResponseOutputTabs::append( const QString& name, const QStringList& lines,
-                                 const QString& sourceFilePath )
+                                 const QString& sourceFilePath, int responseId,
+                                 const QString& responseName )
 {
     if ( name.isEmpty() || lines.isEmpty() ) {
         return;
     }
     const auto key = keyFor( name, sourceFilePath );
     const bool added = !tabs_.contains( key );
-    auto& tab = tabs_[ key ];
-    // The first writer's spelling names the file; the source names its folder and the window
-    // that opens it.
-    if ( added ) {
-        tab.name = name;
-        tab.sourceFilePath = sourceFilePath;
+    QStringList retired;
+    {
+        auto& tab = tabs_[ key ];
+        // The first writer's spelling names the file; the source names its folder and the window
+        // that opens it.
+        if ( added ) {
+            tab.name = name;
+            tab.sourceFilePath = sourceFilePath;
+        }
+        if ( responseId >= 0 || !responseName.isEmpty() ) {
+            tab.responseId = responseId;
+            tab.responseName = responseName;
+        }
+        tab.pending.append( lines );
+        // A file that cannot be written keeps a bounded queue between its retries.
+        if ( tab.failing ) {
+            trimPending( &tab );
+        }
+        tab.lastUse = ++uses_;
     }
-    tab.pending.append( lines );
-    tab.lastUse = ++uses_;
+    // `tab` may not be used past here: forgetting tabs erases from tabs_.
     if ( added ) {
-        forgetOldTabs();
+        retired = forgetOldTabs();
     }
     if ( !flushTimer_.isActive() ) {
-        flushTimer_.start();
+        flushTimer_.start( FlushIntervalMs );
+    }
+    for ( const auto& path : std::as_const( retired ) ) {
+        Q_EMIT tabFileRetired( path );
     }
 }
 
@@ -160,24 +177,115 @@ QString ResponseOutputTabs::keyFor( const QString& name, const QString& sourceFi
     return name.toLower() + QChar( QChar::Null ) + source;
 }
 
-void ResponseOutputTabs::forgetOldTabs()
+QStringList ResponseOutputTabs::forgetOldTabs()
 {
+    QStringList retired;
     while ( tabs_.size() > MaxTabs ) {
         auto oldest = tabs_.end();
+        auto oldestFailing = tabs_.end();
         for ( auto tab = tabs_.begin(); tab != tabs_.end(); ++tab ) {
-            const bool older = oldest == tabs_.end() || tab->lastUse < oldest->lastUse;
-            if ( tab->pending.isEmpty() && older ) {
-                oldest = tab;
+            if ( tab->pending.isEmpty() ) {
+                if ( oldest == tabs_.end() || tab->lastUse < oldest->lastUse ) {
+                    oldest = tab;
+                }
+            }
+            else if ( tab->failing ) {
+                if ( oldestFailing == tabs_.end() || tab->lastUse < oldestFailing->lastUse ) {
+                    oldestFailing = tab;
+                }
             }
         }
-        // Every tab has lines queued: they are written first, and forgotten at the next flush.
+        // A tab whose file cannot be written would keep its queue, and its view, for ever: past
+        // MaxTabs it goes too, with what it queued.
         if ( oldest == tabs_.end() ) {
-            return;
+            oldest = oldestFailing;
+            if ( oldest != tabs_.end() ) {
+                LOG_WARNING << "Process output tab \"" << oldest->name.toStdString() << "\" ("
+                            << oldest->filePath.toStdString() << ") is not followed any more: "
+                            << oldest->pending.size() << " line(s) it could not write are lost";
+            }
+        }
+        // Every other tab has lines queued that are not known to fail: they are written first,
+        // and forgotten at the next flush.
+        if ( oldest == tabs_.end() ) {
+            break;
         }
         LOG_DEBUG << "Process output tab \"" << oldest->name.toStdString() << "\" ("
                   << oldest->filePath.toStdString() << ") is not followed any more";
+        if ( oldest->announced ) {
+            retired.append( oldest->filePath );
+        }
         tabs_.erase( oldest );
     }
+    return retired;
+}
+
+void ResponseOutputTabs::trimPending( Tab* tab )
+{
+    const auto excess = tab->pending.size() - MaxPendingLines;
+    if ( excess > 0 ) {
+        tab->pending = tab->pending.mid( excess );
+        tab->lostLines += excess;
+    }
+}
+
+bool ResponseOutputTabs::writePending( Tab* tab, QString* error )
+{
+    if ( tab->filePath.isEmpty() && !createFile( tab->name, tab ) ) {
+        *error = QStringLiteral( "its folder cannot be made" );
+        return false;
+    }
+    QStringList lines;
+    if ( tab->lostLines > 0 ) {
+        lines.append( QStringLiteral( "--- %1 line(s) lost: this file could not be written ---" )
+                          .arg( tab->lostLines ) );
+    }
+    lines.append( tab->pending );
+    const auto data = ( lines.join( QLatin1Char( '\n' ) ) + QLatin1Char( '\n' ) ).toUtf8();
+    QFile file( tab->filePath );
+    if ( !file.open( QIODevice::WriteOnly | QIODevice::Append ) ) {
+        *error = file.errorString();
+        return false;
+    }
+    // As the capture worker does: every byte written, and flushed, or it failed (a full disk, a
+    // quota). A batch written in part is written again whole.
+    const auto written = file.write( data );
+    if ( written != static_cast<qint64>( data.size() ) || !file.flush() ) {
+        *error = file.errorString();
+        return false;
+    }
+    file.close();
+    tab->pending.clear();
+    tab->lostLines = 0;
+    if ( tab->failing ) {
+        tab->failing = false;
+        LOG_INFO << "Process output tab \"" << tab->name.toStdString() << "\" writes to "
+                 << tab->filePath.toStdString() << " again";
+        ResponsesLog::instance().append(
+            tab->responseId, tab->responseName,
+            QStringLiteral( "output tab \"%1\" is written again (%2)" )
+                .arg( tab->name, QDir::toNativeSeparators( tab->filePath ) ) );
+    }
+    return true;
+}
+
+void ResponseOutputTabs::writeFailed( Tab* tab, const QString& error )
+{
+    trimPending( tab );
+    if ( tab->failing ) {
+        return;
+    }
+    tab->failing = true;
+    const auto file = tab->filePath.isEmpty() ? QStringLiteral( "no file" )
+                                              : QDir::toNativeSeparators( tab->filePath );
+    LOG_WARNING << "Process output tab \"" << tab->name.toStdString() << "\" cannot write to "
+                << file.toStdString() << ": " << error.toStdString() << "; its last "
+                << MaxPendingLines << " line(s) are kept and written again";
+    ResponsesLog::instance().append(
+        tab->responseId, tab->responseName,
+        QStringLiteral( "output tab \"%1\" cannot be written (%2): %3; its last %4 line(s) are "
+                        "kept and written when it can be" )
+            .arg( tab->name, file, error, QString::number( MaxPendingLines ) ) );
 }
 
 qsizetype ResponseOutputTabs::tabCount() const
@@ -191,36 +299,41 @@ void ResponseOutputTabs::flush()
     // Announced once every file is written: a receiver may queue more lines.
     QVector<std::pair<QString, QString>> createdFiles;
     QStringList updatedFiles;
+    QStringList retiredFiles;
+    bool retry = false;
     for ( auto tab = tabs_.begin(); tab != tabs_.end(); ++tab ) {
         if ( tab->pending.isEmpty() ) {
             continue;
         }
-        const auto lines = tab->pending;
-        tab->pending.clear();
-        // A file that was deleted is made again, new, and opened again.
-        if ( !tab->filePath.isEmpty() && !QFileInfo::exists( tab->filePath ) ) {
+        // A file that was deleted is made again, new, and opened again; the old one is retired.
+        // (A file that was never announced, its first write having failed, keeps its name.)
+        if ( tab->announced && !QFileInfo::exists( tab->filePath ) ) {
             LOG_INFO << "Process output tab file " << tab->filePath.toStdString()
                      << " is gone: a new one is made";
+            retiredFiles.append( tab->filePath );
             tab->filePath.clear();
+            tab->announced = false;
         }
-        const bool created = tab->filePath.isEmpty();
-        if ( created && !createFile( tab->name, &tab.value() ) ) {
+        QString error;
+        if ( !writePending( &tab.value(), &error ) ) {
+            // Not announced as written: the lines stay queued for the retry.
+            writeFailed( &tab.value(), error );
+            retry = true;
             continue;
         }
-        QFile file( tab->filePath );
-        if ( !file.open( QIODevice::WriteOnly | QIODevice::Append ) ) {
-            LOG_WARNING << "Process output tab file " << tab->filePath.toStdString()
-                        << " cannot be written: " << file.errorString().toStdString();
-            continue;
-        }
-        file.write( ( lines.join( QLatin1Char( '\n' ) ) + QLatin1Char( '\n' ) ).toUtf8() );
-        file.close();
-        if ( created ) {
+        if ( !tab->announced ) {
+            tab->announced = true;
             createdFiles.append( { tab->filePath, tab->sourceFilePath } );
         }
         updatedFiles.append( tab->filePath );
     }
-    forgetOldTabs();
+    retiredFiles.append( forgetOldTabs() );
+    if ( retry ) {
+        flushTimer_.start( RetryIntervalMs );
+    }
+    for ( const auto& path : std::as_const( retiredFiles ) ) {
+        Q_EMIT tabFileRetired( path );
+    }
     for ( const auto& [ path, source ] : std::as_const( createdFiles ) ) {
         Q_EMIT tabFileCreated( path, source );
     }
@@ -281,4 +394,41 @@ bool ResponseOutputTabs::createFile( const QString& name, Tab* tab )
     LOG_INFO << "Process output tab \"" << name.toStdString() << "\" writes to "
              << path.toStdString();
     return true;
+}
+
+QString ResponseOutputViews::keyFor( const QString& filePath )
+{
+    return QDir::cleanPath( QFileInfo( filePath ).absoluteFilePath() );
+}
+
+QStringList ResponseOutputViews::opened( const QString& filePath )
+{
+    const auto key = keyFor( filePath );
+    files_.removeAll( key );
+    files_.append( key );
+    // Retired by the caller, which takes each out of files_ (retire).
+    return files_.mid( 0, std::max<qsizetype>( 0, files_.size() - MaxViews ) );
+}
+
+void ResponseOutputViews::closed( const QString& filePath )
+{
+    files_.removeAll( keyFor( filePath ) );
+}
+
+ResponseOutputViews::Retire ResponseOutputViews::retire( const QString& filePath, bool shown )
+{
+    if ( files_.removeAll( keyFor( filePath ) ) == 0 ) {
+        return Retire::Keep;
+    }
+    return shown ? Retire::StopFollowing : Retire::Close;
+}
+
+bool ResponseOutputViews::contains( const QString& filePath ) const
+{
+    return files_.contains( keyFor( filePath ) );
+}
+
+qsizetype ResponseOutputViews::count() const
+{
+    return files_.size();
 }

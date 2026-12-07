@@ -3828,6 +3828,208 @@ TEST_CASE( "At most MaxTabs output tab files are followed at once (#259c review)
     CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
 }
 
+TEST_CASE( "A forgotten or deleted output tab file is retired, and the views opened of them stay "
+           "within MaxTabs (#259c review round 3)",
+           "[actionruntime][responses][process]" )
+{
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    const auto total = ResponseOutputTabs::MaxTabs + 10;
+    const auto source = [ &folder ]( qsizetype index ) {
+        return folder.filePath( QStringLiteral( "capture%1.log" ).arg( index ) );
+    };
+    const auto name = QStringLiteral( "Retired" );
+
+    // What the main window does with the signals: it opens a view of each new file, and asks
+    // what to do with the view of each retired one (none is shown here).
+    ResponseOutputViews views;
+    QStringList createdFiles;
+    QStringList retiredFiles;
+    QVector<ResponseOutputViews::Retire> decisions;
+    qsizetype mostViews = 0;
+    QObject context;
+    QObject::connect( &outputTabs, &ResponseOutputTabs::tabFileCreated, &context,
+                      [ & ]( const QString& path, const QString& ) {
+                          createdFiles.append( path );
+                          const auto overflow = views.opened( path );
+                          for ( const auto& oldest : overflow ) {
+                              decisions.append( views.retire( oldest, false ) );
+                          }
+                          mostViews = std::max( mostViews, views.count() );
+                      } );
+    QObject::connect( &outputTabs, &ResponseOutputTabs::tabFileRetired, &context,
+                      [ & ]( const QString& path ) {
+                          retiredFiles.append( path );
+                          decisions.append( views.retire( path, false ) );
+                      } );
+
+    // One source after another: each tab forgotten past MaxTabs retires its file, and its view
+    // closes, so the views stay within the bound as the files do.
+    for ( qsizetype index = 0; index < total; ++index ) {
+        outputTabs.append( name, { QStringLiteral( "line" ) }, source( index ) );
+        outputTabs.flush();
+    }
+    REQUIRE( createdFiles.size() == total );
+    CHECK( retiredFiles == createdFiles.mid( 0, 10 ) );
+    CHECK( decisions.size() == 10 );
+    CHECK( decisions.count( ResponseOutputViews::Retire::Close ) == 10 );
+    CHECK( views.count() == ResponseOutputTabs::MaxTabs );
+    // Each forgotten tab is retired when the new one is queued, before the new file opens.
+    CHECK( mostViews == ResponseOutputViews::MaxViews );
+    CHECK_FALSE( views.contains( createdFiles.front() ) );
+    CHECK( views.contains( createdFiles.back() ) );
+    // A forgotten one written again gets a new file and a new view, and the oldest goes.
+    outputTabs.append( name, { QStringLiteral( "again" ) }, source( 0 ) );
+    outputTabs.flush();
+    REQUIRE( createdFiles.size() == total + 1 );
+    CHECK( createdFiles.back() != createdFiles.front() );
+    CHECK( retiredFiles.size() == 11 );
+    CHECK( views.count() == ResponseOutputTabs::MaxTabs );
+
+    // A deleted file is retired before its new file is announced (which, made in the same
+    // second, may have the same name: its view then closes and opens again).
+    const auto deleted = outputTabs.filePath( name, source( total - 1 ) );
+    REQUIRE( QFile::remove( deleted ) );
+    const auto createdBefore = createdFiles.size();
+    const auto decisionsBefore = decisions.size();
+    outputTabs.append( name, { QStringLiteral( "made again" ) }, source( total - 1 ) );
+    outputTabs.flush();
+    CHECK( retiredFiles.back() == deleted );
+    REQUIRE( decisions.size() == decisionsBefore + 1 );
+    CHECK( decisions.back() == ResponseOutputViews::Retire::Close );
+    REQUIRE( createdFiles.size() == createdBefore + 1 );
+    CHECK( views.contains( createdFiles.back() ) );
+    CHECK( views.count() == ResponseOutputTabs::MaxTabs );
+
+    // reset() is for tests: it retires nothing.
+    const auto retiredBefore = retiredFiles.size();
+    outputTabs.reset();
+    CHECK( retiredFiles.size() == retiredBefore );
+}
+
+TEST_CASE( "ResponseOutputViews closes the views CILogg opened, stops following a shown one and "
+           "keeps the others (#259c review round 3)",
+           "[actionruntime][responses][process]" )
+{
+    using Retire = ResponseOutputViews::Retire;
+    ResponseOutputViews views;
+    const auto file = []( qsizetype index ) {
+        return QDir( QDir::tempPath() ).absoluteFilePath( QStringLiteral( "view%1.log" ).arg( index ) );
+    };
+
+    // Up to MaxViews nothing is retired; one more retires the one opened longest ago.
+    for ( qsizetype index = 0; index < ResponseOutputViews::MaxViews; ++index ) {
+        CHECK( views.opened( file( index ) ).isEmpty() );
+    }
+    CHECK( views.count() == ResponseOutputViews::MaxViews );
+    // Opened again: the newest, not a second entry.
+    CHECK( views.opened( file( 0 ) ).isEmpty() );
+    CHECK( views.count() == ResponseOutputViews::MaxViews );
+    const auto overflow = views.opened( file( ResponseOutputViews::MaxViews ) );
+    REQUIRE( overflow.size() == 1 );
+    CHECK( overflow.front() == file( 1 ) );
+    CHECK( views.retire( overflow.front(), false ) == Retire::Close );
+    CHECK( views.count() == ResponseOutputViews::MaxViews );
+
+    // A shown view stays open and stops following; either way it is not tracked any more.
+    CHECK( views.retire( file( 2 ), true ) == Retire::StopFollowing );
+    CHECK_FALSE( views.contains( file( 2 ) ) );
+    CHECK( views.retire( file( 2 ), false ) == Retire::Keep );
+    // One the user closed, or one CILogg did not open, is left as it is.
+    views.closed( file( 3 ) );
+    CHECK( views.retire( file( 3 ), false ) == Retire::Keep );
+    CHECK( views.retire( file( 9999 ), false ) == Retire::Keep );
+    // The same file however its path is spelled.
+    CHECK( views.retire( QDir::tempPath() + QStringLiteral( "/./view4.log" ), false )
+           == Retire::Close );
+    CHECK( views.count() == ResponseOutputViews::MaxViews - 3 );
+}
+
+TEST_CASE( "An output tab write that fails is not announced, is logged once and keeps its lines, "
+           "up to a cap (#259c review round 3)",
+           "[actionruntime][responses][process]" )
+{
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    QSignalSpy created( &outputTabs, &ResponseOutputTabs::tabFileCreated );
+    QSignalSpy updated( &outputTabs, &ResponseOutputTabs::tabFileUpdated );
+    QSignalSpy retired( &outputTabs, &ResponseOutputTabs::tabFileRetired );
+    ResponsesLog::instance().clear();
+    const auto name = QStringLiteral( "Failing 259c" );
+    const auto source = folder.filePath( QStringLiteral( "COM9_capture.log" ) );
+    // Not a constant: the lambda below captures it (a constant would not need capturing).
+    int responseId = 7680;
+    const auto responseName = QStringLiteral( "Writer" );
+    const auto entriesContaining = [ responseId ]( const QString& text ) {
+        qsizetype count = 0;
+        for ( const auto& entry : ResponsesLog::instance().entries() ) {
+            if ( entry.responseId == responseId && entry.text.contains( text ) ) {
+                ++count;
+            }
+        }
+        return count;
+    };
+
+    outputTabs.append( name, { QStringLiteral( "one" ) }, source, responseId, responseName );
+    outputTabs.flush();
+    REQUIRE( created.size() == 1 );
+    const auto path = created.front().at( 0 ).toString();
+    REQUIRE( updated.size() == 1 );
+
+    // A folder where the file was: every platform refuses to open it as a file.
+    REQUIRE( QFile::remove( path ) );
+    REQUIRE( QDir().mkdir( path ) );
+    outputTabs.append( name, { QStringLiteral( "two" ) }, source, responseId, responseName );
+    outputTabs.flush();
+    outputTabs.append( name, { QStringLiteral( "three" ) }, source, responseId, responseName );
+    outputTabs.flush();
+    // Not announced as written, and logged once (not on every retry), naming the tab and file.
+    CHECK( created.size() == 1 );
+    CHECK( updated.size() == 1 );
+    CHECK( retired.isEmpty() );
+    CHECK( entriesContaining( QStringLiteral( "cannot be written" ) ) == 1 );
+    CHECK( entriesContaining( name ) == 1 );
+    CHECK( entriesContaining( QDir::toNativeSeparators( path ) ) == 1 );
+    CHECK( outputTabs.filePath( name, source ) == path );
+
+    // Once it can be written (here: a new file, the old one being gone), the kept lines are.
+    REQUIRE( QDir().rmdir( path ) );
+    outputTabs.flush();
+    REQUIRE( retired.size() == 1 );
+    CHECK( retired.front().at( 0 ).toString() == path );
+    REQUIRE( created.size() == 2 );
+    const auto newPath = created.at( 1 ).at( 0 ).toString();
+    CHECK( outputTabLines( newPath ) == QStringList{ "two", "three" } );
+    CHECK( entriesContaining( QStringLiteral( "is written again" ) ) == 1 );
+
+    // Past MaxPendingLines while it fails, the oldest lines are dropped, and counted in the file.
+    REQUIRE( QFile::remove( newPath ) );
+    REQUIRE( QDir().mkdir( newPath ) );
+    outputTabs.append( name, { QStringLiteral( "dropped" ) }, source, responseId, responseName );
+    outputTabs.flush();
+    CHECK( created.size() == 2 );
+    QStringList many;
+    for ( qsizetype index = 0; index < ResponseOutputTabs::MaxPendingLines; ++index ) {
+        many.append( QStringLiteral( "kept %1" ).arg( index ) );
+    }
+    outputTabs.append( name, many, source, responseId, responseName );
+    outputTabs.flush();
+    CHECK( entriesContaining( QStringLiteral( "cannot be written" ) ) == 2 );
+    REQUIRE( QDir().rmdir( newPath ) );
+    outputTabs.flush();
+    REQUIRE( created.size() == 3 );
+    const auto lines = outputTabLines( created.at( 2 ).at( 0 ).toString() );
+    REQUIRE( lines.size() == ResponseOutputTabs::MaxPendingLines + 1 );
+    CHECK( lines.front() == QStringLiteral( "--- 1 line(s) lost: this file could not be written ---" ) );
+    CHECK( lines.at( 1 ) == QStringLiteral( "kept 0" ) );
+    CHECK( lines.back()
+           == QStringLiteral( "kept %1" ).arg( ResponseOutputTabs::MaxPendingLines - 1 ) );
+}
+
 TEST_CASE( "A run that goes stale while its waiting program runs routes and sends nothing more "
            "(#259c review)",
            "[serial][session][actions][actionruntime][responses][process]" )
@@ -4037,6 +4239,63 @@ TEST_CASE( "A saved action step's expression binding is evaluated with the real 
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
     QTest::qWait( 200 );
     CHECK( sink.written.isEmpty() );
+}
+
+TEST_CASE( "An expression that uses a named capture called output is evaluated when the response "
+           "fires (#259c review round 3)",
+           "[serial][session][actions][actionruntime][responses][process]" )
+{
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    auto action = testAction( 7674 );
+    action.sequence.value = QStringLiteral( "N ${n}" );
+    REQUIRE( manager.importFromDefinitions( { action }, {} ).ok );
+    const auto expression = []( const QString& text ) {
+        return QVariant( QVariantMap{ { QStringLiteral( "source" ), QStringLiteral( "expression" ) },
+                                      { QStringLiteral( "value" ), text } } );
+    };
+    StreamSession session( settingsFor( QStringLiteral( "TEST_OUTPUT_CAPTURE_EXPR" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ScopedTransportSink sink( session );
+    // The program prints 7: a send of 8 would mean the program's output was used.
+    auto waiting = fixtureStep( { "--print", "7" } );
+    waiting.process.capture = true;
+    ResponseActionStep send{ action.id, 0 };
+    send.parameters
+        = { { QStringLiteral( "n" ), expression( QStringLiteral( "int(${output}) + 1" ) ) } };
+
+    // The capture's value is known when the response fires: one that does not parse refuses the
+    // whole response there, before the earlier send and the program, and nothing is sent.
+    auto refused = testResponse( 7675 );
+    refused.response.steps
+        = { inlineResponseStep( QStringLiteral( "BEFORE" ), 0 ), waiting, send };
+    ScopedProcessApproval refusedApproval( refused );
+    ActivityJournal::clear();
+    QString error;
+    const QMap<QString, QString> notNumeric{ { QStringLiteral( "output" ),
+                                               QStringLiteral( "abc" ) } };
+    CHECK_FALSE( executeResponseDefinition( &session, refused, notNumeric, &error ) );
+    CHECK( error.contains( QStringLiteral( "expression failed" ) ) );
+    CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
+    QTest::qWait( 200 );
+    CHECK( sink.written.isEmpty() );
+    CHECK( session.findChildren<QProcess*>().isEmpty() );
+
+    // One that parses is the value the step sends with, not the program's output.
+    auto numeric = testResponse( 7676 );
+    numeric.response.steps = { waiting, send };
+    ScopedProcessApproval numericApproval( numeric );
+    ActivityJournal::clear();
+    error.clear();
+    const QMap<QString, QString> fortyOne{ { QStringLiteral( "output" ),
+                                             QStringLiteral( "41" ) } };
+    REQUIRE( executeResponseDefinition( &session, numeric, fortyOne, &error ) );
+    INFO( error.toStdString() );
+    REQUIRE( QTest::qWaitFor( [ &sink ] { return !sink.written.isEmpty(); }, 15000 ) );
+    CHECK( sink.written.front() == QByteArrayLiteral( "N 42" ) );
+    REQUIRE( waitForPrograms( session ) );
 }
 
 TEST_CASE( "${output} holds the kept lines, and only the last of them past its cap (#259c)",

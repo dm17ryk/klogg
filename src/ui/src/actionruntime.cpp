@@ -152,12 +152,30 @@ bool bindingTextMatches( const QVariant& value, const QRegularExpression& patter
     return false;
 }
 
-// #259c review round 2: whether a binding uses ${output} or ${exit_code}, the values a waiting
-// process step gives only once it ran.
-bool bindingUsesProcessOutput( const QVariant& value )
+// #259c: the placeholders a waiting process step gives only once it ran: ${output} and
+// ${exit_code}, less each one a named capture of the match (`captures`) supplies. A capture keeps
+// its own value over the step's (withOutputValues), so a binding that uses it is known, and
+// evaluated, when the response fires (#259c review round 3).
+QStringList lateProcessOutputNames( const QMap<QString, QString>& captures )
 {
-    static const QRegularExpression late( QStringLiteral( R"(\$\{(?:output|exit_code)\})" ) );
-    return bindingTextMatches( value, late );
+    QStringList names;
+    for ( const auto& name : { QStringLiteral( "output" ), QStringLiteral( "exit_code" ) } ) {
+        if ( !captures.contains( name ) ) {
+            names.append( name );
+        }
+    }
+    return names;
+}
+
+// #259c review round 2: whether a binding uses one of the placeholders `names` (${name}), the
+// values a waiting process step gives only once it ran.
+bool bindingUsesProcessOutput( const QVariant& value, const QStringList& names )
+{
+    return std::any_of( names.cbegin(), names.cend(), [ &value ]( const QString& name ) {
+        const QRegularExpression reference(
+            QStringLiteral( "\\$\\{%1\\}" ).arg( QRegularExpression::escape( name ) ) );
+        return bindingTextMatches( value, reference );
+    } );
 }
 
 // Whether an expression binding names one of the parameters `names` (as a whole word), whose
@@ -177,7 +195,8 @@ bool bindingNamesAny( const QVariant& value, const QStringList& names )
 // after a waiting process step ${output} and ${exit_code} too (#259c), which are no capture of
 // the match and so never become parameters on their own. Without `evaluateExpressions` (a step
 // resolved again when it runs, #259c review) an expression binding that uses ${output} or
-// ${exit_code}, or a parameter that does, is only checked for references without a value, and is
+// ${exit_code} (when no named capture of the match supplies it: then its value is known now), or a
+// parameter that does, is only checked for references without a value, and is
 // evaluated when the step runs, with the real values; every other expression is evaluated now, so
 // a response whose expression cannot evaluate is refused before anything runs (#259c review
 // round 2).
@@ -215,6 +234,8 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
     QSet<QString> processed;
     // The parameters whose value is known only once the waiting process step ran.
     QStringList lateNames;
+    // ${output} and ${exit_code}, less those a named capture of the match supplies.
+    const auto outputNames = lateProcessOutputNames( captures );
     const auto resolveBinding = [ & ]( const QString& name, const QVariant& rawValue ) -> bool {
         QString bindingError;
         const auto binding = responseParameterBindingFromVariant( rawValue, &bindingError );
@@ -232,9 +253,8 @@ bool responseStepParameters( const ResponseActionStep& step, const ActionDefinit
         // A literal binding is taken as written, never resolved.
         const bool usesOutput
             = binding.source != ResponseParameterBindingSource::Literal
-              && ( bindingUsesProcessOutput( binding.value )
-                   || captureName == QLatin1String( "output" )
-                   || captureName == QLatin1String( "exit_code" ) );
+              && ( bindingUsesProcessOutput( binding.value, outputNames )
+                   || ( !captureName.isEmpty() && outputNames.contains( captureName ) ) );
         const bool late
             = !evaluateExpressions
               && ( usesOutput || ( isExpression && bindingNamesAny( binding.value, lateNames ) ) );
@@ -1056,7 +1076,8 @@ class ProcessOutputRoute {
         }
         const auto current = session_.isNull() ? QString{} : session_->filePath();
         const auto source = current.isEmpty() ? sourceFilePath_ : current;
-        ResponseOutputTabs::instance().append( tab_, { text }, source );
+        ResponseOutputTabs::instance().append( tab_, { text }, source, responseId_,
+                                               responseName_ );
     }
 
     // Each line as one line of the capture file, after the response's name and the step.

@@ -160,6 +160,13 @@ bool applicationHasMethod( const char* signature )
     return qApp != nullptr && qApp->metaObject()->indexOfMethod( signature ) >= 0;
 }
 
+// #259c review round 3: the output tab views CILogg opened, in every window.
+ResponseOutputViews& responseOutputViews()
+{
+    static ResponseOutputViews views;
+    return views;
+}
+
 void signalCrawlerToFollowFile( CrawlerWidget* crawler_widget )
 {
     if ( crawler_widget == nullptr ) {
@@ -3580,6 +3587,7 @@ void MainWindow::closeTab( int index, ActionInitiator initiator )
     assert( widget );
 
     const auto fileName = session_.getFilename( widget );
+    responseOutputViews().closed( fileName );
     publishScriptLifecycleEvent( fileName, QStringLiteral( "tab_close" ) );
     if ( pluginController_ ) { pluginController_->closeFile( fileName ); }
     const auto tabId = paneArea_->tabIdAt( index );
@@ -4366,6 +4374,9 @@ void MainWindow::connectResponseOutputTabs()
     // #259c: a process step's output tab is a file CILogg writes. The window that shows the tab
     // whose line fired opens it, following, once it is made (queued: it is made while a program's
     // output is read), and every window's view of it reloads as it grows, as a capture's does.
+    // The views it opens are bounded as its files are (ResponseOutputViews): a retired file's view
+    // closes, or stops following when its window shows it, and opening more than MaxViews retires
+    // the oldest. An open view of the same file is reused (loadFile).
     auto& tabs = ResponseOutputTabs::instance();
     connect(
         &tabs, &ResponseOutputTabs::tabFileCreated, this,
@@ -4375,12 +4386,53 @@ void MainWindow::connectResponseOutputTabs()
                 return;
             }
             LOG_INFO << "Opening process output tab " << filePath.toStdString();
-            loadFile( filePath, true );
+            // A view the user opened already is reused, and stays theirs.
+            const bool openAlready = session_.getViewIfOpen( filePath ) != nullptr;
+            if ( !loadFile( filePath, true ) || openAlready ) {
+                return;
+            }
+            const auto overflow = responseOutputViews().opened( filePath );
+            for ( const auto& oldest : overflow ) {
+                retireResponseOutputView( oldest );
+            }
         },
+        Qt::QueuedConnection );
+    connect(
+        &tabs, &ResponseOutputTabs::tabFileRetired, this,
+        [ this ]( const QString& filePath ) { retireResponseOutputView( filePath ); },
         Qt::QueuedConnection );
     connect( &tabs, &ResponseOutputTabs::tabFileUpdated, this, []( const QString& filePath ) {
         FileWatcher::getFileWatcher().fileChangedOnDisk( filePath );
     } );
+}
+
+void MainWindow::retireResponseOutputView( const QString& filePath )
+{
+    auto& views = responseOutputViews();
+    if ( !views.contains( filePath ) ) {
+        return; // not one CILogg opened, or already retired (every window gets the signal)
+    }
+    auto* crawler = static_cast<CrawlerWidget*>( session_.getViewIfOpen( filePath ) );
+    auto* owner = crawler != nullptr ? qobject_cast<MainWindow*>( crawler->window() ) : nullptr;
+    const auto index = owner != nullptr ? owner->paneArea_->indexOf( crawler ) : -1;
+    if ( index < 0 ) {
+        views.closed( filePath );
+        return;
+    }
+    const bool shown = index == owner->paneArea_->currentIndex();
+    switch ( views.retire( filePath, shown ) ) {
+    case ResponseOutputViews::Retire::Close:
+        LOG_INFO << "Closing retired process output tab " << filePath.toStdString();
+        owner->closeTab( index, ActionInitiator::App );
+        break;
+    case ResponseOutputViews::Retire::StopFollowing:
+        LOG_INFO << "Retired process output tab " << filePath.toStdString()
+                 << " is shown: it stays open and stops following";
+        owner->followAction->setChecked( false );
+        break;
+    case ResponseOutputViews::Retire::Keep:
+        break;
+    }
 }
 
 CommanderResult MainWindow::commanderAddComment( const CommanderRequest& request )
