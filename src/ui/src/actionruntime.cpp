@@ -1245,14 +1245,15 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         { { QStringLiteral( "responseId" ), response.id },
           { QStringLiteral( "captureNames" ), QStringList( captures.keys() ) } } );
 
-    // #259b review round 6: a process step the safety rules refuse (kept by the parser so a save
-    // never loses it) means the response cannot run as its author meant: that step may be the
-    // guard its other steps depend on. None of its steps runs, earlier ones included, whatever
-    // "stop on failure" says and whatever its approval; logged once, as an unapproved response is.
+    // #259b review round 6: a process step the safety rules refuse, or (#322) a step of a kind this
+    // CILogg does not know (both kept by the parser so a save never loses them), means the response
+    // cannot run as its author meant: that step may be the guard its other steps depend on. None of
+    // its steps runs, earlier ones included, whatever "stop on failure" says and whatever its
+    // approval; logged once (outcome process_refused, as before #322), as an unapproved response is.
     if ( const auto refusal = responseProcessRefusal( response ); !refusal.isEmpty() ) {
         if ( ActionsManager::instance().takeRefusedReport( response ) ) {
             LOG_WARNING << "Response id=" << response.id
-                        << " not run: a process step is refused: " << refusal.toStdString();
+                        << " not run: a step is refused: " << refusal.toStdString();
             cilogg::diagnostics::ActivityJournal::record(
                 QStringLiteral( "response" ),
                 QStringLiteral( "Response %1 \"%2\" not run: its %3" )
@@ -1262,7 +1263,7 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
                   { QStringLiteral( "refusal" ), refusal } } );
         }
         setError( errorMessage,
-                  QObject::tr( "The response was not run: a process step is refused (%1)" )
+                  QObject::tr( "The response was not run: a step is refused (%1)" )
                       .arg( refusal ) );
         if ( reported != nullptr ) {
             *reported = true;
@@ -1282,6 +1283,11 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
     bool startsPrograms = false;
     QMap<QString, QString> placeholders;
     for ( const auto& step : steps ) {
+        // #322: never reached (responseProcessRefusal refuses the response above), but a step of a
+        // kind this CILogg does not know must not run as a saved action.
+        if ( step.isUnknown() ) {
+            continue;
+        }
         ResponseRunStep runStep;
         runStep.delay = qMax( 0, step.delayMs );
         if ( step.isProcess() ) {
