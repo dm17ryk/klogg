@@ -873,7 +873,12 @@ _ANALYSIS_JSON_ACTIONS = frozenset({
 })
 _ANALYSIS_JOB_ACTIONS = frozenset({
     "get_analysis_job", "get_analysis_results", "cancel_analysis_job", "release_analysis_job",
+    "describe_dataset",
 })
+# Job request members accepted as separate arguments. A typed request (an object `dataset` or a
+# typed cursor object) may also come whole as `analysis_json`, as the CLI takes it; the two forms
+# are never merged (F01h2).
+_ANALYSIS_JOB_FIELDS = ("job_id", "cursor", "page_size", "dataset")
 # CLI / native MCP argument names whose Commander field is not their camelCase form.
 _COMMANDER_ALIASES = {
     "id": "entityId",
@@ -932,6 +937,12 @@ def _commander_request(action: str, request: Mapping[str, Any]) -> Dict[str, Any
     Commander field names (``tabId``, ``definitionPayload``...) pass through unchanged.
     """
     result: Dict[str, Any] = {}
+    if action in _ANALYSIS_JOB_ACTIONS:
+        given = {key for key, value in request.items() if value is not None}
+        if given & {"definition", "analysis_json", "json"} and given & set(_ANALYSIS_JOB_FIELDS):
+            raise ValueError(
+                f"{action}: pass the request either as analysis_json or as "
+                f"{', '.join(_ANALYSIS_JOB_FIELDS)}, not both")
     for key, value in request.items():
         if value is None:
             continue
@@ -942,11 +953,11 @@ def _commander_request(action: str, request: Mapping[str, Any]) -> Dict[str, Any
                 raise ValueError(f"{key} must be a JSON object")
             if action in _PLUGIN_JSON_ACTIONS:
                 result["pluginArguments"] = dict(value)
-            elif action in _ANALYSIS_JSON_ACTIONS:
+            elif action in _ANALYSIS_JSON_ACTIONS or action in _ANALYSIS_JOB_ACTIONS:
                 result["analysisArguments"] = dict(value)
             else:
                 result["definitionPayload"] = dict(value)
-        elif action in _ANALYSIS_JOB_ACTIONS and key in ("job_id", "cursor", "page_size"):
+        elif action in _ANALYSIS_JOB_ACTIONS and key in _ANALYSIS_JOB_FIELDS:
             result.setdefault("analysisArguments", {})[_camel_case(key)] = value
         elif key == "text":
             result["commentText" if action == "add_comment" else "searchText"] = value

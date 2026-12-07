@@ -213,6 +213,7 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::SetValueCounts: return QStringLiteral( "set_value_counts" );
     case CommanderAction::GetAnalysisJob: return QStringLiteral( "get_analysis_job" );
     case CommanderAction::GetAnalysisResults: return QStringLiteral( "get_analysis_results" );
+    case CommanderAction::DescribeDataset: return QStringLiteral( "describe_dataset" );
     case CommanderAction::CancelAnalysisJob: return QStringLiteral( "cancel_analysis_job" );
     case CommanderAction::ReleaseAnalysisJob: return QStringLiteral( "release_analysis_job" );
     case CommanderAction::ShowRegexLab: return QStringLiteral( "show_regex_lab" );
@@ -266,6 +267,7 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( normalized == "regex_evaluate" ) return CommanderAction::RegexEvaluate;
     if ( normalized == "get_analysis_job" ) return CommanderAction::GetAnalysisJob;
     if ( normalized == "get_analysis_results" ) return CommanderAction::GetAnalysisResults;
+    if ( normalized == "describe_dataset" ) return CommanderAction::DescribeDataset;
     if ( normalized == "cancel_analysis_job" ) return CommanderAction::CancelAnalysisJob;
     if ( normalized == "release_analysis_job" ) return CommanderAction::ReleaseAnalysisJob;
     if ( normalized == "get_plugins" ) { return CommanderAction::GetPlugins; }
@@ -554,7 +556,7 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::GetValueCounts || action == CommanderAction::SetValueCounts
         || action == CommanderAction::RegexEvaluate || action == CommanderAction::GetAnalysisJob
         || action == CommanderAction::GetAnalysisResults || action == CommanderAction::CancelAnalysisJob
-        || action == CommanderAction::ReleaseAnalysisJob
+        || action == CommanderAction::ReleaseAnalysisJob || action == CommanderAction::DescribeDataset
         || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
         || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
         || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory

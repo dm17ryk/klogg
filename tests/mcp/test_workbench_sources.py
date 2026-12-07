@@ -40,6 +40,22 @@ class PythonCommandRouteTests(unittest.TestCase):
             _commander_request("get_analysis_results", {"job_id": "j", "page_size": 5,
                                                         "cursor": ""}),
             {"analysisArguments": {"jobId": "j", "pageSize": 5, "cursor": ""}})
+        # F01h2: a typed request carries an object dataset and an object cursor, as separate
+        # arguments or whole as analysis_json, never both.
+        typed = {"jobId": "j", "dataset": {"subpattern": 0, "captures": ["v"]},
+                 "cursor": {"kind": "cursor", "token": "t"}}
+        self.assertEqual(
+            _commander_request("get_analysis_results", {
+                "job_id": "j", "dataset": typed["dataset"], "cursor": typed["cursor"]}),
+            {"analysisArguments": typed})
+        self.assertEqual(
+            _commander_request("get_analysis_results", {"analysis_json": typed, "tab_id": "t1"}),
+            {"analysisArguments": typed, "tabId": "t1"})
+        self.assertEqual(
+            _commander_request("describe_dataset", {"analysis_json": '{"jobId": "j", "dataset": {}}'}),
+            {"analysisArguments": {"jobId": "j", "dataset": {}}})
+        with self.assertRaises(ValueError):
+            _commander_request("get_analysis_results", {"analysis_json": typed, "page_size": 5})
         self.assertEqual(
             _commander_request("run_script", {"script_file": "s.py", "source": "tab:t2"}),
             {"scriptFilePath": os.path.abspath("s.py"), "source": "tab:t2"})

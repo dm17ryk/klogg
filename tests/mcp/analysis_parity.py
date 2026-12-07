@@ -36,6 +36,74 @@ def diagnostic_log_paths(artifacts: Path):
     return directory / "host.log", directory / "mcp.log"
 
 
+# F01h2: one uint64 column for the named group `value` and one string column for the optional
+# group, which is absent on every line of the fixture.
+CAPTURE_DATASET = {"schemaVersion": 1, "subpattern": 0, "captures": [
+    {"capture": "value", "fieldId": "value", "name": "Value", "type": "uint64"},
+    {"capture": "optional", "fieldId": "optional", "name": "Optional", "type": "string"},
+]}
+
+
+def canonical(value) -> str:
+    """JSON text with sorted keys and no spacing: the only freedom JSON leaves an encoder.
+
+    Integers and floats stay distinct (1 is not 1.0), as do strings and numbers.
+    """
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def typed_dataset_parity(cli, command, job: str, artifacts: Path) -> None:
+    """describe_dataset and typed get_analysis_results through the CLI and native MCP (F01h2).
+
+    For one job each request gives the same payload through both transports, success or
+    error. A typed cursor (an object, so both take the request as analysis JSON) issued
+    through one transport pages through the other.
+    """
+    def both(action: str, request: dict, success=True) -> dict:
+        through_cli = cli(action, "--analysis-json", json.dumps(request, ensure_ascii=False),
+                          success=success)
+        through_mcp = command(action, {"analysis_json": request}, success=success)
+        assert canonical(through_cli) == canonical(through_mcp), (action, through_cli, through_mcp)
+        return through_cli
+
+    descriptor = both("describe_dataset", {"jobId": job, "dataset": CAPTURE_DATASET})
+    whole = both("get_analysis_results", {"jobId": job, "dataset": CAPTURE_DATASET})
+    assert "nextCursor" not in whole and [row["rowId"] for row in whole["rows"]] == ["0", "1", "2"], whole
+    # One row per page, alternating the transport that carries the cursor.
+    pages = []
+    request = {"jobId": job, "dataset": CAPTURE_DATASET, "pageSize": 1}
+    while True:
+        assert len(pages) < 4, "Typed pagination did not end"
+        if len(pages) % 2:
+            page = cli("get_analysis_results", "--analysis-json", json.dumps(request, ensure_ascii=False))
+        else:
+            page = command("get_analysis_results", {"analysis_json": request})
+        pages.append(page)
+        if "nextCursor" not in page:
+            break
+        request = dict(request, cursor=page["nextCursor"])
+    assert [row for page in pages for row in page["rows"]] == whole["rows"], (pages, whole)
+    assert "schema" in pages[0] and all("schema" not in page for page in pages[1:]), pages
+    # Cursor failures and spec errors are the same typed errors through both transports.
+    cursor = pages[0]["nextCursor"]
+    other = dict(CAPTURE_DATASET, subpattern=1)
+    stale = both("get_analysis_results", {"jobId": job, "dataset": other, "cursor": cursor}, success=False)
+    assert stale["reason"] == "stale_cursor", stale
+    forged = dict(cursor, token="forged" + cursor["token"][cursor["token"].index("|"):])
+    invalid = both("get_analysis_results", {"jobId": job, "dataset": CAPTURE_DATASET, "cursor": forged}, success=False)
+    assert invalid == {"reason": "invalid_cursor", "fieldId": "cursor"}, invalid
+    rejected = both("describe_dataset", {"jobId": job, "dataset": dict(CAPTURE_DATASET, subpattern=64)}, success=False)
+    assert rejected == {"reason": "invalid_subpattern", "fieldId": "dataset.subpattern"}, rejected
+    # The JSON is the whole request; the CLI does not merge it with flags.
+    mixed = cli("get_analysis_results", "--job-id", job, "--analysis-json",
+                json.dumps({"jobId": job, "dataset": CAPTURE_DATASET}), success=False)
+    assert "not both" in mixed.get("error", ""), mixed
+    (artifacts / "typed-dataset.json").write_text(
+        json.dumps({"descriptor": descriptor, "pages": pages}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+    print("PASS: typed capture dataset describe/page parity through CLI and native MCP")
+
+
 def wait_for_commander(isolated: Path, environment: dict, host, deadline: float) -> None:
     """A slow readiness probe must not replace the existing absolute startup bound."""
     while True:
@@ -302,8 +370,8 @@ def run(executable: Path, artifacts: Path, auto_responses: bool = False,
             (artifacts / "commander-discovery.json").write_text(
                 json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
             assert all(name in catalog["commander"]["commands"] for name in (
-                "regex_evaluate", "get_analysis_job", "get_analysis_results", "cancel_analysis_job", "release_analysis_job",
-                "set_auto_responses_enabled"))
+                "regex_evaluate", "get_analysis_job", "get_analysis_results", "describe_dataset",
+                "cancel_analysis_job", "release_analysis_job", "set_auto_responses_enabled"))
             # Exercise the public operation without opening any real communication device.
             cli("set_auto_responses_enabled", "--disabled", "--tab-id", "missing-auto-tab", success=False)
             rejected_toggle = send("tools/call", {"name": "cilogg_execute", "arguments": {
@@ -386,6 +454,7 @@ def run(executable: Path, artifacts: Path, auto_responses: bool = False,
             cli_rows, mcp_rows = rows(cli_job, False), rows(mcp_job, True)
             assert normalized(cli_rows) == normalized(mcp_rows), (cli_rows, mcp_rows)
             assert [row["lineNumber"] for row in cli_rows] == [1, 2, 3]
+            typed_dataset_parity(cli, command, cli_job, artifacts)
             if auto_responses and (regex_lab or value_counts):
                 # Restoring nonexistent ports deliberately produces warnings. Acknowledge
                 # only those fixture dialogs; any other modal remains a test failure.
