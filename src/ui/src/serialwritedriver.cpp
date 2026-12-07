@@ -87,11 +87,13 @@ DataStatus SerialWriteDriver::offer( SerialWriteEnvelopePtr envelope )
         unsubmitted_ = UnsubmittedReason::DeadlineExceeded;
     else if ( !policy || !policy->connectionReady
               || policy->connectionGeneration != context_.epoch.generation
-              || policy->actionsGeneration != stamp.actionsGeneration
-              || ( stamp.automaticResponse
-                   && ( policy->autoResponsesGeneration != stamp.autoResponsesGeneration
-                        || !policy->actionsEnabled || !policy->autoResponsesEnabled
-                        || !policy->globalAutoResponsesEnabled ) ) )
+              || ( !current_->manual
+                   && ( policy->actionsGeneration != stamp.actionsGeneration
+                        || ( stamp.automaticResponse
+                             && ( policy->autoResponsesGeneration
+                                      != stamp.autoResponsesGeneration
+                                  || !policy->actionsEnabled || !policy->autoResponsesEnabled
+                                  || !policy->globalAutoResponsesEnabled ) ) ) ) )
         unsubmitted_ = UnsubmittedReason::PolicyChanged;
     if ( unsubmitted_ != UnsubmittedReason::None ) {
         dirty_ = true;

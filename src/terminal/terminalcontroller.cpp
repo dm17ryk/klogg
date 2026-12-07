@@ -267,6 +267,24 @@ Result TerminalController::resize( Size size )
     return result;
 }
 
+EncodedInput TerminalController::encodeKey( Key key, bool shift, bool control, bool alt )
+{
+    if ( !onOwner() )
+        return { reject( Status::WrongThread, "wrong_thread" ), {} };
+    return model_.encodeKey( key, shift, control, alt );
+}
+
+EncodedInput TerminalController::encodePaste( const QString& text )
+{
+    if ( !onOwner() )
+        return { reject( Status::WrongThread, "wrong_thread" ), {} };
+    auto encoded = model_.encodePaste( text );
+    if ( encoded.result.status == Status::InvalidRequest
+         && encoded.result.reason == QStringLiteral( "paste_byte_limit" ) )
+        encoded.result.status = Status::ResourceLimit;
+    return encoded;
+}
+
 AttachmentState TerminalController::state() const
 {
     return state_;

@@ -557,6 +557,48 @@ TEST_CASE( "Private bytes are exact while receipts and real diagnostics omit pay
     }
 }
 
+TEST_CASE( "A retired sensitive write keeps its receipt but not its bytes",
+           "[communication][UT03a][writer-privacy]" )
+{
+    auto w = writer();
+    const QByteArray secret( "UT03a_typed_secret" );
+    REQUIRE(
+        w->submit( epoch, request( "typed", secret, true ), WriteProducer::Automation, 0 ).value );
+    REQUIRE( w->submit( epoch, request( "plain", "visible", false ), WriteProducer::Automation, 0 )
+                 .value );
+    for ( int n = 0; n < 4 && w->state().pendingRequests > 0; ++n )
+        complete( *w );
+    REQUIRE( w->state().pendingRequests == 0 );
+    const auto state = w->state();
+    CHECK( state.retainedRequests == 2 );
+    // Only the plain write's bytes are still held; the sensitive payload was dropped on retirement.
+    CHECK( state.retainedBytes == quint64( QByteArray( "visible" ).size() ) );
+
+    // The receipt is unchanged: size, stage and redaction.
+    const auto typed = observation( *w, "typed" );
+    CHECK( typed.receipt.requestedBytes() == quint64( secret.size() ) );
+    CHECK( typed.receipt.writtenBytes() == quint64( secret.size() ) );
+    CHECK( typed.receipt.stage() == WriteStage::WrittenToBackend );
+    CHECK( typed.receipt.payloadDisposition() == PayloadDisposition::Redacted );
+
+    // A retry with the same id and the same bytes still gets the retained receipt; other bytes
+    // of the same size are a conflict (matched by length and digest, the bytes are gone).
+    const auto retry
+        = w->submit( epoch, request( "typed", secret, true ), WriteProducer::Automation, 0 );
+    REQUIRE( retry.value );
+    CHECK( retry.value->receipt.writtenBytes() == quint64( secret.size() ) );
+    QByteArray other = secret;
+    other[ 0 ] = 'X';
+    const auto conflict
+        = w->submit( epoch, request( "typed", other, true ), WriteProducer::Automation, 0 );
+    CHECK_FALSE( conflict.value );
+    CHECK( conflict.error.code == QStringLiteral( "request_conflict" ) );
+    // Non-sensitive records keep their bytes, as before.
+    CHECK_FALSE(
+        w->submit( epoch, request( "plain", "VISIBLE", false ), WriteProducer::Automation, 0 )
+            .value );
+}
+
 TEST_CASE( "Partial acceptance and drain preserve exact FIFO bytes",
            "[communication][D01b-progress]" )
 {

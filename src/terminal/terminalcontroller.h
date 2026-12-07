@@ -92,6 +92,10 @@ public:
     // Marks the projection incomplete (for example when the reader dropped bytes) and freezes it.
     void fail( const QString& reason );
     Result resize( Size size );
+    // UT03a: input encoding through the screen's model (it knows the device's keypad and
+    // bracketed-paste modes). Encoding sends nothing.
+    EncodedInput encodeKey( Key key, bool shift, bool control, bool alt );
+    EncodedInput encodePaste( const QString& text );
 
     AttachmentState state() const;
     Snapshot snapshot( int firstCell, int count, quint64 expectedRevision ) const;
