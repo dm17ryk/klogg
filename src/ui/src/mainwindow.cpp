@@ -840,6 +840,7 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::AiAsk:
     case CommanderAction::AiHistory:
     case CommanderAction::AiCancel:
+    case CommanderAction::AiDetectLocal:
         return commanderAi( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
