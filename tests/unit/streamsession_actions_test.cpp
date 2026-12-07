@@ -1621,6 +1621,15 @@ TEST_CASE( "A process step's arguments get the placeholders, each staying one ar
     CHECK( values.value( "match" ) == QStringLiteral( "ready" ) );
     CHECK( values.value( "port" ) == QStringLiteral( "P" ) );
     CHECK( values.value( "tab" ) == QStringLiteral( "T" ) );
+
+    // A hex match's ${match} is the bytes it matched, not the hex expression (Codex review of
+    // #324).
+    ResponseDefinition hex = testResponse( 7505 );
+    hex.match.type = ResponseMatchType::HexString;
+    hex.match.value = QStringLiteral( "41 42" );
+    const auto hexValues = responseProcessPlaceholders( hex, {}, QStringLiteral( "xxABxx" ), "P",
+                                                        "T", QDateTime::currentDateTime() );
+    CHECK( hexValues.value( "match" ) == QStringLiteral( "AB" ) );
 }
 
 TEST_CASE( "A process step keeps the output lines its filter keeps (#259b)",
@@ -2043,7 +2052,11 @@ TEST_CASE( "A pack's response runs its programs only once its pack is trusted wi
     CHECK_FALSE( manager.processesApproved( packResponse ) );
     CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error ) );
     CHECK( error.contains( "not approved" ) );
-    CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error ) );
+    // The caller is told the refusal is reported (Codex review of #324), so the line handler does
+    // not log it again on every match, also once the report itself is folded.
+    bool reported = false;
+    CHECK_FALSE( executeResponseDefinition( &session, packResponse, {}, &error, {}, &reported ) );
+    CHECK( reported );
     CHECK( responseEntries( QStringLiteral( "process_not_approved" ) ).size() == 1 );
     CHECK( responseEntries( QStringLiteral( "process_started" ) ).isEmpty() );
     CHECK( journaledSends().isEmpty() );

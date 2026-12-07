@@ -46,12 +46,14 @@ bool sendActionDefinition( StreamSession* session, const ActionDefinition& actio
                            QString* errorMessage, bool* lastSendDeferred,
                            std::function<void()> afterLastSend,
                            std::function<bool()> stillWanted = {} );
-// `lineText` is the line that matched: process steps (#259b) get it as ${line}.
+// `lineText` is the line that matched: process steps (#259b) get it as ${line}. `reported` (when
+// given) is set when the response was not run for a reason it reports itself, once per response
+// (a refused process step, programs not approved), so the caller does not log it on every line.
 bool executeResponseDefinition( StreamSession* session,
                                 const ResponseDefinition& response,
                                 const QMap<QString, QString>& captures = {},
                                 QString* errorMessage = nullptr,
-                                const QString& lineText = {} );
+                                const QString& lineText = {}, bool* reported = nullptr );
 // The placeholders a response's process steps (#259b) resolve in their program, arguments and
 // working directory: the match's captures (${1}, ${name}), ${line}, ${match} (the matched
 // text), ${port} (the tab's port or source), ${tab} (the tab: its capture file's name, else the

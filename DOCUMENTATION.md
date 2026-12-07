@@ -135,7 +135,7 @@ never through a shell (unless the program is one), with its arguments as a list:
  "case_insensitive": false, "group": "1"}, "stop_on_failure": false, "delay_ms": 0}
 ```
 
-- In each argument, `${line}` (the matched line), `${match}` (the matched text), `${1}`.. and
+- In each argument, `${line}` (the matched line), `${match}` (the matched text; for a hex match, the matched bytes as Latin-1 text), `${1}`.. and
   named captures, `${port}` (the tab's port or source), `${tab}` (the tab's capture file name) and
   `${timestamp}` (local time, ISO 8601) are replaced. Each argument stays one argument, spaces
   included. A placeholder with no value runs nothing. Edit Response takes one argument per line;

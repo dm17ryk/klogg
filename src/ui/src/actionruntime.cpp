@@ -1117,14 +1117,21 @@ QMap<QString, QString> responseProcessPlaceholders( const ResponseDefinition& re
                                                     const QString& tab, const QDateTime& time )
 {
     // The matched text: the whole match of a regular expression or a wildcard; for a string
-    // match, the text in the line it matched (as the line spells it).
+    // match, the text in the line it matched (as the line spells it); for a hex match, the bytes
+    // it matched, as Latin-1 text (as a line without decoded text is read), never the hex itself.
     QString matched = captures.value( QStringLiteral( "0" ) );
     if ( !captures.contains( QStringLiteral( "0" ) ) ) {
-        const auto at = response.match.type == ResponseMatchType::String
-                            ? lineText.indexOf( response.match.value, 0, Qt::CaseInsensitive )
-                            : -1;
-        matched = at >= 0 ? lineText.mid( at, response.match.value.size() )
-                          : response.match.value;
+        if ( response.match.type == ResponseMatchType::HexString ) {
+            const auto decoded = decodeHexStringToBytes( response.match.value );
+            matched = decoded.ok ? QString::fromLatin1( decoded.bytes ) : QString();
+        }
+        else {
+            const auto at = response.match.type == ResponseMatchType::String
+                                ? lineText.indexOf( response.match.value, 0, Qt::CaseInsensitive )
+                                : -1;
+            matched = at >= 0 ? lineText.mid( at, response.match.value.size() )
+                              : response.match.value;
+        }
     }
     // A named capture of the same name wins: the user named it so.
     auto values = captures;
@@ -1145,8 +1152,11 @@ QMap<QString, QString> responseProcessPlaceholders( const ResponseDefinition& re
 
 bool executeResponseDefinition( StreamSession* session, const ResponseDefinition& requestedResponse,
                                 const QMap<QString, QString>& captures, QString* errorMessage,
-                                const QString& lineText )
+                                const QString& lineText, bool* reported )
 {
+    if ( reported != nullptr ) {
+        *reported = false;
+    }
     const auto response = requestedResponse;
     if ( session == nullptr ) {
         LOG_WARNING << "Response id=" << response.id << " rejected because target session is null";
@@ -1209,6 +1219,9 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         setError( errorMessage,
                   QObject::tr( "The response was not run: a process step is refused (%1)" )
                       .arg( refusal ) );
+        if ( reported != nullptr ) {
+            *reported = true;
+        }
         return false;
     }
 
@@ -1315,6 +1328,9 @@ bool executeResponseDefinition( StreamSession* session, const ResponseDefinition
         setError( errorMessage,
                   QObject::tr( "The response's programs are not approved: %1." )
                       .arg( programs.join( QStringLiteral( ", " ) ) ) );
+        if ( reported != nullptr ) {
+            *reported = true;
+        }
         return false;
     }
 
