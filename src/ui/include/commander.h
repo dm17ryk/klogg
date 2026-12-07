@@ -120,6 +120,8 @@ enum class CommanderAction {
     AiAsk,
     AiHistory,
     AiCancel,
+    // Local setup help (#311).
+    AiDetectLocal,
 };
 
 enum class CommanderResultCode {

@@ -376,6 +376,7 @@ The same operations are commands, so scripts and MCP clients do exactly what the
 | `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (`true` or `false`, default `false`), `digest` (required with `send`) | Without `send`: the preview, including `text` and its `digest`. With `send` and the preview's `digest`: the history `id` (state `running`). |
 | `ai_history` | optional `id`, or `limit` (1-200) | One `entry`, or `entries` newest first |
 | `ai_cancel` | `id` | Cancels a running ask |
+| `ai_detect_local` | optional `refresh` (`true` searches again) | Local setup help: `state` (`running`, `done`), the local `servers` found, `machine` and model `recommendations` (see [AI](#ai)) |
 
 A send always follows a preview: pass the preview's `digest`, and the send is refused
 (`preview_changed`) if the lines, the redaction or the provider changed since. A send without a
@@ -1240,10 +1241,62 @@ file. A key belongs to the address it was entered for: after you change the
 address, enter the key again (the old key is never sent to the new address).
 If no credential store is available, a key is kept only until *CILogg*
 exits. The credential store is opened only for an address you stored a key
-for, so a local endpoint without a key never asks for a keychain or wallet. *Forget stored key* removes it. *Test connection* sends the one-line
-prompt "Reply with the single word OK." and shows the answer or the error.
+for, so a local endpoint without a key never asks for a keychain or wallet. *Forget stored key* removes it. *Test connection* asks the model
+to count from 1 to 20 and shows how long the answer took (and, when the
+server reports token usage, about how many tokens per second), the answer, or
+the error.
 
 The timeout and the longest answer (in tokens) apply to every request.
+
+**Local setup help.** With the provider *Off* or *Local endpoint*, press *Find
+local servers*. *CILogg* looks for colibri, llama.cpp `llama-server`, Ollama and
+LM Studio on this PC: their default ports and the local endpoint address (as
+typed, before you press *OK*), on this PC only, without a proxy, and only when
+you press the button. An address where something answers without a model list
+(another kind of server, or no answer in time) is named with the reason. Each
+server found is listed with the models it serves (embedding models are not
+offered for chat); choose a model and press *Use this server* to fill in the
+local endpoint, then *Test connection* and *OK*. The engine is identified by
+what it answers (Ollama's version, LM Studio's model list, llama-server's
+properties, colibri's decision endpoint); a server known only by its port is
+marked *(by its port)*. Detection only reads model lists and, for a server
+none of the others claims, sends colibri's decision endpoint an empty
+question set; it never sends log text.
+
+The page also shows the RAM and GPU memory of this PC and recommends models
+for it: the best chat model that fits wholly in GPU memory, up to two larger
+ones that run partly on the CPU, and an embedding model, each with the command
+that downloads it and a link to set up an engine. The recommendations come
+from a small model catalog. To change them without a new *CILogg*, put
+`ai_model_catalog.json` next to the settings file (`cilogg.conf`):
+
+```json
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "qwen3-4b", "name": "Qwen3 4B (Q4_K_M)", "kind": "chat",
+      "sizeGiB": 2.4, "gpuGiB": 3.5, "ramGiB": 8,
+      "get": { "ollama": "ollama pull qwen3:4b" },
+      "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF"
+    }
+  ]
+}
+```
+
+List the models best first; `kind` is `chat` or `embedding`; `gpuGiB` is the
+GPU memory to run the model wholly on the GPU (0: not meant for that) and
+`ramGiB` the RAM to run it partly or wholly on the CPU. All three sizes are
+required numbers, and `get` needs at least one command. A file that is not a
+valid catalog is ignored with a note on the page, and the built-in catalog
+applies.
+
+`cilogg command --action ai_detect_local` does the same for scripts and MCP
+clients: the first call starts a detection and returns `state` `running`;
+repeat it until `state` is `done`, then read `servers` (engine, base URL,
+models, suggested model, version), `unanswered` (addresses that answered
+without a model list, with the reason), `machine` and `recommendations`. Pass
+`--analysis-json '{"refresh":true}'` to search again.
 
 ## Crash reporting
 

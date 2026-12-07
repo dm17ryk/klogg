@@ -1,13 +1,16 @@
 #pragma once
 
 #include "aiask.h"
+#include "ailocalsetup.h"
 #include "aiprovider.h"
 #include "aisettings.h"
 
+#include <QDateTime>
 #include <QMap>
 #include <QObject>
 
 #include <memory>
+#include <optional>
 
 namespace cilogg::ai {
 
@@ -50,9 +53,42 @@ public:
 
     AiHistory& history();
 
+    // Local setup help (#311): what a detection found. It runs only when asked, also while AI is
+    // off (it is how a local provider gets set up), and only one runs at a time.
+    struct LocalSetup {
+        enum class State { Idle, Running, Done };
+        State state = State::Idle;
+        DetectionResult detection;
+        MachineInfo machine;
+        std::vector<Recommendation> recommendations;
+        QString catalogSource;
+        QString catalogWarning;
+        QDateTime finishedUtc;
+
+        QVariantMap toVariantMap() const;
+    };
+    // Probes the known engines' default ports and a local endpoint address: the given one (the
+    // address being edited in Preferences), else the configured one. False when a detection is
+    // already running (it goes on; its result is the one reported).
+    bool startLocalDetection( const QString& localEndpoint = {} );
+    const LocalSetup& localSetup() const
+    {
+        return localSetup_;
+    }
+    // Tests: probe these targets instead, describe this machine, read this catalog file, and wait
+    // this long for each probe.
+    struct LocalDetectionOverrides {
+        std::optional<std::vector<DetectTarget>> targets;
+        std::optional<MachineInfo> machine;
+        std::optional<QString> catalogPath;
+        int probeTimeoutMs = LocalServerDetector::DefaultProbeTimeoutMs;
+    };
+    void setLocalDetectionOverrides( LocalDetectionOverrides overrides );
+
 Q_SIGNALS:
     void historyChanged( const QString& id );
     void enabledChanged( bool enabled );
+    void localSetupChanged();
 
 private:
     AiService();
@@ -68,6 +104,11 @@ private:
     int pendingKeyWrites_ = 0;
     std::vector<ProviderDone> heldForKeys_;
     QMap<QString, QString> failedKeySlots_; // slot -> store error
+
+    std::vector<DetectTarget> localDetectTargets( const QString& localEndpoint ) const;
+    LocalSetup localSetup_;
+    LocalDetectionOverrides localOverrides_;
+    std::unique_ptr<LocalServerDetector> detector_;
 };
 
 } // namespace cilogg::ai
