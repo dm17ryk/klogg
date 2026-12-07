@@ -219,14 +219,15 @@ private:
     bool terminalNotificationPending_ = false;
 #endif
     std::function<bool( QString* )> capturePreflight_;
-    std::function<qint64()> writerClock_;
+    // Write deadlines: computed here, checked by the worker's driver against the same clock.
+    const std::shared_ptr<cilogg::communication::WriterClock> writerClock_
+        = std::make_shared<cilogg::communication::WriterClock>();
     // How long an admitted write may wait before it is dropped. Tests that are not about the
     // deadline raise it, so a stalled CI runner cannot drop their writes (#283).
     static constexpr qint64 DefaultWriteBudgetNs = 1000000000; // 1 s
     qint64 writeBudgetNs_ = DefaultWriteBudgetNs;
     StreamSourceRegistry* registry_ = &StreamSourceRegistry::get();
     const StreamLimits writeLimits_ = *StreamLimits::fromDefinition( {} ).value;
-    const std::chrono::steady_clock::time_point writerOrigin_ = std::chrono::steady_clock::now();
     const QString writerEndpointId_ = QUuid::createUuid().toString( QUuid::WithoutBraces );
     std::shared_ptr<cilogg::communication::StreamWritePolicyPublication> writePolicy_
         = std::make_shared<cilogg::communication::StreamWritePolicyPublication>();

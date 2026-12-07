@@ -40,9 +40,33 @@ private:
     std::shared_ptr<const StreamWritePolicySnapshot> snapshot_;
 };
 
+// The time base of write deadlines, in ns since the clock was made. The session computes a
+// deadline from it on its thread and the driver checks the deadline against it on the worker
+// thread, so both always read the same clock (#305). Production reads the steady clock; a test can
+// substitute a fake time that both threads read.
+class WriterClock final {
+public:
+    qint64 nowNs() const
+    {
+        if ( fake_ )
+            return fake_->load( std::memory_order_acquire );
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now() - origin_ )
+            .count();
+    }
+    // Tests only, before the session starts a worker: from then on the time is what `fake` holds.
+    void useFake( std::shared_ptr<const std::atomic<qint64>> fake )
+    {
+        fake_ = std::move( fake );
+    }
+
+private:
+    const std::chrono::steady_clock::time_point origin_ = std::chrono::steady_clock::now();
+    std::shared_ptr<const std::atomic<qint64>> fake_;
+};
 struct SerialWriteContext {
     WriteEpoch epoch;
-    std::chrono::steady_clock::time_point origin;
+    std::shared_ptr<const WriterClock> clock;
     std::shared_ptr<StreamWritePolicyPublication> policy;
 };
 // Private, bounded transport data. Never expose/serialize an envelope in public automation.
