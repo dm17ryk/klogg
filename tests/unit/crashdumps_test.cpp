@@ -369,7 +369,10 @@ TEST_CASE( "Only the newest crash records are kept", "[diagnostics]" )
                            "notes.txt" } );
 }
 
-TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[diagnostics]" )
+// [crashdumps]: each case crashes the fixture and waits on its real dump (#307); with the #317
+// worker-thread overflow case the rest of the suite reached ctest's 180 s on Windows x64.
+TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)",
+           "[diagnostics][crashdumps]" )
 {
     struct Case {
         const char* mode;
@@ -383,6 +386,8 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
                            { "noexcept", "std::terminate: uncaught exception: fixture boom" },
                            { "thread-noexcept", "uncaught exception: fixture boom" },
                            { "overflow", "stack overflow" },
+                           // #317: a worker thread's overflow keeps its record too.
+                           { "thread-overflow", "stack overflow" },
                            { "abort", "reason: abort" } };
 #else
     const Case cases[] = { { "segv", "SIGSEGV" },
@@ -483,18 +488,22 @@ TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diag
 {
     // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
     // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
-    // Installing the handlers keeps 64 KB for it on the installing thread.
-    QTemporaryDir dir;
-    REQUIRE( dir.isValid() );
-    QProcess process;
-    process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
-                   { dir.filePath( "crashes" ), QStringLiteral( "guarantee" ) } );
-    REQUIRE( process.waitForFinished( 60000 ) );
-    REQUIRE( process.exitCode() == 0 );
-    const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
-    INFO( output.toStdString() );
-    REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
-    CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+    // Installing the handlers keeps 64 KB for it on the installing thread and, #317, on every thread
+    // started after that (a worker thread's overflow is the likelier one).
+    for ( const auto* mode : { "guarantee", "thread-guarantee" } ) {
+        INFO( mode );
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        QProcess process;
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                       { dir.filePath( "crashes" ), QString::fromLatin1( mode ) } );
+        REQUIRE( process.waitForFinished( 60000 ) );
+        REQUIRE( process.exitCode() == 0 );
+        const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+        INFO( output.toStdString() );
+        REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+        CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+    }
 }
 
 // [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of

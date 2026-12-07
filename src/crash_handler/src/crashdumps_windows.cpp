@@ -40,6 +40,8 @@ constexpr DWORD MsvcExceptionCode = 0xE06D7363; // a C++ throw
 constexpr DWORD CrashWaitMs = 5 * 60 * 1000;    // a full-memory dump can take minutes
 // #315: the stack a stack overflow's handler keeps.
 constexpr ULONG OverflowStackGuarantee = 64 * 1024;
+// #317: set once the handlers are installed; from then on every new thread keeps that stack too.
+volatile LONG guaranteeNewThreads = 0;
 
 constexpr auto SmallDump
     = static_cast<MINIDUMP_TYPE>( MiniDumpNormal | MiniDumpWithThreadInfo
@@ -727,6 +729,10 @@ void installPlatformHandlers()
     // the overflow's handler on the thread that installs the handlers (the main thread).
     ULONG guarantee = OverflowStackGuarantee;
     SetThreadStackGuarantee( &guarantee );
+    // #317: and on every thread started from now on (the TLS callback below). A worker thread's
+    // overflow (QThreadPool, the log-data and filter workers, std::thread) is likelier than the main
+    // thread's: deep recursion in a regex or a parser.
+    InterlockedExchange( &guaranteeNewThreads, 1 );
     SetUnhandledExceptionFilter( onUnhandledException );
     std::signal( SIGABRT, onAbortSignal );
     _set_purecall_handler( onPureCall );
@@ -988,3 +994,54 @@ const ThrowSite& throwSite()
 }
 
 } // namespace cilogg::diagnostics::detail
+
+// #317: a TLS callback runs on every thread the process starts (DLL_THREAD_ATTACH), on that thread,
+// before its own code. Once the handlers are installed it keeps the overflow handler's stack there
+// too, as installPlatformHandlers does on the installing thread. A thread started before then keeps
+// the default. The flag is set only by installPlatformHandlers, so the minidump helper process
+// (runDumpHelper returns before install) never sets a guarantee.
+// It runs under the loader lock: only kernel32 calls, no CRT, Qt, logging or heap. Nothing on
+// DLL_PROCESS_ATTACH, which an exe's TLS callback gets before the CRT is initialized.
+// The callback lives in the static crash_handler library, so the /INCLUDE lines below keep the
+// linker from dropping it, and the CRT's TLS directory (_tls_used) with it.
+namespace {
+// A thread keeps the guarantee only when its stack reserve is at least this many times it: the
+// guarantee is committed from the reserve, and a small thread would be left almost no stack.
+constexpr ULONG_PTR GuaranteeReserveFactor = 4;
+
+void NTAPI keepOverflowStackOnNewThread( PVOID, DWORD reason, PVOID )
+{
+    using cilogg::diagnostics::detail::OverflowStackGuarantee;
+    if ( reason != DLL_THREAD_ATTACH
+         || InterlockedCompareExchange( &cilogg::diagnostics::detail::guaranteeNewThreads, 0, 0 )
+                == 0 ) {
+        return;
+    }
+    ULONG_PTR low = 0;
+    ULONG_PTR high = 0;
+    GetCurrentThreadStackLimits( &low, &high );
+    if ( high - low < GuaranteeReserveFactor * OverflowStackGuarantee ) {
+        return;
+    }
+    ULONG guarantee = OverflowStackGuarantee;
+    SetThreadStackGuarantee( &guarantee );
+}
+} // namespace
+
+#ifdef _MSC_VER
+// .CRT$XLB..XLY hold TLS callbacks; the CRT's own sit in .CRT$XLA/.CRT$XLZ around them. extern "C"
+// and extern const: a named, unmangled symbol the /INCLUDE below can keep.
+#pragma const_seg( ".CRT$XLC" )
+extern "C" {
+extern const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback;
+const PIMAGE_TLS_CALLBACK ciloggOverflowStackTlsCallback = keepOverflowStackOnNewThread;
+}
+#pragma const_seg()
+#if defined( _M_IX86 )
+#pragma comment( linker, "/INCLUDE:__tls_used" )
+#pragma comment( linker, "/INCLUDE:_ciloggOverflowStackTlsCallback" )
+#else
+#pragma comment( linker, "/INCLUDE:_tls_used" )
+#pragma comment( linker, "/INCLUDE:ciloggOverflowStackTlsCallback" )
+#endif
+#endif
