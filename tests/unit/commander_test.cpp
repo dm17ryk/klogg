@@ -100,6 +100,23 @@ TEST_CASE( "Typed dataset requests travel whole as analysis JSON", "[commander][
         argv << flag;
         CHECK( CliParameters( argv ).parse_error );
     }
+    for ( const auto& action : { "get_analysis_job", "cancel_analysis_job", "release_analysis_job", "describe_dataset" } ) {
+        INFO( action );
+        CHECK( CliParameters( { "cilogg", "command", "--action", action, "--job-id", "job", "--analysis-json", R"({"jobId":"job"})" } ).parse_error );
+    }
+    // A request file is read whole, as for the other analysis commands.
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    QFile file( directory.filePath( "request.json" ) );
+    REQUIRE( file.open( QIODevice::WriteOnly ) );
+    file.write( R"({"jobId":"from-file"})" );
+    file.close();
+    for ( const auto& action : { "get_analysis_job", "cancel_analysis_job", "release_analysis_job" } ) {
+        INFO( action );
+        CliParameters fromFile( { "cilogg", "command", "--action", action, "--json-file", file.fileName() } );
+        REQUIRE_FALSE( fromFile.parse_error );
+        CHECK( fromFile.commander_request->analysisArguments == QVariantMap{ { "jobId", "from-file" } } );
+    }
     CHECK( CliParameters( { "cilogg", "command", "--action", "describe_dataset", "--job-id", "job" } ).parse_error );
     CHECK( CliParameters( { "cilogg", "command", "--action", "describe_dataset", "--analysis-json", "[]" } ).parse_error );
     CHECK( CliParameters( { "cilogg", "command", "--action", "get_analysis_job", "--analysis-json", "{}", "--json-file", "x.json" } ).parse_error );

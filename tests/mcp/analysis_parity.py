@@ -67,6 +67,10 @@ def typed_dataset_parity(cli, command, job: str, artifacts: Path) -> None:
         return through_cli
 
     descriptor = both("describe_dataset", {"jobId": job, "dataset": CAPTURE_DATASET})
+    # Not only equal through both transports: the descriptor of this finished job and spec.
+    assert descriptor["state"] == "complete", descriptor
+    fields = [column["fieldId"] for column in descriptor["schema"]["columns"]]
+    assert len(fields) == 4 and fields[2:] == ["value", "optional"], fields
     whole = both("get_analysis_results", {"jobId": job, "dataset": CAPTURE_DATASET})
     assert "nextCursor" not in whole and [row["rowId"] for row in whole["rows"]] == ["0", "1", "2"], whole
     # One row per page, alternating the transport that carries the cursor.
@@ -88,7 +92,7 @@ def typed_dataset_parity(cli, command, job: str, artifacts: Path) -> None:
     cursor = pages[0]["nextCursor"]
     other = dict(CAPTURE_DATASET, subpattern=1)
     stale = both("get_analysis_results", {"jobId": job, "dataset": other, "cursor": cursor}, success=False)
-    assert stale["reason"] == "stale_cursor", stale
+    assert stale == {"reason": "stale_cursor", "fieldId": "cursor"}, stale
     forged = dict(cursor, token="forged" + cursor["token"][cursor["token"].index("|"):])
     invalid = both("get_analysis_results", {"jobId": job, "dataset": CAPTURE_DATASET, "cursor": forged}, success=False)
     assert invalid == {"reason": "invalid_cursor", "fieldId": "cursor"}, invalid

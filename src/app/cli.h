@@ -428,7 +428,8 @@ private:
             "  set_preview_decoder [--analysis-json <config> | --json-file <config.json>] [window "
             "selector]\n"
             "  show_preview_decoder_settings [window selector]\n"
-            "  get_analysis_job --job-id <id> [tab selector]\n"
+            "  get_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
             "  value_counts [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
             "  get_value_count [--analysis-json <json> | --json-file <row.json>] [tab selector]\n"
             "  export_value_counts [--analysis-json <json> | --json-file <export.json>] [tab "
@@ -447,8 +448,10 @@ private:
             "  describe_dataset [--analysis-json <json> | --json-file <request.json>] [tab "
             "selector]\n"
             "    Typed capture-dataset descriptor of a regex job: jobId and dataset.\n"
-            "  cancel_analysis_job --job-id <id> [tab selector]\n"
-            "  release_analysis_job --job-id <id> [tab selector]\n"
+            "  cancel_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
+            "  release_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
             "  show_regex_lab [--window-index <index> | tab selector]\n"
             "  get_regex_lab [--window-index <index> | tab selector]\n"
             "  set_regex_lab [--analysis-json <json> | --json-file <draft.json>] [tab selector]\n"
@@ -2209,7 +2212,7 @@ private:
             QJsonParseError error;
             const auto document = QJsonDocument::fromJson( bytes, &error );
             if ( error.error != QJsonParseError::NoError || !document.isObject() ) {
-                result.output_message = formatParserError( parser, "Analysis JSON must be an object of at most 16 MiB." );
+                result.output_message = formatParserError( parser, "Analysis JSON must be an object." );
                 return std::nullopt;
             }
             return document.object().toVariantMap();

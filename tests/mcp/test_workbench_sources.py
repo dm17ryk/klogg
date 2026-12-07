@@ -54,8 +54,13 @@ class PythonCommandRouteTests(unittest.TestCase):
         self.assertEqual(
             _commander_request("describe_dataset", {"analysis_json": '{"jobId": "j", "dataset": {}}'}),
             {"analysisArguments": {"jobId": "j", "dataset": {}}})
-        with self.assertRaises(ValueError):
-            _commander_request("get_analysis_results", {"analysis_json": typed, "page_size": 5})
+        for action in ("get_analysis_results", "get_analysis_job", "cancel_analysis_job",
+                       "release_analysis_job", "describe_dataset"):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                _commander_request(action, {"analysis_json": typed, "job_id": "j"})
+        self.assertEqual(
+            _commander_request("cancel_analysis_job", {"analysis_json": {"jobId": "j"}}),
+            {"analysisArguments": {"jobId": "j"}})
         self.assertEqual(
             _commander_request("run_script", {"script_file": "s.py", "source": "tab:t2"}),
             {"scriptFilePath": os.path.abspath("s.py"), "source": "tab:t2"})
