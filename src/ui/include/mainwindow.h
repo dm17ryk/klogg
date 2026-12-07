@@ -456,6 +456,8 @@ class MainWindow : public QMainWindow,
     CommanderResult commanderGetCommStatus( const CommanderRequest& request ) const;
     CommanderResult commanderSetLogging( const CommanderRequest& request, bool enabled );
     CommanderResult commanderAddComment( const CommanderRequest& request );
+    // #259c: opens and reloads the tabs process steps write their kept output to.
+    void connectResponseOutputTabs();
     CommanderResult commanderGetResponseCounter( const CommanderRequest& request ) const;
     CommanderResult commanderResetResponseCounter( const CommanderRequest& request );
     CommanderResult commanderClearComm( const CommanderRequest& request );

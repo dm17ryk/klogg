@@ -1,0 +1,111 @@
+#pragma once
+
+#include <deque>
+
+#include <QDateTime>
+#include <QHash>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+#include <QTimer>
+#include <QVector>
+
+// #259c: one entry of the Responses log, one line of text.
+struct ResponsesLogEntry {
+    QDateTime time;
+    int responseId = -1;
+    QString responseName;
+    QString text;
+    // A kept output line of a process step, not an event of the run.
+    bool output = false;
+};
+
+// The Responses log (#259c): what automatic responses did, as it happens: each run (fired,
+// skipped, not run), each step (a send, a program started, its exit code), and every output line
+// a process step kept. The Responses window shows it; each entry also goes to the debug log (an
+// event at INFO, an output line at DEBUG). It keeps the last MaxEntries entries in memory; it is
+// not saved.
+class ResponsesLog : public QObject {
+    Q_OBJECT
+  public:
+    static constexpr qsizetype MaxEntries = 5000;
+    // A longer entry is cut, and marked.
+    static constexpr qsizetype MaxEntryChars = 1000;
+
+    static ResponsesLog& instance();
+
+    void append( int responseId, const QString& responseName, const QString& text,
+                 bool output = false );
+    // The entries kept, oldest first.
+    QVector<ResponsesLogEntry> entries() const;
+    // How many entries were dropped to keep the last MaxEntries since the last clear().
+    qint64 droppedEntries() const;
+    void clear();
+
+    // An entry as the Responses window shows it: its time, the response and the text.
+    static QString format( const ResponsesLogEntry& entry );
+
+  Q_SIGNALS:
+    void entryAdded( const ResponsesLogEntry& entry );
+    void cleared();
+
+  private:
+    ResponsesLog() = default;
+
+    std::deque<ResponsesLogEntry> entries_;
+    qint64 dropped_ = 0;
+};
+
+// The CILogg tabs process steps write their kept output to ("output_tab", #259c). A tab is a
+// file CILogg writes and a tab follows, as a COM capture is: "<name>_<date>_<time>.log", made on
+// the first write to that name in this run of CILogg, in the folder of the capture file of the
+// tab whose line fired (or the folder setDirectory names). Writes are gathered and flushed every
+// FlushIntervalMs (and by flush()), so a chatty program does not open the file for every line.
+// The main window opens the tab when its file is made (tabFileCreated) and reloads it on each
+// flush (tabFileUpdated).
+class ResponseOutputTabs : public QObject {
+    Q_OBJECT
+  public:
+    static constexpr int FlushIntervalMs = 100;
+
+    static ResponseOutputTabs& instance();
+
+    // Queues `lines` for the tab `name` (a valid output tab name); `sourceFilePath` is the capture
+    // file of the tab whose line fired.
+    void append( const QString& name, const QStringList& lines, const QString& sourceFilePath );
+    // Writes what is queued now.
+    void flush();
+    // The file of the tab `name` in this run of CILogg, or an empty string before its first write.
+    QString filePath( const QString& name ) const;
+    // The folder new tab files go to; empty (the default) for the source tab's capture folder.
+    void setDirectory( const QString& directory );
+    // Forgets every tab file (the next write to a name makes a new one): for tests.
+    void reset();
+
+    // The file name for the tab `name` made at `time`: the name with each character a file name
+    // may not hold replaced by '_', then the date and time.
+    static QString fileNameFor( const QString& name, const QDateTime& time );
+
+  Q_SIGNALS:
+    // The tab's file was made: the window that shows `sourceFilePath` opens it.
+    void tabFileCreated( const QString& filePath, const QString& sourceFilePath );
+    // The tab's file grew.
+    void tabFileUpdated( const QString& filePath );
+
+  private:
+    ResponseOutputTabs();
+
+    struct Tab {
+        QString name;
+        QString filePath;
+        QStringList pending;
+        QString sourceFilePath;
+    };
+    // Makes the tab's file (its folder too); false when it cannot.
+    bool createFile( const QString& name, Tab* tab );
+
+    // By the name's lower case: one tab whatever case a step spells it in.
+    QHash<QString, Tab> tabs_;
+    QString directory_;
+    QTimer flushTimer_;
+};

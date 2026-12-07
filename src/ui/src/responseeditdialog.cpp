@@ -40,6 +40,7 @@
 #include "actionsmanager.h"
 #include "configuration.h"
 #include "previewdecodeutils.h"
+#include "processstepsafety.h"
 
 namespace {
 // A process step's arguments as the form's one-per-line text holds them: one per line, a
@@ -286,7 +287,8 @@ class ResponseActionStepDialog : public QDialog {
         inlineValueEdit_->setAccessibleName( tr( "Inline action value" ) );
         inlineValueEdit_->setToolTip(
             tr( "The sequence this step sends. ${name} and ${1} are replaced with the match's "
-                "captures." ) );
+                "captures; after a program that is waited for, ${output} and ${exit_code} with "
+                "its kept output and exit code." ) );
         inlineValueEdit_->setTabChangesFocus( true );
         inlineValueEdit_->setMinimumHeight( 80 );
 
@@ -516,6 +518,11 @@ protected:
         }
         if ( isProcessKind() ) {
             QString errorMessage;
+            if ( processCaptureCheck_->isChecked() && namedOutputTabWithoutName() ) {
+                QMessageBox::warning( this, tr( "Response Step" ),
+                                      tr( "Enter the name of the tab the kept output goes to." ) );
+                return;
+            }
             if ( !validateResponseProcessStep( processStep(), &errorMessage ) ) {
                 QMessageBox::warning( this, tr( "Response Step" ), errorMessage );
                 return;
@@ -650,8 +657,9 @@ protected:
         processArgumentsEdit_->setAccessibleName( tr( "Program arguments" ) );
         processArgumentsEdit_->setToolTip(
             tr( "One argument per line; each stays one argument, spaces included. ${line}, "
-                "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced; not for "
-                "cmd.exe or a batch file (.bat or .cmd), which parse their own command line." ) );
+                "${match}, ${1}, ${name}, ${port}, ${tab} and ${timestamp} are replaced, and after "
+                "a program that is waited for, its ${output} and ${exit_code}; not for cmd.exe or "
+                "a batch file (.bat or .cmd), which parse their own command line." ) );
         processArgumentsEdit_->setTabChangesFocus( true );
         processArgumentsEdit_->setMinimumHeight( 70 );
         // #259b review round 3: arguments one per line cannot show (an empty one, one with a line
@@ -728,6 +736,7 @@ protected:
         processStopOnFailureCheck_->setToolTip(
             tr( "A program that fails to start, exits with a code other than 0 or times out "
                 "ends the response's run." ) );
+        auto* outputRow = createProcessOutputRow();
 
         auto* processLayout = new QFormLayout( processPanel_ );
         processLayout->setContentsMargins( 0, 0, 0, 0 );
@@ -738,13 +747,83 @@ protected:
         processLayout->addRow( QString(), captureRow );
         processLayout->addRow( tr( "Filter" ), processFilterPatternEdit_ );
         processLayout->addRow( QString(), filterRow );
+        processLayout->addRow( tr( "Kept output" ), outputRow );
+        processLayout->addRow( QString(), processOutputHint_ );
         processLayout->addRow( QString(), processStopOnFailureCheck_ );
 
         connect( processWaitCheck_, &QCheckBox::toggled, this,
                  [ this ]( bool ) { updateProcessState(); } );
         connect( processCaptureCheck_, &QCheckBox::toggled, this,
                  [ this ]( bool ) { updateProcessState(); } );
+        connect( processOutputTabCombo_, qOverload<int>( &QComboBox::currentIndexChanged ), this,
+                 [ this ]( int ) { updateProcessState(); } );
         setProcess( ResponseProcessStep{} );
+    }
+
+    // #259c: where the kept lines go besides the Responses log: a tab (off, "Process output" or a
+    // named one) and a marker in the source tab.
+    QHBoxLayout* createProcessOutputRow()
+    {
+        processOutputTabCombo_ = new QComboBox( processPanel_ );
+        processOutputTabCombo_->setObjectName( QStringLiteral( "responseStepProcessOutputTab" ) );
+        processOutputTabCombo_->addItem( tr( "No tab" ), QStringLiteral( "off" ) );
+        processOutputTabCombo_->addItem( tr( "\"%1\" tab" ).arg( responseProcessDefaultOutputTab() ),
+                                         QStringLiteral( "default" ) );
+        processOutputTabCombo_->addItem( tr( "Named tab" ), QStringLiteral( "named" ) );
+        processOutputTabCombo_->setToolTip(
+            tr( "Also write the kept lines to a CILogg tab: one CILogg opens beside the tab whose "
+                "line fired, and follows." ) );
+        processOutputTabNameEdit_ = new QLineEdit( processPanel_ );
+        processOutputTabNameEdit_->setObjectName(
+            QStringLiteral( "responseStepProcessOutputTabName" ) );
+        processOutputTabNameEdit_->setPlaceholderText( tr( "Tab name" ) );
+        processOutputTabNameEdit_->setMaxLength(
+            cilogg::plugins::processstep::MaxOutputTabNameChars );
+        processOutputMarkerCheck_ = new QCheckBox( tr( "Add a marker to the source tab" ),
+                                                   processPanel_ );
+        processOutputMarkerCheck_->setObjectName(
+            QStringLiteral( "responseStepProcessOutputMarker" ) );
+        processOutputMarkerCheck_->setToolTip(
+            tr( "Add the kept lines (a summary when they are long) to the tab whose line fired, "
+                "as a marker." ) );
+        processOutputHint_ = new QLabel(
+            tr( "Kept lines always go to the Responses log. When the program is waited for, the "
+                "next steps can use ${output} (its kept lines) and ${exit_code}." ),
+            processPanel_ );
+        processOutputHint_->setObjectName( QStringLiteral( "responseStepProcessOutputHint" ) );
+        processOutputHint_->setWordWrap( true );
+        auto* row = new QHBoxLayout;
+        row->setContentsMargins( 0, 0, 0, 0 );
+        row->addWidget( processOutputTabCombo_ );
+        row->addWidget( processOutputTabNameEdit_, 1 );
+        row->addWidget( processOutputMarkerCheck_ );
+        return row;
+    }
+
+    // The output tab a step names, as the tab choice and the name show it.
+    void setProcessOutputTab( const QString& tab )
+    {
+        const auto choice = tab.isEmpty()                              ? QStringLiteral( "off" )
+                            : tab == responseProcessDefaultOutputTab() ? QStringLiteral( "default" )
+                                                                       : QStringLiteral( "named" );
+        processOutputTabCombo_->setCurrentIndex( processOutputTabCombo_->findData( choice ) );
+        processOutputTabNameEdit_->setText( choice == QLatin1String( "named" ) ? tab : QString{} );
+    }
+
+    QString processOutputTab() const
+    {
+        const auto choice = processOutputTabCombo_->currentData().toString();
+        if ( choice == QLatin1String( "default" ) ) {
+            return responseProcessDefaultOutputTab();
+        }
+        return choice == QLatin1String( "named" ) ? processOutputTabNameEdit_->text().trimmed()
+                                                  : QString{};
+    }
+
+    bool namedOutputTabWithoutName() const
+    {
+        return processOutputTabCombo_->currentData().toString() == QLatin1String( "named" )
+               && processOutputTabNameEdit_->text().trimmed().isEmpty();
     }
 
     void setProcess( const ResponseProcessStep& process )
@@ -778,6 +857,8 @@ protected:
         processFilterCaseCheck_->setChecked( process.filter.caseInsensitive );
         processFilterGroupEdit_->setText( process.filter.group );
         processStopOnFailureCheck_->setChecked( process.stopOnFailure );
+        setProcessOutputTab( process.outputTab );
+        processOutputMarkerCheck_->setChecked( process.outputMarker );
         updateProcessState();
     }
 
@@ -801,11 +882,14 @@ protected:
         process.filter.caseInsensitive = processFilterCaseCheck_->isChecked();
         process.filter.group = processFilterGroupEdit_->text().trimmed();
         process.stopOnFailure = processStopOnFailureCheck_->isChecked();
+        process.outputTab = processOutputTab();
+        process.outputMarker = processOutputMarkerCheck_->isChecked();
         carryResponseProcessStepSource( &process, shownProcess_ );
         return process;
     }
 
-    // The timeout applies while waiting; stderr and the filter while capturing.
+    // The timeout applies while waiting; stderr, the filter and where the kept lines go while
+    // capturing; the tab name to a named tab.
     void updateProcessState()
     {
         processTimeoutSpin_->setEnabled( processWaitCheck_->isChecked() );
@@ -815,6 +899,11 @@ protected:
         processFilterInvertCheck_->setEnabled( capture );
         processFilterCaseCheck_->setEnabled( capture );
         processFilterGroupEdit_->setEnabled( capture );
+        processOutputTabCombo_->setEnabled( capture );
+        processOutputTabNameEdit_->setEnabled(
+            capture
+            && processOutputTabCombo_->currentData().toString() == QLatin1String( "named" ) );
+        processOutputMarkerCheck_->setEnabled( capture );
     }
 
     ActionSequence inlineSequence() const
@@ -1114,6 +1203,10 @@ protected:
     QCheckBox* processFilterCaseCheck_ = nullptr;
     QLineEdit* processFilterGroupEdit_ = nullptr;
     QCheckBox* processStopOnFailureCheck_ = nullptr;
+    QComboBox* processOutputTabCombo_ = nullptr;
+    QLineEdit* processOutputTabNameEdit_ = nullptr;
+    QCheckBox* processOutputMarkerCheck_ = nullptr;
+    QLabel* processOutputHint_ = nullptr;
     QLabel* noActionsLabel_ = nullptr;
     QComboBox* inlineTypeCombo_ = nullptr;
     QPlainTextEdit* inlineValueEdit_ = nullptr;

@@ -108,6 +108,12 @@ struct StreamSessionTestAccess {
     {
         session.transportSinkForTests_ = std::move( sink );
     }
+    // Receives what appendToFile is asked to add to the capture file (a comment, a marker).
+    static void setAppendSink( StreamSession& session,
+                               std::function<void( const QByteArray& )> sink )
+    {
+        session.appendSinkForTests_ = std::move( sink );
+    }
     static void openConnection( StreamSession& session )
     {
 #ifdef KLOGG_SHARED_SERIAL_WRITER

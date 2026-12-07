@@ -143,6 +143,7 @@
 #include "progress.h"
 #include "readablesize.h"
 #include "recentfiles.h"
+#include "responseslog.h"
 #include "serialcaptureworker.h"
 #include "sessioninfo.h"
 #include "shortcuts.h"
@@ -582,6 +583,7 @@ MainWindow::MainWindow( WindowSession session )
     responsesWindow_.setResponsesOnly( true );
     responsesWindow_.setWindowIcon( mainIcon_ );
     responsesWindow_.setWindowTitle( tr( "CILogg - responses" ) );
+    connectResponseOutputTabs();
 
     StartupProgress::advance( tr( "Loading previews" ), tr( "Loading preview definitions" ) );
     PreviewManager::instance().loadFromRepository();
@@ -4356,6 +4358,28 @@ CommanderResult MainWindow::commanderSetLogging( const CommanderRequest& request
 
     streamSession->setLoggingEnabled( enabled );
     return commanderSuccess();
+}
+
+void MainWindow::connectResponseOutputTabs()
+{
+    // #259c: a process step's output tab is a file CILogg writes. The window that shows the tab
+    // whose line fired opens it, following, once it is made (queued: it is made while a program's
+    // output is read), and every window's view of it reloads as it grows, as a capture's does.
+    auto& tabs = ResponseOutputTabs::instance();
+    connect(
+        &tabs, &ResponseOutputTabs::tabFileCreated, this,
+        [ this ]( const QString& filePath, const QString& sourceFilePath ) {
+            if ( sourceFilePath.isEmpty()
+                 || paneArea_->streamSessionForPath( sourceFilePath ) == nullptr ) {
+                return;
+            }
+            LOG_INFO << "Opening process output tab " << filePath.toStdString();
+            loadFile( filePath, true );
+        },
+        Qt::QueuedConnection );
+    connect( &tabs, &ResponseOutputTabs::tabFileUpdated, this, []( const QString& filePath ) {
+        FileWatcher::getFileWatcher().fileChangedOnDisk( filePath );
+    } );
 }
 
 CommanderResult MainWindow::commanderAddComment( const CommanderRequest& request )

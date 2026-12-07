@@ -467,4 +467,13 @@ bool resolvedParsesOwnArguments( const QString& resolvedPath )
 #endif
 }
 
+bool validOutputTabName( const QString& name )
+{
+    if ( name.isEmpty() ) {
+        return true;
+    }
+    return !name.trimmed().isEmpty() && name.size() <= MaxOutputTabNameChars
+           && !holdsControlCharacter( name );
+}
+
 } // namespace cilogg::plugins::processstep

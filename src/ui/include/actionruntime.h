@@ -54,10 +54,18 @@ bool executeResponseDefinition( StreamSession* session,
                                 const QMap<QString, QString>& captures = {},
                                 QString* errorMessage = nullptr,
                                 const QString& lineText = {}, bool* reported = nullptr );
-// The placeholders a response's process steps (#259b) resolve in their program, arguments and
-// working directory: the match's captures (${1}, ${name}), ${line}, ${match} (the matched
-// text), ${port} (the tab's port or source), ${tab} (the tab: its capture file's name, else the
-// port) and ${timestamp} (local time, ISO 8601 with milliseconds).
+// #259c: the most characters ${output} holds.
+constexpr qsizetype MaxProcessOutputPlaceholderChars = 32768;
+// ${output} as the steps after a waiting process step get it: the step's kept lines joined with
+// "\n"; past MaxProcessOutputPlaceholderChars, only the last ones, from the first line that starts
+// among them (or the last characters as they are, when no line starts there).
+QString responseProcessOutputText( const QStringList& keptLines );
+// The placeholders a response's process steps (#259b) resolve in their arguments (never in their
+// program or working directory): the match's captures (${1}, ${name}), ${line}, ${match} (the
+// matched text), ${port} (the tab's port or source), ${tab} (the tab: its capture file's name,
+// else the port) and ${timestamp} (local time, ISO 8601 with milliseconds). A step after a
+// waiting process step also gets ${output} and ${exit_code} (#259c, not listed here: they are
+// resolved when that step runs).
 QMap<QString, QString> responseProcessPlaceholders( const ResponseDefinition& response,
                                                     const QMap<QString, QString>& captures,
                                                     const QString& lineText,

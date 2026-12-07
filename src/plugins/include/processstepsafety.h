@@ -116,4 +116,13 @@ QString resolvedProgram( const QString& program, const QString& workingDirectory
 // command line it is given.
 bool resolvedParsesOwnArguments( const QString& resolvedPath );
 
+// #259c: the longest name of the CILogg tab a process step writes its kept output to.
+constexpr int MaxOutputTabNameChars = 100;
+
+// Whether `name` is a process step's output tab ("output_tab") CILogg takes: empty (no tab), or
+// text that holds something other than spaces, at most MaxOutputTabNameChars characters (UTF-16
+// code units) and no control or format character (holdsControlCharacter but a plain space). It
+// only names a tab (CILogg makes the file name from it), so it decides nothing about what runs.
+bool validOutputTabName( const QString& name );
+
 } // namespace cilogg::plugins::processstep

@@ -32,6 +32,7 @@
 #include "actionsrepository.h"
 #include "actionsresponseswindow.h"
 #include "responseeditdialog.h"
+#include "responseslog.h"
 
 namespace {
 // Runs `step` once the modal window named `objectName` is open (the step dialog runs its own
@@ -732,4 +733,112 @@ TEST_CASE( "A response with a refused process step opens in Edit as JSON, and th
     CHECK( saved.process.program == QStringLiteral( "C:\\tools\\backup.exe" ) );
     CHECK( saved.process.source.isEmpty() );
     CHECK( responseProcessStepRefusal( saved.process ).isEmpty() );
+}
+
+TEST_CASE( "The Run program step edits where the kept output goes (#259c)",
+           "[actions][ui][responses][process]" )
+{
+    const auto tabChoice = GENERATE( 0, 1, 2 ); // no tab, "Process output", a named tab
+    CAPTURE( tabChoice );
+    auto response = processResponse( 779, { QStringLiteral( "--all" ) } );
+    ResponseEditDialog dialog;
+    dialog.setResponse( response, {} );
+    dialog.show();
+    auto* table = childOf<QTableWidget>( &dialog, "responseStepsTable" );
+    REQUIRE( table->rowCount() == 1 );
+    table->selectRow( 0 );
+
+    bool opened = false;
+    whenOpen( QStringLiteral( "responseStepDialog" ), [ &opened, tabChoice ]( QWidget* stepDialog ) {
+        opened = true;
+        auto* tab = childOf<QComboBox>( stepDialog, "responseStepProcessOutputTab" );
+        auto* name = childOf<QLineEdit>( stepDialog, "responseStepProcessOutputTabName" );
+        auto* marker = childOf<QCheckBox>( stepDialog, "responseStepProcessOutputMarker" );
+        auto* capture = childOf<QCheckBox>( stepDialog, "responseStepProcessCapture" );
+        CHECK( childOf<QLabel>( stepDialog, "responseStepProcessOutputHint" )
+                   ->text()
+                   .contains( QStringLiteral( "${output}" ) ) );
+        // Off by default, and only for captured output.
+        CHECK( tab->currentData().toString() == QStringLiteral( "off" ) );
+        CHECK_FALSE( marker->isChecked() );
+        CHECK_FALSE( tab->isEnabled() );
+        CHECK_FALSE( marker->isEnabled() );
+        capture->setChecked( true );
+        CHECK( tab->isEnabled() );
+        CHECK( marker->isEnabled() );
+        // The name only for a named tab.
+        CHECK_FALSE( name->isEnabled() );
+        selectData( tab, tabChoice == 0   ? QStringLiteral( "off" )
+                         : tabChoice == 1 ? QStringLiteral( "default" )
+                                          : QStringLiteral( "named" ) );
+        CHECK( name->isEnabled() == ( tabChoice == 2 ) );
+        if ( tabChoice == 2 ) {
+            name->setText( QStringLiteral( "  Build log  " ) );
+        }
+        marker->setChecked( true );
+        qobject_cast<QDialog*>( stepDialog )->accept();
+    } );
+    childOf<QPushButton>( &dialog, "responseEditStepButton" )->click();
+    REQUIRE( opened );
+
+    answerApprovalNo();
+    static_cast<QDialog&>( dialog ).accept(); // QDialog::accept is public; the override validates.
+    REQUIRE( dialog.result() == QDialog::Accepted );
+    const auto edited = dialog.response();
+    REQUIRE( edited.response.steps.size() == 1 );
+    const auto& process = edited.response.steps.front().process;
+    CHECK( process.capture );
+    CHECK( process.outputMarker );
+    const auto expectedTab = tabChoice == 0   ? QString()
+                             : tabChoice == 1 ? QStringLiteral( "Process output" )
+                                              : QStringLiteral( "Build log" );
+    CHECK( process.outputTab == expectedTab );
+    // The routing is no part of the approval: the same programs as before.
+    CHECK( responseProcessFingerprint( edited ) == responseProcessFingerprint( response ) );
+
+    // Opened again, the step shows its choice.
+    ResponseEditDialog again;
+    again.setResponse( edited, {} );
+    again.show();
+    childOf<QTableWidget>( &again, "responseStepsTable" )->selectRow( 0 );
+    opened = false;
+    whenOpen( QStringLiteral( "responseStepDialog" ),
+              [ &opened, tabChoice ]( QWidget* stepDialog ) {
+                  opened = true;
+                  auto* tab = childOf<QComboBox>( stepDialog, "responseStepProcessOutputTab" );
+                  CHECK( tab->currentData().toString()
+                         == ( tabChoice == 0   ? QStringLiteral( "off" )
+                              : tabChoice == 1 ? QStringLiteral( "default" )
+                                               : QStringLiteral( "named" ) ) );
+                  CHECK( childOf<QLineEdit>( stepDialog, "responseStepProcessOutputTabName" )
+                             ->text()
+                         == ( tabChoice == 2 ? QStringLiteral( "Build log" ) : QString() ) );
+                  CHECK( childOf<QCheckBox>( stepDialog, "responseStepProcessOutputMarker" )
+                             ->isChecked() );
+                  qobject_cast<QDialog*>( stepDialog )->reject();
+              } );
+    childOf<QPushButton>( &again, "responseEditStepButton" )->click();
+    REQUIRE( opened );
+}
+
+TEST_CASE( "The Responses window shows the Responses log, and Clear empties it (#259c)",
+           "[actions][ui][responses]" )
+{
+    auto& log = ResponsesLog::instance();
+    log.clear();
+    log.append( 31, QStringLiteral( "Earlier" ), QStringLiteral( "fired on COM9" ) );
+    ActionsResponsesWindow window;
+    window.setResponsesOnly( true );
+    window.show();
+    auto* view = childOf<QPlainTextEdit>( &window, "responsesLogView" );
+    CHECK( view->isReadOnly() );
+    CHECK( view->isVisible() );
+    CHECK( view->maximumBlockCount() == ResponsesLog::MaxEntries );
+    // What the log held before the window opened, and what comes after.
+    CHECK( view->toPlainText().contains( QStringLiteral( "[31 \"Earlier\"] fired on COM9" ) ) );
+    log.append( 32, QStringLiteral( "Later" ), QStringLiteral( "step 1: hello" ), true );
+    CHECK( view->toPlainText().contains( QStringLiteral( "[32 \"Later\"] | step 1: hello" ) ) );
+    childOf<QPushButton>( &window, "clearResponsesLogButton" )->click();
+    CHECK( view->toPlainText().isEmpty() );
+    CHECK( log.entries().isEmpty() );
 }
