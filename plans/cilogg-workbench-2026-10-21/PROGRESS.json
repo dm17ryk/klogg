@@ -3124,7 +3124,7 @@
             },
             {
               "id": "UT02a3",
-              "status": "in_review",
+              "status": "completed",
               "scope": "Same-window read-only screen and the five terminal operations across GUI/CLI/native MCP/Python.",
               "issue": "https://github.com/dm17ryk/klogg/issues/273",
               "evidence": [
@@ -3137,7 +3137,9 @@
               "limitations": [
                 "Native GUI focus, IME and installed-package acceptance are not run (offscreen only).",
                 "Typing, replies, canonical raw events and the derived transcript remain later work (UT03, formal UT02)."
-              ]
+              ],
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/287",
+              "mergeCommit": "de9c2c6c"
             }
           ]
         }
@@ -3154,15 +3156,32 @@
       "slices": [
         {
           "id": "UT03a",
-          "status": "planned",
+          "status": "in_progress",
           "integrationState": "open_pr",
           "issue": "https://github.com/dm17ryk/klogg/issues/288",
-          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan only; implementation not started.",
+          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan merged (#289); Task 1 (session input core) in review; Tasks 2 (same-viewport input) and 3 (shared operations) follow.",
           "evidence": [
             "slices/UT03a-armed-direct-input.md"
           ],
           "pullRequest": "https://github.com/dm17ryk/klogg/pull/289",
-          "startCondition": "UT02a3 (PR https://github.com/dm17ryk/klogg/pull/287) merged"
+          "startCondition": "UT02a3 (PR https://github.com/dm17ryk/klogg/pull/287) merged",
+          "implementationSlices": [
+            {
+              "id": "UT03a1",
+              "status": "in_review",
+              "scope": "Session input core: arming through the writer ManualArmed mode (disarmed/arming/armed/disarming), typed text, named keys and pastes as private Manual writes (no capture line, no dataTransmitted, payload dropped when the write retires), input_armed refusals for Actions, response steps and sendBytes, reported cancellation of queued automated writes, actionSent only after admission (an observer that cancels the send withdraws the still-queued write), and a runtime input permission that ends with the connection, the attachment or its revocation.",
+              "issue": "https://github.com/dm17ryk/klogg/issues/288",
+              "evidence": [
+                "../../tests/unit/streamsession_terminal_input_test.cpp",
+                "../../tests/communication/sharedwriter_test.cpp"
+              ],
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: [UT03a] 7 cases RED against stubs, then GREEN (the observer-cancel case was added after the #277 merge and was not run RED); cilogg_tests [serial],[terminal],[UT02a],[UT03a],[D01c-owner],[commander],[actions] 156 cases and the terminal GUI tests (7 cases) pass on a fake serial port; full unit suite 743 cases passed with both flags ON before the master merges; flags-OFF build and unit suite passed except preview-worker timeouts on a loaded machine. clang-cl syntax check of every changed file passes in both flag configurations.",
+              "limitations": [
+                "No GUI input yet (Task 2) and no public input operations yet (Task 3); the ActivityJournal redaction ships with the operations in Task 3.",
+                "Offscreen and fake-port only: no hardware, bench or installed-package evidence."
+              ]
+            }
+          ]
         }
       ]
     },
