@@ -41,7 +41,8 @@ SerialWriteDriver::create( QIODevice& device, const SerialWriteContext& context 
         return { {}, reject( "wrong_thread" ).error };
     if ( !device.isOpen() || !device.isWritable() || device.bytesToWrite() != 0 )
         return { {}, reject( "device_unavailable" ).error };
-    if ( !context.policy || !context.clock || context.epoch.endpointId.isEmpty() || context.epoch.generation == 0 )
+    if ( !context.policy || !context.clock || context.epoch.endpointId.isEmpty()
+         || context.epoch.generation == 0 )
         return { {}, reject( "invalid_context" ).error };
     qCDebug( serialWriteDriverLog, "Borrowed open device generation=%llu",
              static_cast<unsigned long long>( context.epoch.generation ) );
