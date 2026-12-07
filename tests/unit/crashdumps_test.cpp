@@ -570,9 +570,12 @@ TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says
 TEST_CASE( "A snapshot dump that does not return in time still leaves the record and ends",
            "[diagnostics][crashdumps]" )
 {
+    // #321: the snapshot attempt is the minidump helper's, in another process (here crash_fixture
+    // itself); the stall hook stalls the helper, and the crashed process's bound ends it.
     // #304: on Windows CI the snapshot attempt once never returned, and the crashed process waited
     // for it for minutes, with no record. The fixture makes it stall in a stage for good; its
-    // bound (2 s here, 10 s where a dump is written first) ends the attempt, the record says where it stalled, and the process ends.
+    // bound (5 s here, 10 s where a dump is written first) ends the attempt, the record says
+    // where it stalled, and the process ends.
     // A stall in freeing the snapshot comes after the dump is complete: that dump is kept.
     for ( const auto* stage : { "capture", "dump", "free" } ) {
         INFO( "stalls in " << stage );
@@ -587,7 +590,9 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
         environment.insert( "CILOGG_TEST_MINIDUMP_STALL", stage );
         // The "free" case writes a real snapshot dump first: long enough for one on a busy runner.
         // The others stall before any dump, so a short bound keeps the suite's time down (#307 CI).
-        const int boundMs = complete ? 10000 : 2000;
+        // The helper process starts within the bound too (#321): 5 s, so a slow start still
+        // reaches the stage it stalls in.
+        const int boundMs = complete ? 10000 : 5000;
         environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( boundMs ) );
         process.setProcessEnvironment( environment );
         QElapsedTimer elapsed;

@@ -78,6 +78,21 @@ The record is a text file, `crash-<time>-<pid>.txt`, holding:
 
 On Windows CILogg also writes a **minidump** next to the record (`.dmp`). By default it is small: every thread's stack, the loaded modules and the thread data. CILogg writes the record before the dump, so a dump that takes too long or is cut short still leaves a record. A dump the record does not call written is removed at the next start. The exception is a dump that is still being written: while the record has no result and the crashed process still runs (for at most an hour), a starting CILogg leaves it alone. DbgHelp, which writes the dump, is not thread-safe. If another thread holds it for more than 5 seconds, the crash leaves its record without a dump. On Linux and macOS there is no minidump. The record says whether the system keeps a core dump (the core dump limit), and CILogg does not change that limit.
 
+A Windows crash dump is tried up to 3 times:
+
+1. In the crashed process.
+2. Again, 100 ms later.
+3. By a second CILogg process, the same minidump helper that writes the process dumps of error reports.
+
+The helper takes a snapshot of the crashed process and dumps it, with the crashed thread's exception. Making the snapshot from inside the crashed process sometimes never returned (#321).
+
+The crashed process waits for the helper for at most 60 seconds, or 4 minutes for a full-memory dump. When that time runs out, it ends the helper and removes the unfinished dump. A dump the helper had already written is kept.
+
+The record shows each attempt:
+
+- `dump result:` says whether the dump was written, on which attempt, and each failed attempt's Windows error. For example, `written (attempt 3 of 3, snapshot; earlier errors: 0x800706f8 0x800706f8)`, or `failed (...; snapshot timed out in capture)` with the helper's stage.
+- `dump attempt times:` lists how long each attempt took.
+
 Nothing is uploaded. The 10 newest crash records are kept, and their dumps are kept within 2 GiB in all (the newest dump is always kept).
 
 The crash handlers work from buffers prepared in advance and avoid the heap and locks where they can. That is best effort, not a guarantee, in a process that is already broken. On Linux and macOS a stack overflow on a thread other than the main thread ends CILogg without a record.
