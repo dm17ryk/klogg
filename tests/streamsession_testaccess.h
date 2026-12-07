@@ -53,12 +53,16 @@ struct StreamSessionTestAccess {
         return s.writer_ ? s.writer_->getWrite( id ).value
                          : std::optional<cilogg::communication::WriteObservation>{};
     }
-    // A fake writer clock means the test drives the write deadline itself: it gets the production
-    // 1 s budget back (OwnerFixture raises it for the real-clock tests, #283).
-    static void clock( StreamSession& s, std::function<qint64()> clock )
+    // Before start(): the writer's time becomes the returned value, which the test advances. The
+    // session and the worker's driver both read it, so a deadline is never checked against real
+    // time (#305). A fake clock means the test drives the write deadline itself: it gets the
+    // production 1 s budget back (OwnerFixture raises it for the real-clock tests, #283).
+    static std::shared_ptr<std::atomic<qint64>> clock( StreamSession& s, qint64 start = 0 )
     {
-        s.writerClock_ = std::move( clock );
+        auto now = std::make_shared<std::atomic<qint64>>( start );
+        s.writerClock_->useFake( now );
         s.writeBudgetNs_ = StreamSession::DefaultWriteBudgetNs;
+        return now;
     }
     // Before start(): how long an admitted write may wait before it is dropped (#283).
     static void writeBudget( StreamSession& s, std::chrono::nanoseconds budget )

@@ -975,6 +975,54 @@ class ProcessOutputRoute {
     qint64 streamedLines_ = 0;
 };
 
+// The response a process belongs to, for "skip if still running" (#259b).
+constexpr char ResponseIdProperty[] = "ciloggResponseId";
+// The kept output lines a run holds per process step: the last ones, the earlier ones counted.
+constexpr qsizetype MaxKeptProcessLines = 1000;
+// An output "line" longer than this without a line break is taken as one line as it is.
+constexpr qsizetype MaxProcessLineBytes = 1024 * 1024;
+// How many kept lines a process step's program has had so far, on its QProcess (the kept lines
+// themselves stay in the run's results, for 259c).
+constexpr char ResponseKeptLineCountProperty[] = "ciloggKeptLineCount";
+// #259b review round 2: the activity journal (the crash-diagnostics history) gets one summary
+// entry per process step, not one per output line. It carries the last few kept lines, each cut
+// to a bounded length; the debug log gets every kept line, cut the same way.
+constexpr qsizetype MaxJournaledProcessLines = 5;
+constexpr qsizetype MaxJournaledProcessLineChars = 200;
+constexpr qsizetype MaxLoggedProcessLineChars = 200;
+
+// `line` cut to `limit` characters, marked when it was cut.
+QString truncatedProcessLine( const QString& line, qsizetype limit )
+{
+    if ( line.size() <= limit ) {
+        return line;
+    }
+    return line.left( limit ) + QStringLiteral( "... (%1 characters)" ).arg( line.size() );
+}
+
+// The last kept lines a step's summary entry carries, each cut.
+QStringList journaledProcessLines( const QStringList& keptLines )
+{
+    QStringList lines;
+    const auto first = std::max<qsizetype>( 0, keptLines.size() - MaxJournaledProcessLines );
+    for ( auto line = first; line < keptLines.size(); ++line ) {
+        lines.append( truncatedProcessLine( keptLines.at( line ), MaxJournaledProcessLineChars ) );
+    }
+    return lines;
+}
+
+void journalProcess( const ResponseRun& run, const QString& outcome, const QString& text,
+                     QVariantMap data )
+{
+    data.insert( QStringLiteral( "responseId" ), run.responseId );
+    data.insert( QStringLiteral( "outcome" ), outcome );
+    cilogg::diagnostics::ActivityJournal::record(
+        QStringLiteral( "response" ),
+        QStringLiteral( "Response %1 \"%2\" %3" )
+            .arg( QString::number( run.responseId ), run.responseName, text ),
+        data );
+}
+
 bool runResponseSteps( const std::shared_ptr<ResponseRun>& run, int index, QString* errorMessage );
 
 // Starts step `index` after its own delay, counted from now: the moment the previous step's last
