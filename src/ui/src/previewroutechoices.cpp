@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <algorithm>
@@ -596,6 +597,80 @@ QVector<Warning> check( const QVariantMap& configuration, const Choices& choices
     LOG_DEBUG << "Preview route check warnings=" << warnings.size()
               << " tshark_loaded=" << choices.tsharkLoaded;
     return warnings;
+}
+
+QMap<QString, QStringList> luaFailures( const QString& diagnostics, const QStringList& userLua,
+                                        const QVector<LuaFile>& lua )
+{
+    // The chunk names the preview worker gives TShark (message_decoder_preview_worker.py):
+    // - a pack file runs as exactly `<pack id>/<its file name>`; pack IDs are [a-z0-9._-], file
+    //   names keep their spaces and case;
+    // - the user's n-th file runs as `<workspace>/preview-<random>/selected-<n>.lua`.
+    // Lua cuts a long name to `...` and its last 56 characters, which always keep the
+    // `preview-<random>` folder of a user file. A pack file is matched first, as the whole chunk
+    // name, so a pack file called selected-0.lua is not taken for the user's first file.
+    static const QRegularExpression selected( QStringLiteral(
+        R"((?:^|[\s\\/])preview-[^\s\\/]+[\\/]selected-(\d+)\.lua:(\d+):\s*(.*)$)" ) );
+    QMap<QString, QStringList> found;
+    const auto add = [ &found ]( const QString& path, const QString& line, const QString& text ) {
+        const auto entry = tr( "line %1: %2" ).arg( line, text.trimmed() );
+        if ( !found[ path ].contains( entry ) )
+            found[ path ].append( entry );
+    };
+    // A name Lua cut: `...<the end of the chunk name>:<line>: <message>`. The end may have lost the
+    // pack ID, the slash and part of the file name, so it is compared with the end of each whole
+    // `<pack id>/<file name>` (#290 review).
+    static const QRegularExpression cut( QStringLiteral( R"(\.\.\.(.+?):(\d+):\s*(.*)$)" ) );
+    struct PackChunk {
+        QString path;
+        QString name; // `<pack id>/<file name>`
+        QRegularExpression whole;
+    };
+    QVector<PackChunk> packChunks;
+    for ( const auto& file : lua ) {
+        if ( file.pack.isEmpty() )
+            continue;
+        const auto name = file.pack + QLatin1Char( '/' ) + QFileInfo( file.path ).fileName();
+        packChunks.append( { file.path, name,
+                             QRegularExpression( QStringLiteral( R"((?:^|\s))" )
+                                                 + QRegularExpression::escape( name )
+                                                 + QStringLiteral( R"(:(\d+):\s*(.*)$)" ) ) } );
+    }
+    for ( const auto& raw : diagnostics.split( QLatin1Char( '\n' ) ) ) {
+        const auto line = raw.trimmed();
+        // Which pack files the line names. Two files with the same name in one pack, or a cut
+        // name that ends two files' names, cannot be told apart: such a line marks no row.
+        QStringList paths;
+        QString lineNumber;
+        QString message;
+        const auto shortened = cut.match( line );
+        for ( const auto& chunk : packChunks ) {
+            const auto match = chunk.whole.match( line );
+            const bool named = match.hasMatch()
+                               || ( shortened.hasMatch()
+                                    && chunk.name.endsWith( shortened.captured( 1 ) ) );
+            if ( !named )
+                continue;
+            if ( !paths.contains( chunk.path ) )
+                paths.append( chunk.path );
+            const auto& source = match.hasMatch() ? match : shortened;
+            lineNumber = source.captured( match.hasMatch() ? 1 : 2 );
+            message = source.captured( match.hasMatch() ? 2 : 3 );
+        }
+        if ( !paths.isEmpty() ) {
+            if ( paths.size() == 1 )
+                add( paths.front(), lineNumber, message );
+            continue;
+        }
+        const auto user = selected.match( line );
+        if ( !user.hasMatch() )
+            continue;
+        bool ok = false;
+        const auto index = user.captured( 1 ).toInt( &ok );
+        if ( ok && index >= 0 && index < userLua.size() )
+            add( userLua.at( index ), user.captured( 2 ), user.captured( 3 ) );
+    }
+    return found;
 }
 
 } // namespace previewroutes
