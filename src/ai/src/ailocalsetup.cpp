@@ -239,16 +239,13 @@ std::vector<DetectTarget> withLocalEndpoint( std::vector<DetectTarget> targets,
     if ( !endpoint.isValid() || endpoint.host().isEmpty() || !isLoopbackUrl( endpoint ) ) {
         return targets;
     }
-    const auto sameHost = []( const QString& a, const QString& b ) {
-        const auto isLocal = []( const QString& host ) {
-            return host == QLatin1String( "127.0.0.1" ) || host.compare( QLatin1String( "localhost" ), Qt::CaseInsensitive ) == 0;
-        };
-        return a.compare( b, Qt::CaseInsensitive ) == 0 || ( isLocal( a ) && isLocal( b ) );
-    };
+    // "localhost" is its own target: a server listening only on ::1 answers there and not on
+    // 127.0.0.1. When both reach the same server, the detection lists it once.
     const auto covered = std::any_of( targets.begin(), targets.end(), [ & ]( const DetectTarget& target ) {
         const auto base = normalizedBaseUrl( target.baseUrl );
         return base.scheme() == endpoint.scheme() && base.port() == endpoint.port()
-               && base.path() == endpoint.path() && sameHost( base.host(), endpoint.host() );
+               && base.path() == endpoint.path()
+               && base.host().compare( endpoint.host(), Qt::CaseInsensitive ) == 0;
     } );
     if ( !covered ) {
         // The engine expected on that port, when it is one's default port.
@@ -336,7 +333,23 @@ Cancel LocalServerDetector::detect( const std::vector<DetectTarget>& targets, Do
         }
         run->finished = true;
         DetectionResult result;
+        // A "localhost" target that reached the same place as a 127.0.0.1 target with a server
+        // is the same server: listed once, under 127.0.0.1.
+        const auto sameAsIpv4Server = [ &run ]( const QUrl& url ) {
+            if ( url.host().compare( QLatin1String( "localhost" ), Qt::CaseInsensitive ) != 0 ) {
+                return false;
+            }
+            return std::any_of( run->targets.begin(), run->targets.end(), [ &url ]( const auto& other ) {
+                const auto& base = other.target.baseUrl;
+                return other.server && base.host() == QLatin1String( "127.0.0.1" )
+                       && base.scheme() == url.scheme() && base.port() == url.port()
+                       && base.path() == url.path();
+            } );
+        };
         for ( const auto& target : run->targets ) {
+            if ( sameAsIpv4Server( target.target.baseUrl ) ) {
+                continue;
+            }
             if ( target.server ) {
                 result.servers.push_back( *target.server );
             }

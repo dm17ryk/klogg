@@ -366,6 +366,19 @@ TEST_CASE( "ai local setup identifies each engine over loopback", "[ai][setup]" 
     }
 }
 
+TEST_CASE( "ai local setup lists a server reached as localhost and 127.0.0.1 once", "[ai][setup]" )
+{
+    LocalServerDetector detector( ProbeTimeoutThatNeverFires );
+    RoutedHttpServer server; // listens on 127.0.0.1, which localhost also reaches
+    server.route( "GET /v1/models", 200, R"({"data":[{"id":"some-model"}]})" );
+    auto viaName = server.baseUrl();
+    viaName.setHost( QStringLiteral( "localhost" ) );
+    const auto result = detectNow( detector, { { QString{}, viaName }, { QString{}, server.baseUrl() } } );
+    REQUIRE( result );
+    REQUIRE( result->servers.size() == 1 );
+    CHECK( result->servers.front().baseUrl == server.baseUrl().toString() );
+}
+
 TEST_CASE( "ai local setup reports nothing for what is not a model server", "[ai][setup]" )
 {
     // Every target here answers or is never probed: the probe timeout never decides anything.
@@ -422,9 +435,11 @@ TEST_CASE( "ai local setup adds the local endpoint address unless it is already 
 {
     const auto defaults = defaultDetectTargets();
     const auto count = defaults.size();
-    // The same base URL as a default target, also written with localhost or /v1.
+    // The same base URL as a default target, also written with /v1.
     CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://127.0.0.1:11434" ) ).size() == count );
-    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://localhost:11434/v1" ) ).size() == count );
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://127.0.0.1:11434/v1" ) ).size() == count );
+    // localhost may be a server listening only on ::1: probed itself.
+    CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://localhost:11434/v1" ) ).size() == count + 1 );
     CHECK( withLocalEndpoint( defaults, QString{} ).size() == count );
     // Not this PC: never added.
     CHECK( withLocalEndpoint( defaults, QStringLiteral( "http://192.168.1.5:11434" ) ).size() == count );
