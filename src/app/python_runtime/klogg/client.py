@@ -163,8 +163,11 @@ class _RpcClient:
     def script_args(self) -> Any:
         return self._script_args
 
-    def _send_message(self, payload: Dict[str, Any]) -> None:
-        raw = json.dumps(payload, separators=(",", ":"))
+    def _send_message(self, payload: Dict[str, Any], strict: bool = False) -> None:
+        # `strict` (requests): the host cannot parse NaN or Infinity and would never answer, so
+        # such a value raises ValueError here instead of leaving the caller waiting. A
+        # notification waits for nothing and keeps the lenient encoding.
+        raw = json.dumps(payload, separators=(",", ":"), allow_nan=not strict)
         with self._write_lock:
             self._sock.sendall(raw.encode("utf-8") + b"\n")
 
@@ -220,14 +223,20 @@ class _RpcClient:
         with self._response_condition:
             self._pending[request_id] = None
 
-        self._send_message(
-            {
-                "id": request_id,
-                "token": self._token,
-                "method": method,
-                "params": params or {},
-            }
-        )
+        try:
+            self._send_message(
+                {
+                    "id": request_id,
+                    "token": self._token,
+                    "method": method,
+                    "params": params or {},
+                },
+                strict=True,
+            )
+        except BaseException:
+            with self._response_condition:
+                self._pending.pop(request_id, None)
+            raise
 
         with self._response_condition:
             while self._pending.get(request_id) is None and not self._closed:
@@ -1117,6 +1126,78 @@ class Application:
         if direction is not None:
             request["paneDirection"] = _check_direction(direction)
         return _get_client().command("move_tab", **request)
+
+    # Read-only terminal inspection of a serial session tab (UT02a). The tab is the active one
+    # unless tab_id or window_index/tab_index names it. Mutations need the endpoint_id and
+    # connection_generation from terminal_state() and, for set_terminal_mode and
+    # resize_terminal, the session's runtime automation permission. Failures raise KloggError
+    # whose payload carries a stable "reason" and the current "state".
+
+    @staticmethod
+    def _terminal_request(tab_id: Optional[str], window_index: Optional[int],
+                          tab_index: Optional[int], **fields: Any) -> Dict[str, Any]:
+        request: Dict[str, Any] = dict(TabRef(tab_id, window_index, tab_index)._selector)
+        terminal = {key: value for key, value in fields.items() if value is not None}
+        for key in ("connection_generation", "revision"):
+            value = terminal.get(key)
+            # Decimal strings keep 64-bit identifiers exact through JSON. Only a real integer is
+            # converted; any other value (a fraction, a bool) reaches Commander unchanged and is
+            # refused there, as through the CLI and MCP, instead of being truncated to a match.
+            if isinstance(value, int) and not isinstance(value, bool):
+                terminal[key] = str(value)
+        if terminal:
+            request["terminal"] = terminal
+        return request
+
+    def terminal_state(self, *, tab_id: Optional[str] = None, window_index: Optional[int] = None,
+                       tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Mode, endpoint id, connection generation, permission and attachment of a session tab."""
+        return _get_client().command(
+            "get_terminal_state", **self._terminal_request(tab_id, window_index, tab_index))
+
+    def terminal_screen(self, *, first_cell: int = 0, cell_count: Optional[int] = None,
+                        attachment_id: Optional[str] = None,
+                        connection_generation: Optional[Union[int, str]] = None,
+                        revision: Optional[Union[int, str]] = None, tab_id: Optional[str] = None,
+                        window_index: Optional[int] = None,
+                        tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """One page of screen cells. A next page passes the first page's attachment_id,
+        connection_generation and revision (KloggError reason stale_revision if it changed)."""
+        return _get_client().command("get_terminal_screen", **self._terminal_request(
+            tab_id, window_index, tab_index, first_cell=first_cell or None, cell_count=cell_count,
+            attachment_id=attachment_id, connection_generation=connection_generation,
+            revision=revision))
+
+    def set_terminal_mode(self, mode: str, *, endpoint_id: str,
+                          connection_generation: Union[int, str], tab_id: Optional[str] = None,
+                          window_index: Optional[int] = None,
+                          tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Switch the session tab between "log" and read-only "inspect"."""
+        return _get_client().command("set_terminal_mode", **self._terminal_request(
+            tab_id, window_index, tab_index, mode=mode, endpoint_id=endpoint_id,
+            connection_generation=connection_generation))
+
+    def resize_terminal(self, columns: int, rows: int, *, endpoint_id: str,
+                        connection_generation: Union[int, str], tab_id: Optional[str] = None,
+                        window_index: Optional[int] = None,
+                        tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Resize the terminal screen (1 to 1000 columns, 1 to 500 rows). The values go to
+        Commander unchanged, so a fraction is refused as through the CLI and MCP."""
+        return _get_client().command("resize_terminal", **self._terminal_request(
+            tab_id, window_index, tab_index, columns=columns, rows=rows,
+            endpoint_id=endpoint_id, connection_generation=connection_generation))
+
+    def set_terminal_automation_permission(self, enabled: bool, *, endpoint_id: str,
+                                           connection_generation: Union[int, str],
+                                           tab_id: Optional[str] = None,
+                                           window_index: Optional[int] = None,
+                                           tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Allow or withdraw automation display changes until the connection ends (never saved;
+        it never allows typing or sending)."""
+        request = self._terminal_request(tab_id, window_index, tab_index, endpoint_id=endpoint_id,
+                                         connection_generation=connection_generation)
+        request["enabled"] = bool(enabled)
+        return _get_client().command("set_terminal_automation_permission", **request)
 
     def create_action(self, definition: Dict[str, Any]) -> Dict[str, Any]:
         return _get_client().command("create_action", definitionPayload=definition)

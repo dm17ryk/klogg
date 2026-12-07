@@ -12,6 +12,7 @@
 #include <QCoreApplication>
 #include <QStringList>
 
+#include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <thread>
@@ -78,6 +79,12 @@ int main( int argc, char** argv )
         return 3;
     }
     const auto& mode = arguments.at( 2 );
+    // #315: the stack this thread keeps for a stack overflow's handler, printed; no crash.
+    if ( mode == QLatin1String( "guarantee" ) ) {
+        std::printf( "guarantee=%lu\n", cilogg::diagnostics::CrashDumps::overflowStackGuarantee() );
+        std::fflush( stdout );
+        return 0;
+    }
     if ( mode == QLatin1String( "segv" ) ) {
         *nullPointer = 1;
     }

@@ -133,6 +133,14 @@ as `version` 5.
 Pause communication to release a port temporarily, then resume the same capture
 tab. CLI equivalents are `pause_comm` and `play_comm`; a running GUI is required.
 
+Experimental builds with the terminal option add **View > Terminal inspection** (also on the
+toolbar): the serial tab shows a read-only terminal screen of the bytes it receives, including
+prompts without a newline, in place of its log. Switch back at any time; the log, search and
+history are unchanged. Nothing typed in the screen is sent, and the device's queries are not
+answered (the status line counts them). **Allow automation to control terminal display** lets
+CLI, MCP and Python switch or resize that screen until the connection ends. See
+[MCP coverage](MCP.md#read-only-terminal-inspection-experimental).
+
 ### Live sources and plugins
 
 Open **Plugins → Manage Plugins…** to configure the bundled **ADB Logcat** and

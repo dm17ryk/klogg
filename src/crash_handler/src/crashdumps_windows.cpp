@@ -38,6 +38,7 @@ wchar_t lastRecord[ PathCapacity ] = {};
 thread_local ThrowSite windowsThrow;
 constexpr DWORD MsvcExceptionCode = 0xE06D7363; // a C++ throw
 constexpr DWORD CrashWaitMs = 5 * 60 * 1000;    // a full-memory dump can take minutes
+constexpr ULONG OverflowStackGuarantee = 64 * 1024; // #315: the stack a stack overflow's handler keeps
 
 constexpr auto SmallDump
     = static_cast<MINIDUMP_TYPE>( MiniDumpNormal | MiniDumpWithThreadInfo
@@ -77,6 +78,50 @@ char recordText[ 4096 ] = {};
 int forcedDumpFailures = 0;
 constexpr DWORD ForcedDumpError = 0xE0000232; // a customer-defined code no system call returns
 
+// #304: the snapshot attempt runs on a thread of its own, bounded, so that a call that never
+// returns (seen once on Windows CI) still leaves the record and lets the process end. Where it
+// is (DumpStage), for the record when it does not return in time.
+enum DumpStage : int { StageOpen = 1, StageCapture, StageDump, StageFree, StageDone };
+std::atomic_int snapshotStage{ 0 };
+// Set as soon as the snapshot's dump is written and closed, before the snapshot is freed: a
+// stall in freeing it keeps the dump (review of #307).
+std::atomic_bool snapshotDumpWritten{ false };
+// When the crashed thread started to wait for crashThread (CrashWaitMs from then): the snapshot's
+// bound ends before that wait does, so the result is recorded (review of #307).
+std::atomic<ULONGLONG> crashWaitStarted{ 0 };
+constexpr DWORD RecordMarginMs = 5000;
+constexpr DWORD SnapshotAttemptMs = 60 * 1000;          // a small dump of a snapshot: seconds
+constexpr DWORD FullSnapshotAttemptMs = 4 * 60 * 1000;  // a full one: minutes, within CrashWaitMs
+// Test hooks (read when the handlers are installed): CILOGG_TEST_MINIDUMP_STALL names a stage
+// ("capture", "dump" or "free") where the snapshot attempt blocks for good; CILOGG_TEST_MINIDUMP_ATTEMPT_MS
+// shortens its bound.
+int stalledStage = 0;
+DWORD attemptBoundMs = 0;
+const char* stageName( int stage )
+{
+    switch ( stage ) {
+    case StageOpen:
+        return "open";
+    case StageCapture:
+        return "capture";
+    case StageDump:
+        return "dump";
+    case StageFree:
+        return "free";
+    case StageDone:
+        return "done";
+    default:
+        return "start";
+    }
+}
+void enterStage( int stage )
+{
+    snapshotStage = stage;
+    if ( stage == stalledStage ) {
+        Sleep( INFINITE );
+    }
+}
+
 // MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
 BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
                                 PMINIDUMP_CALLBACK_OUTPUT output )
@@ -100,8 +145,13 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
         *error = ForcedDumpError;
         return false;
     }
-    const auto file = CreateFileW( path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr );
+    if ( snapshot ) {
+        enterStage( StageOpen );
+    }
+    // Shared for deletion (#304): a snapshot attempt that does not return in time still holds it,
+    // and its partial dump is deleted when the process ends.
+    auto file = CreateFileW( path, GENERIC_WRITE, FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file == INVALID_HANDLE_VALUE ) {
         *error = GetLastError();
         return false;
@@ -110,15 +160,16 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
     BOOL written = FALSE;
     if ( snapshot ) {
         // The snapshot's threads include the crashing one, waiting for this thread; its memory
-        // (a clone) holds the exception pointers at the same addresses. No
-        // PSS_CREATE_BREAKAWAY_OPTIONAL: during an uncaught C++ exception PssCaptureSnapshot refuses
-        // it with ERROR_INVALID_PARAMETER (Windows 11), and a clone made inside the job is enough
-        // for a dump this process writes itself.
+        // (a clone) holds the exception pointers at the same addresses. The flags of the minidump
+        // helper (runDumpHelper), which Windows CI runs: the clone breaks away from the job when
+        // the job allows it (PSS_CREATE_BREAKAWAY_OPTIONAL is only valid with
+        // PSS_CREATE_BREAKAWAY; alone, PssCaptureSnapshot refuses it with ERROR_INVALID_PARAMETER).
         constexpr auto SnapshotFlags = static_cast<PSS_CAPTURE_FLAGS>(
             PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_HANDLES | PSS_CAPTURE_THREADS
-            | PSS_CAPTURE_THREAD_CONTEXT | PSS_CREATE_USE_VM_ALLOCATIONS
-            | PSS_CREATE_RELEASE_SECTION );
+            | PSS_CAPTURE_THREAD_CONTEXT | PSS_CREATE_BREAKAWAY | PSS_CREATE_BREAKAWAY_OPTIONAL
+            | PSS_CREATE_USE_VM_ALLOCATIONS | PSS_CREATE_RELEASE_SECTION );
         HPSS handle = nullptr;
+        enterStage( StageCapture );
         const auto captured
             = PssCaptureSnapshot( GetCurrentProcess(), SnapshotFlags, CONTEXT_ALL, &handle );
         if ( captured != ERROR_SUCCESS ) {
@@ -129,6 +180,7 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
             // The exception pointers are read from the snapshot's memory, where they are at the
             // same addresses.
             MINIDUMP_EXCEPTION_INFORMATION cloned{ threadId, info, TRUE };
+            enterStage( StageDump );
             written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( handle ),
                                          GetCurrentProcessId(), file, full ? FullDump : SmallDump,
                                          info != nullptr ? &cloned : nullptr, nullptr,
@@ -136,6 +188,13 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
             if ( !written ) {
                 *error = GetLastError();
             }
+            else {
+                // Complete before the snapshot is freed: closed, and said so.
+                CloseHandle( file );
+                file = INVALID_HANDLE_VALUE;
+                snapshotDumpWritten = true;
+            }
+            enterStage( StageFree );
             PssFreeSnapshot( GetCurrentProcess(), handle );
         }
     }
@@ -147,7 +206,9 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
             *error = GetLastError();
         }
     }
-    CloseHandle( file );
+    if ( file != INVALID_HANDLE_VALUE ) {
+        CloseHandle( file );
+    }
     if ( !written ) {
         DeleteFileW( path );
     }
@@ -315,6 +376,81 @@ void formatReason( char* out, size_t capacity, const CrashJob& job )
     append( out, capacity, ")" );
 }
 
+// #304: the snapshot attempt's own thread and what it found.
+struct SnapshotAttempt {
+    bool full = false;
+    DWORD error = 0;
+    std::atomic_bool written{ false };
+};
+SnapshotAttempt snapshotAttempt;
+DWORD WINAPI snapshotThread( void* )
+{
+    DWORD error = 0;
+    const bool written = writeMinidumpFile( dumpPath, crashJob.info, crashJob.threadId,
+                                            snapshotAttempt.full, true, &error );
+    snapshotAttempt.error = error;
+    snapshotAttempt.written = written;
+    // Last: the result above is published (review of #307).
+    snapshotStage = StageDone;
+    return 0;
+}
+// The snapshot attempt, bounded: false with `error` WAIT_TIMEOUT and `timedOutStage` the stage it
+// was in when it did not return in time. The partial dump goes when the process ends.
+bool writeSnapshotBounded( bool full, DWORD* error, int* timedOutStage )
+{
+    snapshotAttempt.full = full;
+    snapshotAttempt.error = 0;
+    snapshotAttempt.written = false;
+    snapshotStage = 0;
+    snapshotDumpWritten = false;
+    DWORD bound = attemptBoundMs != 0 ? attemptBoundMs
+                  : full                ? FullSnapshotAttemptMs
+                                        : SnapshotAttemptMs;
+    // Within what is left of the crashed thread's wait, so the result is recorded before it ends.
+    if ( const auto started = crashWaitStarted.load() ) {
+        const auto used = GetTickCount64() - started;
+        const auto left = used + RecordMarginMs < CrashWaitMs
+                              ? static_cast<DWORD>( CrashWaitMs - RecordMarginMs - used )
+                              : 0;
+        bound = left < bound ? left : bound;
+    }
+    if ( bound == 0 ) {
+        // The crashed thread's wait is all but over: no snapshot it could not wait for.
+        *error = WAIT_TIMEOUT;
+        *timedOutStage = StageOpen;
+        return false;
+    }
+    const auto thread = CreateThread( nullptr, 256 * 1024, snapshotThread, nullptr, 0, nullptr );
+    if ( thread == nullptr ) {
+        // No thread to bound it: no snapshot, rather than an attempt that could block for good.
+        *error = GetLastError();
+        return false;
+    }
+    // While PssCaptureSnapshot freezes the process this thread is frozen too, so the bound covers
+    // what follows the freeze (the dump, freeing the snapshot); the record already says the
+    // snapshot started (crashThread), whatever happens. In-process, no thread could do better: the
+    // freeze takes them all.
+    const auto waited = WaitForSingleObject( thread, bound );
+    CloseHandle( thread );
+    const int stage = snapshotStage.load();
+    if ( waited == WAIT_OBJECT_0 || stage == StageDone ) {
+        // Ended (StageDone: its result is published, it was only returning).
+        *error = snapshotAttempt.error;
+        return snapshotAttempt.written.load();
+    }
+    if ( snapshotDumpWritten.load() ) {
+        // Only freeing the snapshot did not end in time: the dump is complete.
+        *error = 0;
+        return true;
+    }
+    // A dump that completes in the microseconds between the bound and this delete is lost; the
+    // record still says the snapshot timed out in its dump, which is close to what happened.
+    *error = WAIT_TIMEOUT;
+    *timedOutStage = qMax( 1, stage );
+    DeleteFileW( dumpPath );
+    return false;
+}
+
 // The record (first) and the dump of crashJob, on the helper thread.
 DWORD WINAPI crashThread( void* )
 {
@@ -382,17 +518,33 @@ DWORD WINAPI crashThread( void* )
     // while DbgHelp reads them. Each failure's error goes into the record.
     constexpr int DumpAttempts = 3;
     DWORD errors[ DumpAttempts ] = {};
+    ULONGLONG times[ DumpAttempts ] = {};
     int attempts = 0;
     bool written = false;
+    // #304: the stage a snapshot attempt was in when its bound ran out, or 0.
+    int timedOutStage = 0;
     while ( locked && !written && attempts < DumpAttempts ) {
         if ( attempts == 1 ) {
             Sleep( 100 );
         }
-        written = writeMinidumpFile( dumpPath, job.info, job.threadId, full,
-                                     attempts == DumpAttempts - 1, &errors[ attempts ] );
+        const auto started = GetTickCount64();
+        if ( attempts < DumpAttempts - 1 ) {
+            written = writeMinidumpFile( dumpPath, job.info, job.threadId, full, false,
+                                         &errors[ attempts ] );
+        }
+        else {
+            // #304: said before the snapshot, so a record whose process never got further shows it.
+            if ( file != INVALID_HANDLE_VALUE ) {
+                writeAll( file, "dump snapshot: started\n" );
+                FlushFileBuffers( file );
+            }
+            written = writeSnapshotBounded( full, &errors[ attempts ], &timedOutStage );
+        }
+        times[ attempts ] = GetTickCount64() - started;
         ++attempts;
     }
-    if ( locked ) {
+    // A snapshot attempt that did not return may still be inside DbgHelp: the lock stays taken.
+    if ( locked && timedOutStage == 0 ) {
         ReleaseSRWLockExclusive( &dbghelpLock );
     }
     if ( file != INVALID_HANDLE_VALUE ) {
@@ -420,7 +572,19 @@ DWORD WINAPI crashThread( void* )
                     append( result, sizeof( result ), " 0x" );
                     appendNumber( result, sizeof( result ), errors[ index ], 16, 8 );
                 }
+                // #304: "; snapshot timed out in capture" when its bound ran out.
+                if ( timedOutStage != 0 ) {
+                    append( result, sizeof( result ), "; snapshot timed out in " );
+                    append( result, sizeof( result ), stageName( timedOutStage ) );
+                }
                 append( result, sizeof( result ), ")" );
+            }
+            // #304: how long each attempt took, so a slow or stuck one shows in the record.
+            append( result, sizeof( result ), "\ndump attempt times:" );
+            for ( int index = 0; index < attempts; ++index ) {
+                append( result, sizeof( result ), " " );
+                appendNumber( result, sizeof( result ), times[ index ] );
+                append( result, sizeof( result ), " ms" );
             }
             append( result, sizeof( result ), "\n" );
         }
@@ -454,6 +618,7 @@ void writeCrash( const char* reason, EXCEPTION_POINTERS* info )
         crashJob.frameCount
             = static_cast<int>( CaptureStackBackTrace( 0, CrashFrames, crashJob.frames, nullptr ) );
         crashJob.thrown = throwFrozen.load() ? frozenThrow : windowsThrow;
+        crashWaitStarted = GetTickCount64();
         if ( const auto thread
              = CreateThread( nullptr, 256 * 1024, crashThread, nullptr, 0, nullptr ) ) {
             WaitForSingleObject( thread, CrashWaitMs );
@@ -540,9 +705,32 @@ void installPlatformHandlers()
     if ( const auto* failures = std::getenv( "CILOGG_TEST_MINIDUMP_FAILURES" ) ) {
         forcedDumpFailures = std::atoi( failures );
     }
+    // #304: tests make the snapshot attempt stall, to check its bound.
+    if ( const auto* stall = std::getenv( "CILOGG_TEST_MINIDUMP_STALL" ) ) {
+        stalledStage = std::strcmp( stall, "capture" ) == 0 ? StageCapture
+                       : std::strcmp( stall, "dump" ) == 0  ? StageDump
+                       : std::strcmp( stall, "free" ) == 0  ? StageFree
+                                                            : 0;
+    }
+    if ( const auto* bound = std::getenv( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS" ) ) {
+        attemptBoundMs = static_cast<DWORD>( std::strtoul( bound, nullptr, 10 ) );
+    }
+    // #315: a stack overflow runs the filter on what is left of the thread's stack, about 15 KB on
+    // a machine without AVX-512 and less with it (each saved CONTEXT carries the larger XSAVE
+    // area). Capturing the frames and starting the helper thread then overflowed again on a Windows
+    // CI runner, which ends the process at once: no record. A guarantee keeps this much stack for
+    // the overflow's handler on the thread that installs the handlers (the main thread).
+    ULONG guarantee = OverflowStackGuarantee;
+    SetThreadStackGuarantee( &guarantee );
     SetUnhandledExceptionFilter( onUnhandledException );
     std::signal( SIGABRT, onAbortSignal );
     _set_purecall_handler( onPureCall );
+}
+
+unsigned long overflowStackGuarantee()
+{
+    ULONG current = 0;
+    return SetThreadStackGuarantee( &current ) ? current : 0;
 }
 
 void writeCrashNow( const char* reason )

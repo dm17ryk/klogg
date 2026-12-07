@@ -10,6 +10,8 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -404,6 +406,9 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[d
                        { folder, QString::fromLatin1( crashCase.mode ) } );
         REQUIRE( process.waitForFinished( 120000 ) );
         CHECK( ( process.exitStatus() == QProcess::CrashExit || process.exitCode() != 0 ) );
+        // #315: how the process ended, in case it left no record (0xC00000FD: a second overflow).
+        INFO( "exit code 0x" << QString::number( static_cast<uint>( process.exitCode() ), 16 )
+                                    .toStdString() );
 
         const auto records
             = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
@@ -474,7 +479,28 @@ quint32 dumpExceptionCode( const QString& path )
 }
 } // namespace
 
-TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says why", "[diagnostics]" )
+TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diagnostics]" )
+{
+    // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
+    // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
+    // Installing the handlers keeps 64 KB for it on the installing thread.
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    QProcess process;
+    process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                   { dir.filePath( "crashes" ), QStringLiteral( "guarantee" ) } );
+    REQUIRE( process.waitForFinished( 60000 ) );
+    REQUIRE( process.exitCode() == 0 );
+    const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+    INFO( output.toStdString() );
+    REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+    CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+}
+
+// [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of
+// their own (cilogg_tests_crashdumps), with their own time budget (#307).
+TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says why",
+           "[diagnostics][crashdumps]" )
 {
     // #232: an in-process MiniDumpWriteDump failed on Windows CI for an uncaught exception, and the
     // record said only "failed". The fixture makes the first attempts fail on purpose.
@@ -532,7 +558,80 @@ TEST_CASE( "A crash dump that fails is tried again, then on a snapshot, and says
                     = QLatin1String( mode ) == QLatin1String( "throw" ) ? 0xE06D7363u : 0xC0000005u;
                 CHECK( dumpExceptionCode( dump ) == expectedCode );
             }
+            // #304: how long each attempt took, one time for each attempt made.
+            const int attemptsMade = QString::fromLatin1( failureCase.failures ).toInt() + 1;
+            CHECK( text.contains( QRegularExpression(
+                QStringLiteral( "dump attempt times:( \\d+ ms){%1,3}\\n" )
+                    .arg( qMin( attemptsMade, 3 ) ) ) ) );
         }
+    }
+}
+
+TEST_CASE( "A snapshot dump that does not return in time still leaves the record and ends",
+           "[diagnostics][crashdumps]" )
+{
+    // #304: on Windows CI the snapshot attempt once never returned, and the crashed process waited
+    // for it for minutes, with no record. The fixture makes it stall in a stage for good; its
+    // bound (2 s here, 10 s where a dump is written first) ends the attempt, the record says where it stalled, and the process ends.
+    // A stall in freeing the snapshot comes after the dump is complete: that dump is kept.
+    for ( const auto* stage : { "capture", "dump", "free" } ) {
+        INFO( "stalls in " << stage );
+        const bool complete = QLatin1String( stage ) == QLatin1String( "free" );
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        const auto folder = dir.filePath( "crashes" );
+        QProcess process;
+        process.setWorkingDirectory( dir.path() );
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", "2" );
+        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", stage );
+        // The "free" case writes a real snapshot dump first: long enough for one on a busy runner.
+        // The others stall before any dump, so a short bound keeps the suite's time down (#307 CI).
+        const int boundMs = complete ? 10000 : 2000;
+        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( boundMs ) );
+        process.setProcessEnvironment( environment );
+        QElapsedTimer elapsed;
+        elapsed.start();
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ), { folder, "segv" } );
+        REQUIRE( process.waitForFinished( 120000 ) );
+        // The bound, not the 5 minutes the crashed thread would wait for the dump.
+        CHECK( elapsed.elapsed() < 90000 );
+        const auto records
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
+        REQUIRE( records.size() == 1 );
+        const auto text = readText( QDir( folder ).filePath( records.front() ) );
+        INFO( text.toStdString() );
+        if ( complete )
+            CHECK( text.contains( "dump result: written (attempt 3 of 3, snapshot; earlier errors: "
+                                  "0xe0000232 0xe0000232)" ) );
+        else
+            CHECK( text.contains( QStringLiteral( "dump result: failed (errors: 0xe0000232 "
+                                                  "0xe0000232 0x00000102; snapshot timed out in %1)" )
+                                      .arg( QLatin1String( stage ) ) ) );
+        // Three attempts; the snapshot's took the bound (give or take the scheduler).
+        const auto times = QRegularExpression( "dump attempt times: (\\d+) ms (\\d+) ms (\\d+) ms\\n" )
+                               .match( text );
+        REQUIRE( times.hasMatch() );
+        CHECK( times.captured( 3 ).toInt() >= boundMs - 100 );
+        // Said before the snapshot, in case the process never gets further.
+        CHECK( text.contains( "dump snapshot: started" ) );
+        const auto dumpsLeft = [ &folder ] {
+            return QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+        };
+        if ( complete ) {
+            const auto dumps = dumpsLeft();
+            REQUIRE( dumps.size() == 1 );
+            CHECK( isMinidump( QDir( folder ).filePath( dumps.front() ) ) );
+            CHECK( dumpExceptionCode( QDir( folder ).filePath( dumps.front() ) ) == 0xC0000005u );
+            continue;
+        }
+        // The partial dump of the stalled attempt goes with the process (its last handle closes as
+        // the process ends: give the file system a moment).
+        QElapsedTimer cleanup;
+        cleanup.start();
+        while ( !dumpsLeft().isEmpty() && cleanup.elapsed() < 5000 )
+            std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
+        CHECK( dumpsLeft().isEmpty() );
     }
 }
 #endif

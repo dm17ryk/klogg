@@ -53,7 +53,27 @@ rebuilds with both OFF before packaging.
 - Every worker notice and delivery is fenced by generation and attachment id; observers may delete
   the session while terminal work is queued.
 
-UT02a3 adds the same-window read-only screen and the Commander/CLI/native-MCP/Python operations.
+## UT02a3 — same-window screen and the shared operations
+
+- **GUI** (terminal builds only): **View > Terminal inspection** and its toolbar button
+  (objectName `terminalPresentationSelector`, accessible name "Session presentation") switch the
+  serial tab between its log and `TerminalScreenView` (`terminalScreenView`, "Terminal screen") with
+  a status line (`terminalInspectionStatus`, "Terminal inspection status"). **Allow automation to
+  control terminal display** (`terminalAutomationPermission`) is the runtime permission. The view
+  paints plain cell text (no rich text, links or clipboard), leaves concealed cells blank, takes no
+  keyboard focus and sends nothing.
+- **One route**: the GUI reads state and pages and changes the mode through
+  `MainWindow::commanderTerminal`, the same code the CLI, native MCP and Python reach; only the GUI
+  dispatcher sets the `gui` origin (a request map cannot set it).
+- **Commands**: `get_terminal_state`, `get_terminal_screen`, `set_terminal_mode` (`log`/`inspect`;
+  typing modes are `unsupported_mode`), `resize_terminal`, `set_terminal_automation_permission`.
+  Request fields travel as the `terminal` object; generations and revisions as decimal strings;
+  counts are validated (never clamped); unknown fields are refused. Pages: default 200 cells, at most
+  16384 cells and 1 MiB encoded. Failures carry a stable `reason` and the `state`; the CLI prints
+  that payload and exits non-zero, native MCP signals an error with the same payload, Python raises
+  `KloggError` with it. Builds without the terminal answer every command with `feature_disabled`.
+- **Parity**: `tests/mcp/workbench_terminal.py` (`terminal_parity`, tasks G03 and UT02) compares
+  discovery, failure envelopes and bound refusals across CLI, native MCP and a Python global script.
 
 ## Local evidence
 
@@ -63,3 +83,5 @@ MSVC v145, Qt 6.10.1, RelWithDebInfo, both flags ON:
   The 8 session cases were first run with the worker attachment disabled: 8/8 failed at the attach
   wait (RED).
 - `tests/packaging/test_shared_serial_writer_gate.py`: 11 tests pass (3 new, RED first).
+- UT02a3: `cilogg_tests "[UT02a]"` 11 cases (3 command/CLI cases new) and `cilogg_itests "[UT02a]"`
+  3 GUI cases pass on a fake serial port (offscreen).
