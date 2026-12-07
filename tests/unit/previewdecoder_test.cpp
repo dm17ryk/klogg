@@ -2361,3 +2361,134 @@ TEST_CASE( "A TShark failure shows its stage, stage times and Lua error", "[prev
                == "worker_protocol_error" );
     }
 }
+
+TEST_CASE( "A route may set its own budget, a whole number in the request's bounds",
+           "[previewdecoder][issue291]" )
+{
+    RestoreDecoder restore;
+    auto& settings = PreviewDecoderSettings::instance();
+    const auto route = []( QVariantMap budget ) {
+        budget[ "dissector" ] = "data";
+        return QVariantMap{ { "previewRoutes", QVariantMap{ { "Carrier", budget } } } };
+    };
+    const auto saved = [ &settings ] {
+        return settings.configuration().value( "previewRoutes" ).toMap().value( "Carrier" ).toMap();
+    };
+    // A JSON number (a double) with no fraction is kept as an integer, as an int is.
+    REQUIRE( settings.setConfiguration(
+        route( { { "timeoutMs", 5000.0 }, { "resultLimitKiB", 2048 } } ) ) );
+    CHECK( saved().value( "timeoutMs" ).userType() == QMetaType::Int );
+    CHECK( saved().value( "timeoutMs" ).toInt() == 5000 );
+    CHECK( saved().value( "resultLimitKiB" ).toInt() == 2048 );
+    // Python routes and protocol routes take one too; the bounds are inclusive.
+    REQUIRE( settings.setConfiguration(
+        { { "protocolRoutes", QVariantMap{ { "EHCI", QVariantMap{ { "dissector", "data" },
+                                                                  { "timeoutMs", 100 },
+                                                                  { "resultLimitKiB", 4096 } } } } } } ) );
+    // A route without one keeps none: the request's value applies.
+    REQUIRE( settings.setConfiguration( route( {} ) ) );
+    CHECK_FALSE( saved().contains( "timeoutMs" ) );
+    CHECK_FALSE( saved().contains( "resultLimitKiB" ) );
+    const QList<QVariantMap> invalid{
+        { { "timeoutMs", 99 } },        { { "timeoutMs", 10001 } },
+        { { "timeoutMs", 2500.5 } },    { { "timeoutMs", "5000" } },
+        { { "timeoutMs", true } },      { { "resultLimitKiB", 127 } },
+        { { "resultLimitKiB", 4097 } }, { { "resultLimitKiB", QVariantList{} } } };
+    for ( const auto& budget : invalid ) {
+        INFO( QJsonDocument::fromVariant( budget ).toJson( QJsonDocument::Compact ).toStdString() );
+        QString error;
+        CHECK_FALSE( settings.check( route( budget ), &error ) );
+        CHECK( error == "invalid_route_budget" );
+    }
+    // The saved route is untouched by the refused ones.
+    CHECK_FALSE( saved().contains( "timeoutMs" ) );
+}
+
+TEST_CASE( "A route's budget applies to its previews unless the request sets one",
+           "[previewdecoder][issue291]" )
+{
+    FixtureEngine engine(
+        { { "previewRoutes",
+            QVariantMap{ { "Mapped carrier", QVariantMap{ { "dissector", "synthetic" },
+                                                          { "timeoutMs", 6000 },
+                                                          { "resultLimitKiB", 2048 } } } } },
+          { "protocolRoutes",
+            QVariantMap{ { "EHCI", QVariantMap{ { "dissector", "synthetic" },
+                                                { "inputEncoding", "utf8" } } } } } } );
+    auto request = directRequest( "AB", "" );
+    request.decoder = "auto";
+    request.dissector.clear();
+    request.definitions = MappedCarrierDefinitions;
+    request.timeoutMs = 3000;
+    const auto run = [ &request ]( const char* mode ) {
+        qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", mode );
+        QObject channel;
+        request.sessionOwner = &channel;
+        const auto result = PreviewService::evaluateAndWait( request );
+        INFO( QJsonDocument::fromVariant( result ).toJson( QJsonDocument::Compact ).toStdString() );
+        CHECK( result.value( "backend" ) == "tshark_lua" );
+        return result;
+    };
+
+    SECTION( "the route's own" )
+    {
+        auto result = run( "budget" );
+        auto budget = result.value( "budget" ).toMap();
+        CHECK( budget.value( "timeoutMs" ) == 6000 );
+        CHECK( budget.value( "source" ) == "route" );
+        CHECK( budget.value( "route" ) == "preview:Mapped carrier" );
+        // The worker gets the route's budget less the selection, not the request's 3000 less it
+        // (the selection's own time varies with the machine's load).
+        const auto forwarded = firstValue( result ).toInt();
+        CHECK( forwarded <= 6000 );
+        CHECK( forwarded + result.value( "elapsedMs" ).toLongLong() >= 6000 );
+        result = run( "result_limit" );
+        budget = result.value( "budget" ).toMap();
+        CHECK( budget.value( "resultLimitKiB" ) == 2048 );
+        CHECK( budget.value( "resultLimitSource" ) == "route" );
+        CHECK( firstValue( result ) == "2097152" );
+    }
+    SECTION( "a value the request sets wins" )
+    {
+        request.timeoutMs = 4000;
+        request.timeoutFixed = true;
+        request.resultLimitKiB = 512;
+        request.resultLimitFixed = true;
+        auto result = run( "budget" );
+        const auto budget = result.value( "budget" ).toMap();
+        CHECK( budget.value( "timeoutMs" ) == 4000 );
+        CHECK( budget.value( "source" ) == "request" );
+        CHECK( firstValue( result ).toInt() <= 4000 );
+        result = run( "result_limit" );
+        CHECK( firstValue( result ) == "524288" );
+    }
+    SECTION( "the previewer's remembered value comes before the route's" )
+    {
+        request.rememberedBudgets
+            = { { "preview:Mapped carrier", QVariantMap{ { "timeoutMs", 5000 } } },
+                // Another route's remembered value does not apply here.
+                { "protocol:EHCI", QVariantMap{ { "timeoutMs", 9000 } } } };
+        const auto result = run( "budget" );
+        const auto budget = result.value( "budget" ).toMap();
+        CHECK( budget.value( "timeoutMs" ) == 5000 );
+        CHECK( budget.value( "source" ) == "remembered" );
+        // The result limit was not remembered: the route's applies.
+        CHECK( budget.value( "resultLimitKiB" ) == 2048 );
+        CHECK( budget.value( "resultLimitSource" ) == "route" );
+        const auto forwarded = firstValue( result ).toInt();
+        CHECK( forwarded <= 5000 );
+        CHECK( forwarded + result.value( "elapsedMs" ).toLongLong() >= 5000 );
+    }
+    SECTION( "a route without one takes the request's" )
+    {
+        // The assembled protocol's route comes first and sets no budget.
+        request.assemblyProtocol = "EHCI";
+        const auto result = run( "budget" );
+        const auto budget = result.value( "budget" ).toMap();
+        CHECK( budget.value( "timeoutMs" ) == 3000 );
+        CHECK( budget.value( "source" ) == "default" );
+        CHECK( budget.value( "resultLimitKiB" ) == 1024 );
+        CHECK( budget.value( "route" ) == "protocol:EHCI" );
+        CHECK( firstValue( result ).toInt() <= 3000 );
+    }
+}

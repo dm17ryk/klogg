@@ -423,10 +423,13 @@ private:
             "  preview_message [--analysis-json <json> | --json-file <request.json>] [--source "
             "<focused|tab:<id>|file:<path>> | tab selector]\n"
             "    Preview options: decoder (auto/json/tshark), dissector, inputEncoding "
-            "(utf8/hex/base64), timeoutMs (100..10000), resultLimitKiB (128..4096).\n"
+            "(utf8/hex/base64), timeoutMs (100..10000), resultLimitKiB (128..4096); without them "
+            "the route's own apply.\n"
             "  get_preview_decoder [window selector]\n"
             "  set_preview_decoder [--analysis-json <config> | --json-file <config.json>] [window "
             "selector]\n"
+            "    A preview or protocol route may set its own timeoutMs (100..10000) and "
+            "resultLimitKiB (128..4096).\n"
             "  show_preview_decoder_settings [window selector]\n"
             "  get_analysis_job --job-id <id> [tab selector]\n"
             "  value_counts [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
@@ -456,6 +459,11 @@ private:
             "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"
             "  ai_cancel [--analysis-json <json> | --json-file <request.json>]  (id: a running "
             "ask)\n"
+            "  ai_detect_local [--analysis-json <json> | --json-file <request.json>]\n"
+            "    Local setup help: finds colibri, llama.cpp llama-server, Ollama and LM Studio on "
+            "127.0.0.1 (default ports and the configured address) with the models they serve, and "
+            "recommends models for this PC. The first call starts a detection; repeat until state "
+            "is done. refresh true starts a new one.\n"
             "  start_comm [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  play_comm  [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  pause_comm [--tab-id <id> | --window-index <n> --tab-index <n>] [--wait "
@@ -2386,9 +2394,11 @@ private:
         case CommanderAction::SetRegexLab:
         case CommanderAction::AiAsk:
         case CommanderAction::AiHistory:
-        case CommanderAction::AiCancel: {
-            // ai_history takes no JSON for the whole list.
-            if ( *action == CommanderAction::AiHistory && !parser.isSet( "analysis-json" )
+        case CommanderAction::AiCancel:
+        case CommanderAction::AiDetectLocal: {
+            // ai_history takes no JSON for the whole list, ai_detect_local none for a first run.
+            if ( ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal )
+                 && !parser.isSet( "analysis-json" )
                  && !parser.isSet( jsonFileOption ) ) {
                 break;
             }

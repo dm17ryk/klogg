@@ -31,6 +31,11 @@ class PreviewMessageTab : public QWidget {
     void refreshPreviewList();
     QString title() const;
     QVariantMap result() const { return result_; }
+    // #291: the budgets the previewer remembers by route (route key -> {timeoutMs, resultLimitKiB,
+    // used}), kept in the application settings across restarts, and adds or updates one.
+    static QVariantMap rememberedBudgets();
+    static void rememberBudget( const QString& route, const QVariantMap& budget );
+    static void setRememberedBudgets( const QVariantMap& budgets );
 
   Q_SIGNALS:
     void titleChanged( const QString& title );
@@ -45,6 +50,7 @@ class PreviewMessageTab : public QWidget {
     void cancelEvaluation();
     void invalidateEvaluation();
     void presentResult( const QVariantMap& result );
+    void applyBudget( const QVariantMap& budget );
     void showMessage( const QString& message );
     void updateTitle( const QString& typeLabel );
     QString makeSnippet() const;
@@ -66,6 +72,10 @@ class PreviewMessageTab : public QWidget {
     QLineEdit* dissector_ = nullptr;
     QSpinBox* timeout_ = nullptr;
     QSpinBox* resultLimit_ = nullptr;
+    // #291: whether the user set the timeout / result limit since the last result: the next run
+    // uses them as they are and remembers them for the route it resolves to.
+    bool timeoutTouched_ = false;
+    bool resultLimitTouched_ = false;
     QLabel* status_ = nullptr;
     QPushButton* run_ = nullptr;
     QPushButton* cancel_ = nullptr;

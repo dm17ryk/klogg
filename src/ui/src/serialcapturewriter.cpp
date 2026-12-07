@@ -160,6 +160,7 @@ void SerialCaptureWorker::submitWriteOffer( SerialWriteEnvelopePtr envelope, boo
     if ( txRequestId_.isEmpty() ) {
         txRequestId_ = id;
         txSensitive_ = sensitive;
+        txPrivate_ = envelope->manual;
         txRedactionLogged_ = false;
     }
     QPointer<SerialCaptureWorker> guard( this );
@@ -209,6 +210,7 @@ void SerialCaptureWorker::finalizeWritePresentation( const WriteEpoch& epoch, co
         return;
     txRequestId_.clear();
     txSensitive_ = false;
+    txPrivate_ = false;
     txRedactionLogged_ = false;
     qCDebug( serialCaptureWriterLog, "Finalized logical TX presentation generation=%llu",
              static_cast<unsigned long long>( epoch.generation ) );
@@ -219,6 +221,12 @@ void SerialCaptureWorker::captureWrittenPrefix( const QByteArray& bytes, const Q
          || !isCurrentEpoch( writeContext_->epoch.generation, false ) || !loggingEnabled_
          || !settings_.logTransmits || !file_.isOpen() ) {
         qCDebug( serialCaptureWriterLog, "TX capture skipped bytes=%lld",
+                 static_cast<long long>( bytes.size() ) );
+        return;
+    }
+    if ( txPrivate_ ) {
+        // UT03a: typed input leaves no TX line, not even a redacted marker.
+        qCDebug( serialCaptureWriterLog, "TX capture private bytes=%lld",
                  static_cast<long long>( bytes.size() ) );
         return;
     }

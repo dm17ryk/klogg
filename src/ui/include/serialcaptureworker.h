@@ -114,6 +114,7 @@ private:
 #endif
     QString txRequestId_;
     bool txSensitive_ = false;
+    bool txPrivate_ = false;
     bool txSegmentOpen_ = false;
     bool txEndsInNewline_ = true;
     bool txRedactionLogged_ = false;

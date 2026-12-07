@@ -70,6 +70,16 @@ public:
     static constexpr int ProfilePythonLimit = 64;
     static constexpr int PreviewRouteLimit = 128;
     static constexpr int ProtocolRouteLimit = 32;
+    // #291: a route's own budget, optional: its `timeoutMs` and `resultLimitKiB` take the bounds of
+    // a request's (PreviewService::evaluate). Without one, the request's value applies.
+    static constexpr int RouteTimeoutMinMs = 100;
+    static constexpr int RouteTimeoutMaxMs = 10000;
+    static constexpr int RouteResultLimitMinKiB = 128;
+    static constexpr int RouteResultLimitMaxKiB = 4096;
+    // The route keys that hold a budget, and whether `value` is a valid one for `key` (an integer,
+    // or a JSON number with no fraction, within the bounds above).
+    static bool isRouteBudgetKey( const QString& key );
+    static bool isRouteBudget( const QString& key, const QVariant& value );
 
     static PreviewDecoderSettings& instance();
     // Whether `value` can be a route's named dissector or the default one: a letter, then up to

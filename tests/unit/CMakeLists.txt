@@ -14,6 +14,7 @@ add_executable(cilogg_tests
     actionsconfig_test.cpp
     ai_provider_test.cpp
     ai_ask_test.cpp
+    ai_local_setup_test.cpp
     analysissource_test.cpp
     analysisruns_test.cpp
     actionparametersdialog_test.cpp
@@ -69,6 +70,7 @@ add_executable(cilogg_tests
     streamsession_actions_test.cpp
     streamsession_owner_test.cpp
     streamsession_terminal_test.cpp
+    streamsession_terminal_input_test.cpp
     terminalcommands_test.cpp
     sessioninfo_test.cpp
     singleinstance_test.cpp

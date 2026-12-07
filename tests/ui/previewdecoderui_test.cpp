@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QCoreApplication>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -631,4 +632,161 @@ TEST_CASE( "The preview pane shows Lua display text and the whole Name, Value an
     // Pos and Size are short numbers: their tooltip is the attributes alone.
     CHECK( status->toolTip( 3 ).startsWith( "<pre>" ) );
     CHECK( status->toolTip( 4 ).startsWith( "<pre>" ) );
+}
+
+TEST_CASE( "The previewer uses a route's budget and remembers the one set for the route",
+           "[ui][previewdecoderui][issue291]" )
+{
+    RestoreDecoder restore;
+    RestorePreviews definitions;
+    struct RestoreState {
+        QByteArray python = qgetenv( "CILOGG_SCRIPT_PYTHON" ),
+                   mode = qgetenv( "CILOGG_PREVIEW_FIXTURE_MODE" ),
+                   pid = qgetenv( "CILOGG_PREVIEW_FIXTURE_PID" );
+        QVariantMap remembered = PreviewMessageTab::rememberedBudgets();
+        ~RestoreState()
+        {
+            PreviewMessageTab::setRememberedBudgets( remembered );
+            for ( const auto& item : { qMakePair( "CILOGG_SCRIPT_PYTHON", python ),
+                                       qMakePair( "CILOGG_PREVIEW_FIXTURE_MODE", mode ),
+                                       qMakePair( "CILOGG_PREVIEW_FIXTURE_PID", pid ) } ) {
+                if ( item.second.isNull() )
+                    qunsetenv( item.first );
+                else
+                    qputenv( item.first, item.second );
+            }
+        }
+    } state;
+    PreviewMessageTab::setRememberedBudgets( {} );
+    qputenv( "CILOGG_SCRIPT_PYTHON", QByteArray( PREVIEW_DECODER_FIXTURE_PATH ) );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_MODE", "budget" );
+    qputenv( "CILOGG_PREVIEW_FIXTURE_PID",
+             QByteArray::number( QCoreApplication::applicationPid() ) );
+    PreviewManager::instance().clearAll();
+    REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+        { { "enabled", true },
+          { "tshark", QCoreApplication::applicationFilePath() },
+          { "text2pcap", QCoreApplication::applicationFilePath() },
+          { "protocolRoutes",
+            QVariantMap{ { "EHCI", QVariantMap{ { "dissector", "data" },
+                                                { "inputEncoding", "hex" },
+                                                { "timeoutMs", 7000 } } } } } } ) );
+    PreparedPreview prepared;
+    prepared.text = "01020304";
+    prepared.assembly = { { "protocol", "EHCI" }, { "state", "complete" } };
+    const auto runIn = []( PreviewMessageTab& tab ) {
+        tab.findChild<QPushButton*>( "previewRun" )->click();
+        REQUIRE( QTest::qWaitFor( [ & ] { return !tab.result().isEmpty(); }, 15000 ) );
+        INFO( QJsonDocument::fromVariant( tab.result() )
+                  .toJson( QJsonDocument::Compact )
+                  .toStdString() );
+        REQUIRE( tab.result().value( "backend" ) == "tshark_lua" );
+        return tab.result();
+    };
+    const auto forwarded = []( const QVariantMap& result ) {
+        return result.value( "fields" )
+            .toList()
+            .value( 0 )
+            .toMap()
+            .value( "columns" )
+            .toList()
+            .value( 1 )
+            .toInt();
+    };
+    {
+        PreviewMessageTab tab( prepared, "Auto", 1 );
+        auto* timeout = tab.findChild<QSpinBox*>( "previewTimeoutMs" );
+        REQUIRE( timeout );
+        // Untouched, the route's timeout applies, and the spin box shows it.
+        auto result = runIn( tab );
+        CHECK( result.value( "budget" ).toMap().value( "source" ) == "route" );
+        // The route's budget less the selection reaches the worker (not 3000 less it).
+        CHECK( forwarded( result ) <= 7000 );
+        CHECK( forwarded( result ) + result.value( "elapsedMs" ).toLongLong() >= 7000 );
+        CHECK( timeout->value() == 7000 );
+        CHECK( PreviewMessageTab::rememberedBudgets().isEmpty() );
+        // A value the user sets is used as it is and remembered for the route.
+        timeout->setValue( 5000 );
+        result = runIn( tab );
+        CHECK( result.value( "budget" ).toMap().value( "source" ) == "request" );
+        CHECK( forwarded( result ) <= 5000 );
+        CHECK( PreviewMessageTab::rememberedBudgets()
+                   .value( "protocol:EHCI" )
+                   .toMap()
+                   .value( "timeoutMs" )
+               == 5000 );
+    }
+    // A new previewer (as after a restart: the value is in the settings) starts the route from it.
+    PreviewMessageTab again( prepared, "Auto", 2 );
+    auto* timeout = again.findChild<QSpinBox*>( "previewTimeoutMs" );
+    REQUIRE( timeout );
+    const auto result = runIn( again );
+    CHECK( result.value( "budget" ).toMap().value( "source" ) == "remembered" );
+    CHECK( result.value( "budget" ).toMap().value( "timeoutMs" ) == 5000 );
+    CHECK( forwarded( result ) <= 5000 );
+    CHECK( forwarded( result ) + result.value( "elapsedMs" ).toLongLong() >= 5000 );
+    CHECK( timeout->value() == 5000 );
+}
+
+TEST_CASE( "Route budgets are edited in their own columns and checked on Apply",
+           "[ui][previewdecoderui][issue291]" )
+{
+    RestoreDecoder restore;
+    REQUIRE( PreviewDecoderSettings::instance().setConfiguration(
+        { { "previewRoutes", QVariantMap{ { "Carrier", QVariantMap{ { "dissector", "data" } } } } },
+          { "protocolRoutes",
+            QVariantMap{ { "EHCI", QVariantMap{ { "dissector", "data" },
+                                                { "timeoutMs", 8000 } } } } } } ) );
+    const auto header = []( QTableWidget* table, int column ) {
+        return table->horizontalHeaderItem( column )->text();
+    };
+    {
+        PreviewDecoderSettingsDialog dialog;
+        auto* previews = dialog.findChild<QTableWidget*>( "decoderPreviewRoutes" );
+        auto* protocols = dialog.findChild<QTableWidget*>( "decoderProtocolRoutes" );
+        auto* status = dialog.findChild<QLabel*>( "decoderValidationError" );
+        auto* buttons = dialog.findChild<QDialogButtonBox*>();
+        REQUIRE( previews );
+        REQUIRE( protocols );
+        REQUIRE( status );
+        REQUIRE( buttons );
+        REQUIRE( previews->columnCount() == 5 );
+        REQUIRE( protocols->columnCount() == 6 );
+        CHECK( header( previews, 3 ) == "Timeout (ms)" );
+        CHECK( header( previews, 4 ) == "Max size (KiB)" );
+        CHECK( header( protocols, 4 ) == "Timeout (ms)" );
+        CHECK( header( protocols, 5 ) == "Max size (KiB)" );
+        // The saved budget is shown; an empty cell is the default.
+        CHECK( protocols->item( 0, 4 )->text() == "8000" );
+        CHECK( protocols->item( 0, 5 )->text().isEmpty() );
+        CHECK( previews->item( 0, 3 )->text().isEmpty() );
+        // A value out of range is refused with a message, and nothing is saved.
+        previews->item( 0, 3 )->setText( "50" );
+        buttons->button( QDialogButtonBox::Apply )->click();
+        CHECK( status->text().contains( "Route Carrier: Timeout (ms) must be 100 to 10000" ) );
+        CHECK_FALSE( PreviewDecoderSettings::instance()
+                         .configuration()
+                         .value( "previewRoutes" )
+                         .toMap()
+                         .value( "Carrier" )
+                         .toMap()
+                         .contains( "timeoutMs" ) );
+        previews->item( 0, 3 )->setText( "6000" );
+        previews->item( 0, 4 )->setText( "2048" );
+        protocols->item( 0, 4 )->setText( "" );
+        buttons->button( QDialogButtonBox::Apply )->click();
+        CHECK( status->text() == "Settings applied." );
+    }
+    const auto saved = PreviewDecoderSettings::instance().configuration();
+    const auto carrier = saved.value( "previewRoutes" ).toMap().value( "Carrier" ).toMap();
+    CHECK( carrier.value( "timeoutMs" ) == 6000 );
+    CHECK( carrier.value( "resultLimitKiB" ) == 2048 );
+    CHECK_FALSE(
+        saved.value( "protocolRoutes" ).toMap().value( "EHCI" ).toMap().contains( "timeoutMs" ) );
+    // Opened again, the dialog shows what was saved.
+    PreviewDecoderSettingsDialog reopened;
+    auto* reopenedPreviews = reopened.findChild<QTableWidget*>( "decoderPreviewRoutes" );
+    REQUIRE( reopenedPreviews );
+    CHECK( reopenedPreviews->item( 0, 3 )->text() == "6000" );
+    CHECK( reopenedPreviews->item( 0, 4 )->text() == "2048" );
 }

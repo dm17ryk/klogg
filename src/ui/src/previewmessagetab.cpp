@@ -7,7 +7,9 @@
 #include <QSpinBox>
 #include <QPushButton>
 #include <QProcess>
+#include <QDateTime>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <memory>
 
 #include <QComboBox>
@@ -28,10 +30,15 @@
 #include <limits>
 
 #include "log.h"
+#include "persistentinfo.h"
 #include "previewdecodeutils.h"
 #include "previewmanager.h"
 
 namespace {
+// #291: where the previewer keeps its budgets by route (route key -> {timeoutMs, resultLimitKiB}),
+// as JSON; at most RememberedRouteLimit routes, the last used kept.
+const char* const RememberedBudgetsKey = "previewer/routeBudgets";
+constexpr int RememberedRouteLimit = 256;
 constexpr int SnippetLimit = 60;
 constexpr int ColumnField = 0;
 constexpr int ColumnValue = 1;
@@ -1613,10 +1620,16 @@ void PreviewMessageTab::buildUi()
     connect( dissector_, &QLineEdit::textChanged, this, [ this ] { invalidateEvaluation(); } );
     connect( inputEncoding_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
              [ this ] { invalidateEvaluation(); } );
-    connect( timeout_, QOverload<int>::of( &QSpinBox::valueChanged ), this,
-             [ this ] { invalidateEvaluation(); } );
-    connect( resultLimit_, QOverload<int>::of( &QSpinBox::valueChanged ), this,
-             [ this ] { invalidateEvaluation(); } );
+    // #291: a value the user sets is used as it is, and remembered for the route (a result shows
+    // the route's budget with the signals blocked, so only the user's changes come here).
+    connect( timeout_, QOverload<int>::of( &QSpinBox::valueChanged ), this, [ this ] {
+        timeoutTouched_ = true;
+        invalidateEvaluation();
+    } );
+    connect( resultLimit_, QOverload<int>::of( &QSpinBox::valueChanged ), this, [ this ] {
+        resultLimitTouched_ = true;
+        invalidateEvaluation();
+    } );
     connect( run_, &QPushButton::clicked, this,
              [ this ] { renderPreview( previewTypeCombo_->currentData().toString() ); } );
     connect( cancel_, &QPushButton::clicked, this, &PreviewMessageTab::cancelEvaluation );
@@ -1772,8 +1785,14 @@ void PreviewMessageTab::renderPreview( const QString& previewName )
     request.decoder = mode;
     request.assemblyProtocol = prepared_.assembly.value( "protocol" ).toString();
     request.sessionOwner = this;
-    request.timeoutMs = timeout_->value();
-    request.resultLimitKiB = resultLimit_->value();
+    // #291: the user's values as they are; otherwise the route's budget, remembered or its own, or
+    // the request's defaults (not what the boxes show from the last route's run).
+    const PreviewEvaluationRequest defaults;
+    request.timeoutMs = timeoutTouched_ ? timeout_->value() : defaults.timeoutMs;
+    request.resultLimitKiB = resultLimitTouched_ ? resultLimit_->value() : defaults.resultLimitKiB;
+    request.timeoutFixed = timeoutTouched_;
+    request.resultLimitFixed = resultLimitTouched_;
+    request.rememberedBudgets = rememberedBudgets();
     if ( mode == "tshark" ) {
         request.dissector = dissector_->text();
         request.inputEncoding = inputEncoding_->currentData().toString();
@@ -1790,6 +1809,7 @@ void PreviewMessageTab::renderPreview( const QString& previewName )
                 return;
             }
             process_.clear();
+            applyBudget( result.value( "budget" ).toMap() );
             result[ "assembly" ] = prepared_.assembly;
             result[ "source" ] = prepared_.source;
             result[ "requestRevision" ] = QString::number( revision );
@@ -1797,6 +1817,78 @@ void PreviewMessageTab::renderPreview( const QString& previewName )
         } );
     if ( revision == revision_ && result_.isEmpty() )
         process_ = token;
+}
+
+QVariantMap PreviewMessageTab::rememberedBudgets()
+{
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    const auto document
+        = QJsonDocument::fromJson( settings.value( RememberedBudgetsKey ).toByteArray() );
+    return document.isObject() ? document.object().toVariantMap() : QVariantMap{};
+}
+
+void PreviewMessageTab::rememberBudget( const QString& route, const QVariantMap& budget )
+{
+    if ( route.isEmpty() )
+        return;
+    auto remembered = rememberedBudgets();
+    auto entry = remembered.value( route ).toMap();
+    for ( auto item = budget.cbegin(); item != budget.cend(); ++item )
+        entry[ item.key() ] = item.value();
+    entry[ "used" ] = QDateTime::currentMSecsSinceEpoch();
+    remembered[ route ] = entry;
+    // The least recently used routes go first when there are too many.
+    while ( remembered.size() > RememberedRouteLimit ) {
+        auto oldest = remembered.begin();
+        for ( auto item = remembered.begin(); item != remembered.end(); ++item )
+            if ( item.value().toMap().value( "used" ).toLongLong()
+                 < oldest.value().toMap().value( "used" ).toLongLong() )
+                oldest = item;
+        remembered.erase( oldest );
+    }
+    setRememberedBudgets( remembered );
+}
+
+void PreviewMessageTab::setRememberedBudgets( const QVariantMap& budgets )
+{
+    auto& settings = PersistentInfo::getSettings( app_settings{} );
+    if ( budgets.isEmpty() )
+        settings.remove( RememberedBudgetsKey );
+    else
+        settings.setValue( RememberedBudgetsKey,
+                           QJsonDocument( QJsonObject::fromVariantMap( budgets ) )
+                               .toJson( QJsonDocument::Compact ) );
+}
+
+// #291: a result's budget: the values the user set are remembered for its route, and the spin
+// boxes show what applied, so the next run of the same route starts from it.
+void PreviewMessageTab::applyBudget( const QVariantMap& budget )
+{
+    if ( budget.isEmpty() )
+        return;
+    const auto route = budget.value( "route" ).toString();
+    if ( !route.isEmpty() && ( timeoutTouched_ || resultLimitTouched_ ) ) {
+        QVariantMap values;
+        if ( timeoutTouched_ )
+            values[ "timeoutMs" ] = timeout_->value();
+        if ( resultLimitTouched_ )
+            values[ "resultLimitKiB" ] = resultLimit_->value();
+        rememberBudget( route, values );
+        timeoutTouched_ = false;
+        resultLimitTouched_ = false;
+    }
+    const QSignalBlocker timeoutBlocker( timeout_ );
+    const QSignalBlocker limitBlocker( resultLimit_ );
+    if ( !timeoutTouched_ && budget.contains( "timeoutMs" ) )
+        timeout_->setValue( budget.value( "timeoutMs" ).toInt() );
+    if ( !resultLimitTouched_ && budget.contains( "resultLimitKiB" ) )
+        resultLimit_->setValue( budget.value( "resultLimitKiB" ).toInt() );
+    const auto source = budget.value( "source" ).toString();
+    timeout_->setToolTip(
+        source == QLatin1String( "route" )        ? tr( "From the route's Timeout (ms) in the decoder settings" )
+        : source == QLatin1String( "remembered" ) ? tr( "The value you last set for this route" )
+        : source == QLatin1String( "request" )    ? tr( "The value you set" )
+                                                   : tr( "The default timeout" ) );
 }
 
 void PreviewMessageTab::presentResult( const QVariantMap& result )
