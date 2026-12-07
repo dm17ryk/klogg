@@ -551,5 +551,15 @@ operations keep their reason-only errors). Codes:
 `invalid_page_size`, `invalid_cursor`,
 `stale_cursor`, plus the F01g page and reference codes.
 
-F01h2 wires `describe_dataset` and the typed `get_analysis_results` to the
-Commander CLI and the native MCP with the same envelopes (direct/CLI/MCP parity).
+Commander, the CLI, the native MCP and the Python client carry both operations
+unchanged (F01h2): Commander forwards the request map whole to
+`executeAnalysisOperation`, the CLI takes a typed request only whole as
+`--analysis-json` / `--json-file` (the selection and the cursor are objects; the
+JSON is never merged with `--job-id`, `--cursor` or `--page-size`), MCP spools its
+`analysis_json` object into that file, and the Python client maps `dataset` and
+an object `cursor` into the request. `tests/mcp/analysis_parity.py` (workbench
+task G03) checks that for one job each request gives the same JSON through the
+CLI and MCP (canonical form: sorted keys, no spacing; integers and floats
+distinct), success or typed error. A cursor issued through one transport pages
+through the other, and the concatenated pages equal the single page. The direct
+results are covered by `tests/ui/analysiscommands_test.cpp`.

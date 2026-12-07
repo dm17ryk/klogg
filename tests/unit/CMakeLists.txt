@@ -128,11 +128,15 @@ set_target_properties(
 # three carry the label cilogg_unit (ctest -L cilogg_unit) (Sourcery review of #241).
 # #307: the crash-fixture cases ([crashdumps]) wait on real and deliberately stalled dumps; with them
 # the rest took over 180 s on Windows x64 (157 s before them), so they are a fourth entry.
+# #329: the rest reached the budget again on Windows x64 (176-180 s); the preview decoder cases
+# ([previewdecoder]: cold TShark starts, worker deadlines and restarts) take about a third of it,
+# so they are a fifth entry.
 set(CILOGG_UNIT_TEST_GROUPS
   "cilogg_tests_plugins|~[.][plugins]"
   "cilogg_tests_packs_bridges|~[.]~[plugins][E13],~[.]~[plugins][E15],~[.]~[plugins][E16],~[.]~[plugins][E17]"
   "cilogg_tests_crashdumps|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17][crashdumps]"
-  "cilogg_tests_other|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17]~[crashdumps]")
+  "cilogg_tests_previewdecoder|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17]~[crashdumps][previewdecoder]"
+  "cilogg_tests_other|~[.]~[plugins]~[E13]~[E15]~[E16]~[E17]~[crashdumps]~[previewdecoder]")
 foreach(group IN LISTS CILOGG_UNIT_TEST_GROUPS)
   string(FIND "${group}" "|" separator)
   string(SUBSTRING "${group}" 0 ${separator} name)

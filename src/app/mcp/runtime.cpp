@@ -192,6 +192,7 @@ public:
                                    || action.endsWith( "_value_count" )
                                    || action.endsWith( "_analysis_job" )
                                    || action == "get_analysis_results"
+                                   || action == "describe_dataset"
                                    || action.endsWith( "_regex_lab" )
                                    || action == "apply_regex_lab_pattern"
                                    || action.startsWith( "ai_" );
