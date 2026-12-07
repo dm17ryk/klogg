@@ -155,6 +155,23 @@ def exercise(cli, command, _finish, _rows, _normalized, catalog, artifacts):
     invalid["inputEncoding"] = "invalid"
     pair("set_preview_decoder", invalid, success=False)
     assert pair("get_preview_decoder")[0] == current
+    # #291: a route's own budget is saved, applies to a request that sets none, and gives way to
+    # one that does; a value out of its range is refused.
+    budgeted = copy.deepcopy(config)
+    budgeted["previewRoutes"]["Mapped carrier"].update(timeoutMs=9000, resultLimitKiB=2048)
+    pair("set_preview_decoder", budgeted)
+    route = pair("get_preview_decoder")[0]["configuration"]["previewRoutes"]["Mapped carrier"]
+    assert route["timeoutMs"] == 9000 and route["resultLimitKiB"] == 2048, route
+    unset = {key: value for key, value in request.items() if key != "timeoutMs"}
+    budget = pair("preview_message", unset)[0]["budget"]
+    assert budget["timeoutMs"] == 9000 and budget["source"] == "route", budget
+    assert budget["resultLimitKiB"] == 2048 and budget["route"] == "preview:Mapped carrier", budget
+    budget = pair("preview_message", dict(unset, timeoutMs=4000))[0]["budget"]
+    assert budget["timeoutMs"] == 4000 and budget["source"] == "request", budget
+    out_of_range = copy.deepcopy(budgeted)
+    out_of_range["previewRoutes"]["Mapped carrier"]["timeoutMs"] = 99
+    refused = pair("set_preview_decoder", out_of_range, success=False)[0]
+    assert refused.get("reason") == "invalid_route_budget", refused
     disabled = copy.deepcopy(config)
     disabled["enabled"] = False
     pair("set_preview_decoder", disabled)

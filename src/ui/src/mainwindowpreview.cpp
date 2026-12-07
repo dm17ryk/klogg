@@ -136,8 +136,11 @@ CommanderResult MainWindow::commanderPreview( const CommanderRequest& request )
         PreviewEvaluationRequest evaluation;
         evaluation.text = prepared.text;
         evaluation.previewName = args.value( "previewName" ).toString();
+        // #291: a value the caller gives is the request's; without one the route's applies.
         evaluation.timeoutMs = timeoutMs;
+        evaluation.timeoutFixed = args.contains( "timeoutMs" );
         evaluation.resultLimitKiB = resultLimitKiB;
+        evaluation.resultLimitFixed = args.contains( "resultLimitKiB" );
         evaluation.decoder = decoder;
         evaluation.dissector = dissector;
         evaluation.inputEncoding = inputEncoding;

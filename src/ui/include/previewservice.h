@@ -15,7 +15,11 @@ struct PreviewEvaluationRequest {
     QString text;
     QString previewName;
     QByteArray definitions;
+    // The request's budget. #291: unless the caller fixed it (`timeoutFixed`), the route the
+    // request resolves to may set its own (`timeoutMs` of a preview or protocol route), and this
+    // one applies when it does not.
     int timeoutMs = 3000;
+    bool timeoutFixed = false;
     // Set by the native caller; never accepted from a Commander/MCP request.
     QString executable;
     QString decoder = "auto";
@@ -23,7 +27,12 @@ struct PreviewEvaluationRequest {
     QString inputEncoding;
     QString assemblyProtocol;
     // The largest TShark/Lua result body this request accepts, in KiB (#183): 128 to 4096.
+    // #291: the same for the result limit and a route's `resultLimitKiB`.
     int resultLimitKiB = 1024;
+    bool resultLimitFixed = false;
+    // #291: the previewer's remembered budgets, by route key (PreviewService::routeKey: route key
+    // -> {timeoutMs, resultLimitKiB}): before the route's own, after a fixed one.
+    QVariantMap rememberedBudgets;
     QObject* sessionOwner = nullptr;
 };
 
@@ -39,6 +48,11 @@ public:
     // The definitions evaluation uses: the user's previews and the enabled packs' previews
     // (PreviewManager::effective()). Empty when they exceed the service's limits.
     static QByteArray definitions();
+    // #291: the key of the route a result was decoded through, as its `budget.route` gives it:
+    // "protocol:<assembly protocol>" for an assembly protocol route, "preview:<preview name>" for
+    // a preview's (also one only the default dissector decodes). A result with no route has an
+    // empty one.
+    static QString routeKey( const QString& protocol, const QString& previewName );
     // The same serialization and limits for any set of previews and blocks: 128 previews, 4,096
     // blocks, the text, entry and depth bounds and 1 MiB. Empty when a limit is exceeded.
     static QByteArray definitionsFor( const QVector<PreviewDefinition>& previews,
