@@ -369,7 +369,10 @@ TEST_CASE( "Only the newest crash records are kept", "[diagnostics]" )
                            "notes.txt" } );
 }
 
-TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)", "[diagnostics]" )
+// [crashdumps]: each case crashes the fixture and waits on its real dump (#307); with the #317
+// worker-thread overflow case the rest of the suite reached ctest's 180 s on Windows x64.
+TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)",
+           "[diagnostics][crashdumps]" )
 {
     struct Case {
         const char* mode;
