@@ -1,12 +1,16 @@
 """Readiness retries stay inside the existing host-startup deadline."""
 
 import subprocess
-import unittest
+import sys
 import tempfile
+import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import analysis_parity
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fake_time import SleepingThread, fake_time  # noqa: E402
 
 
 class StartupTests(unittest.TestCase):
@@ -25,7 +29,7 @@ class StartupTests(unittest.TestCase):
                 log.write_text("diagnostic\n", encoding="utf-8")
             self.assertEqual(source.read_text(encoding="utf-8"), "fixture\n")
 
-    def check(self, outcomes, budget=40, exited=False):
+    def check(self, outcomes, budget=40, exited=False, during=None):
         self.assertTrue(callable(getattr(analysis_parity, "wait_for_commander", None)))
         now = [0.0]
         budgets = []
@@ -44,20 +48,30 @@ class StartupTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(arguments, kwargs["timeout"])
             return subprocess.CompletedProcess(arguments, result, b"{}", b"not ready")
 
+        # Only this thread sees the fake time: a thread an earlier test left polling with
+        # time.sleep advanced it (10.15 s for a 10 s probe, #312).
         with (
             patch.object(analysis_parity.subprocess, "run", side_effect=probe),
-            patch.object(analysis_parity.time, "monotonic", side_effect=lambda: now[0]),
-            patch.object(
-                analysis_parity.time,
-                "sleep",
-                side_effect=lambda delay: now.__setitem__(0, now[0] + delay),
+            fake_time(
+                monotonic=lambda: now[0],
+                sleep=lambda delay: now.__setitem__(0, now[0] + delay),
             ),
         ):
+            if during:
+                during()
             analysis_parity.wait_for_commander(Path("fixture.exe"), {}, host, budget)
-        return budgets, now[0]
+            elapsed = now[0]
+        return budgets, elapsed
 
     def test_timed_out_probe_can_recover_without_restarting_the_host(self):
         budgets, elapsed = self.check(["timeout", 0])
+        self.assertEqual(budgets, [10, 10])
+        self.assertEqual(elapsed, 10)
+
+    def test_other_threads_sleeping_do_not_advance_the_fake_clock(self):
+        # #312: a thread sleeping while the clock is patched must not move it.
+        with SleepingThread() as other:
+            budgets, elapsed = self.check(["timeout", 0], during=other.sleep_twice)
         self.assertEqual(budgets, [10, 10])
         self.assertEqual(elapsed, 10)
 

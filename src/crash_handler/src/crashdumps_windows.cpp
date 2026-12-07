@@ -38,6 +38,8 @@ wchar_t lastRecord[ PathCapacity ] = {};
 thread_local ThrowSite windowsThrow;
 constexpr DWORD MsvcExceptionCode = 0xE06D7363; // a C++ throw
 constexpr DWORD CrashWaitMs = 5 * 60 * 1000;    // a full-memory dump can take minutes
+// #315: the stack a stack overflow's handler keeps.
+constexpr ULONG OverflowStackGuarantee = 64 * 1024;
 
 constexpr auto SmallDump
     = static_cast<MINIDUMP_TYPE>( MiniDumpNormal | MiniDumpWithThreadInfo
@@ -77,6 +79,61 @@ char recordText[ 4096 ] = {};
 int forcedDumpFailures = 0;
 constexpr DWORD ForcedDumpError = 0xE0000232; // a customer-defined code no system call returns
 
+// #321: the third attempt runs in another process. The minidump helper (runDumpHelper: CILogg
+// itself, or the tests' crash_fixture) snapshots and dumps this one from outside, with its own
+// watchdog: on some Windows CI runners PssCaptureSnapshot of the crashed process from inside it
+// never returned (#304). This process waits for the helper with a bound and ends it when the bound
+// runs out, which also ends any freeze it holds. The helper says how far it got in
+// "<dump>.stage" (a DumpStage name, then "+" once the dump is written and closed).
+enum DumpStage : int { StageOpen = 1, StageCapture, StageDump, StageFree };
+// When the crashed thread started to wait for crashThread (CrashWaitMs from then): the snapshot's
+// bound ends before that wait does, so the result is recorded (review of #307).
+std::atomic<ULONGLONG> crashWaitStarted{ 0 };
+constexpr DWORD RecordMarginMs = 5000;
+constexpr DWORD SnapshotAttemptMs = 60 * 1000;          // a small dump of a snapshot: seconds
+constexpr DWORD FullSnapshotAttemptMs = 4 * 60 * 1000;  // a full one: minutes, within CrashWaitMs
+constexpr DWORD HelperGraceMs = 5000; // the helper's own watchdog ends after this process's bound
+// Test hooks (read when the handlers are installed, and by the helper): CILOGG_TEST_MINIDUMP_STALL
+// names a stage ("capture", "dump" or "free") where the helper blocks for good;
+// CILOGG_TEST_MINIDUMP_ATTEMPT_MS shortens the bound.
+int stalledStage = 0;
+DWORD attemptBoundMs = 0;
+// The helper program, as a native path: this program when the handlers are installed, or what
+// setDumpHelper names; nothing is converted during a crash.
+wchar_t helperProgram[ PathCapacity ] = {};
+wchar_t stagePath[ PathCapacity ] = {};
+wchar_t helperCommand[ 4 * PathCapacity ] = {};
+const char* stageName( int stage )
+{
+    switch ( stage ) {
+    case StageOpen:
+        return "open";
+    case StageCapture:
+        return "capture";
+    case StageDump:
+        return "dump";
+    case StageFree:
+        return "free";
+    default:
+        return "start";
+    }
+}
+int stageNamed( const char* name, size_t length )
+{
+    for ( int stage = StageOpen; stage <= StageFree; ++stage ) {
+        const auto* candidate = stageName( stage );
+        if ( std::strlen( candidate ) == length && std::strncmp( candidate, name, length ) == 0 ) {
+            return stage;
+        }
+    }
+    return 0;
+}
+int stallFromEnvironment()
+{
+    const auto* stall = std::getenv( "CILOGG_TEST_MINIDUMP_STALL" );
+    return stall == nullptr ? 0 : stageNamed( stall, std::strlen( stall ) );
+}
+
 // MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
 BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
                                 PMINIDUMP_CALLBACK_OUTPUT output )
@@ -88,11 +145,10 @@ BOOL CALLBACK snapshotCallback( void*, const PMINIDUMP_CALLBACK_INPUT input,
     return TRUE;
 }
 
-// Writes the crash dump to `path`, of this process itself or (`snapshot`) of a PSS snapshot of it,
-// whose threads and memory stand still while DbgHelp reads them. On failure `error` is why:
+// Writes the crash dump of this process to `path`, in this process. On failure `error` is why:
 // GetLastError() of the call that failed (MiniDumpWriteDump gives an HRESULT).
 bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD threadId, bool full,
-                        bool snapshot, DWORD* error )
+                        DWORD* error )
 {
     *error = 0;
     if ( forcedDumpFailures > 0 ) {
@@ -107,45 +163,12 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
         return false;
     }
     MINIDUMP_EXCEPTION_INFORMATION exception{ threadId, info, FALSE };
-    BOOL written = FALSE;
-    if ( snapshot ) {
-        // The snapshot's threads include the crashing one, waiting for this thread; its memory
-        // (a clone) holds the exception pointers at the same addresses. No
-        // PSS_CREATE_BREAKAWAY_OPTIONAL: during an uncaught C++ exception PssCaptureSnapshot refuses
-        // it with ERROR_INVALID_PARAMETER (Windows 11), and a clone made inside the job is enough
-        // for a dump this process writes itself.
-        constexpr auto SnapshotFlags = static_cast<PSS_CAPTURE_FLAGS>(
-            PSS_CAPTURE_VA_CLONE | PSS_CAPTURE_HANDLES | PSS_CAPTURE_THREADS
-            | PSS_CAPTURE_THREAD_CONTEXT | PSS_CREATE_USE_VM_ALLOCATIONS
-            | PSS_CREATE_RELEASE_SECTION );
-        HPSS handle = nullptr;
-        const auto captured
-            = PssCaptureSnapshot( GetCurrentProcess(), SnapshotFlags, CONTEXT_ALL, &handle );
-        if ( captured != ERROR_SUCCESS ) {
-            *error = captured;
-        }
-        else {
-            MINIDUMP_CALLBACK_INFORMATION callback{ snapshotCallback, nullptr };
-            // The exception pointers are read from the snapshot's memory, where they are at the
-            // same addresses.
-            MINIDUMP_EXCEPTION_INFORMATION cloned{ threadId, info, TRUE };
-            written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( handle ),
-                                         GetCurrentProcessId(), file, full ? FullDump : SmallDump,
-                                         info != nullptr ? &cloned : nullptr, nullptr,
-                                         &callback );
-            if ( !written ) {
-                *error = GetLastError();
-            }
-            PssFreeSnapshot( GetCurrentProcess(), handle );
-        }
-    }
-    else {
-        written = MiniDumpWriteDump( GetCurrentProcess(), GetCurrentProcessId(), file,
-                                     full ? FullDump : SmallDump,
-                                     info != nullptr ? &exception : nullptr, nullptr, nullptr );
-        if ( !written ) {
-            *error = GetLastError();
-        }
+    const BOOL written = MiniDumpWriteDump( GetCurrentProcess(), GetCurrentProcessId(), file,
+                                            full ? FullDump : SmallDump,
+                                            info != nullptr ? &exception : nullptr, nullptr,
+                                            nullptr );
+    if ( !written ) {
+        *error = GetLastError();
     }
     CloseHandle( file );
     if ( !written ) {
@@ -315,6 +338,125 @@ void formatReason( char* out, size_t capacity, const CrashJob& job )
     append( out, capacity, ")" );
 }
 
+// #321: the snapshot attempt, by the minidump helper in another process, bounded: false with
+// `error` WAIT_TIMEOUT and `timedOutStage` the stage the helper was in when the bound ran out, or
+// with the helper's own error (its exit code). A dump the helper completed is kept even when only
+// freeing its snapshot did not end in time.
+bool writeHelperSnapshot( bool full, DWORD* error, int* timedOutStage )
+{
+    *error = 0;
+    if ( forcedDumpFailures > 0 ) {
+        --forcedDumpFailures;
+        *error = ForcedDumpError;
+        return false;
+    }
+    DWORD bound = attemptBoundMs != 0 ? attemptBoundMs
+                  : full                ? FullSnapshotAttemptMs
+                                        : SnapshotAttemptMs;
+    // Within what is left of the crashed thread's wait, so the result is recorded before it ends.
+    if ( const auto started = crashWaitStarted.load() ) {
+        const auto used = GetTickCount64() - started;
+        const auto left = used + RecordMarginMs < CrashWaitMs
+                              ? static_cast<DWORD>( CrashWaitMs - RecordMarginMs - used )
+                              : 0;
+        bound = left < bound ? left : bound;
+    }
+    if ( bound == 0 ) {
+        // The crashed thread's wait is all but over: no snapshot it could not wait for.
+        *error = WAIT_TIMEOUT;
+        *timedOutStage = StageOpen;
+        return false;
+    }
+    if ( helperProgram[ 0 ] == 0 ) {
+        *error = ERROR_FILE_NOT_FOUND;
+        return false;
+    }
+    stagePath[ 0 ] = 0;
+    append( stagePath, PathCapacity, dumpPath );
+    append( stagePath, PathCapacity, L".stage" );
+    DeleteFileW( stagePath );
+    const auto capacity = sizeof( helperCommand ) / sizeof( helperCommand[ 0 ] );
+    helperCommand[ 0 ] = 0;
+    append( helperCommand, capacity, L"\"" );
+    append( helperCommand, capacity, helperProgram );
+    append( helperCommand, capacity, L"\" --internal-minidump-writer " );
+    appendNumber( helperCommand, capacity, GetCurrentProcessId() );
+    append( helperCommand, capacity, L" \"" );
+    append( helperCommand, capacity, dumpPath );
+    append( helperCommand, capacity, full ? L"\" full --thread " : L"\" small --thread " );
+    appendNumber( helperCommand, capacity, crashJob.threadId );
+    append( helperCommand, capacity, L" --exception " );
+    appendNumber( helperCommand, capacity,
+                  static_cast<unsigned long long>( reinterpret_cast<ULONG_PTR>( crashJob.info ) ),
+                  16 );
+    append( helperCommand, capacity, L" --watchdog " );
+    appendNumber( helperCommand, capacity, static_cast<unsigned long long>( bound ) + HelperGraceMs );
+    STARTUPINFOW startup{};
+    startup.cb = sizeof( startup );
+    PROCESS_INFORMATION started{};
+    if ( !CreateProcessW( helperProgram, helperCommand, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                          nullptr, nullptr, &startup, &started ) ) {
+        *error = GetLastError();
+        return false;
+    }
+    CloseHandle( started.hThread );
+    const auto waited = WaitForSingleObject( started.hProcess, bound );
+    DWORD exitCode = WAIT_TIMEOUT;
+    if ( waited == WAIT_OBJECT_0 ) {
+        GetExitCodeProcess( started.hProcess, &exitCode );
+    }
+    else {
+        // Ending the helper also ends a snapshot freeze it holds, and closes its files.
+        TerminateProcess( started.hProcess, WAIT_TIMEOUT );
+        WaitForSingleObject( started.hProcess, 5000 );
+    }
+    CloseHandle( started.hProcess );
+    // How far the helper got: its last complete line, "<stage>" or "<stage>+" once the dump is
+    // written and closed.
+    static char stageLines[ 256 ] = {};
+    std::memset( stageLines, 0, sizeof( stageLines ) );
+    DWORD read = 0;
+    const auto stageFile = CreateFileW( stagePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr );
+    if ( stageFile != INVALID_HANDLE_VALUE ) {
+        ReadFile( stageFile, stageLines, sizeof( stageLines ) - 1, &read, nullptr );
+        CloseHandle( stageFile );
+    }
+    DeleteFileW( stagePath );
+    // The last line the helper finished (it ends with a newline).
+    char* stageText = stageLines;
+    if ( auto* last = std::strrchr( stageLines, '\n' ) ) {
+        *last = 0;
+        if ( auto* previous = std::strrchr( stageLines, '\n' ) ) {
+            stageText = previous + 1;
+        }
+    }
+    else {
+        stageLines[ 0 ] = 0; // no complete line
+    }
+    const auto* plus = std::strchr( stageText, '+' );
+    const int stage
+        = stageNamed( stageText, plus != nullptr ? static_cast<size_t>( plus - stageText )
+                                                 : std::strlen( stageText ) );
+    if ( waited == WAIT_OBJECT_0 ) {
+        *error = exitCode;
+        return exitCode == 0;
+    }
+    if ( plus != nullptr ) {
+        // Only freeing the helper's snapshot did not end in time: the dump is complete.
+        return true;
+    }
+    *error = WAIT_TIMEOUT;
+    *timedOutStage = stage != 0 ? stage : StageOpen;
+    // The ended helper's handles close a moment after it ends: retry the delete for a while.
+    for ( int tries = 0; tries < 20 && !DeleteFileW( dumpPath )
+                         && GetLastError() != ERROR_FILE_NOT_FOUND;
+          ++tries ) {
+        Sleep( 100 );
+    }
+    return false;
+}
+
 // The record (first) and the dump of crashJob, on the helper thread.
 DWORD WINAPI crashThread( void* )
 {
@@ -382,14 +524,29 @@ DWORD WINAPI crashThread( void* )
     // while DbgHelp reads them. Each failure's error goes into the record.
     constexpr int DumpAttempts = 3;
     DWORD errors[ DumpAttempts ] = {};
+    ULONGLONG times[ DumpAttempts ] = {};
     int attempts = 0;
     bool written = false;
+    // #304: the stage a snapshot attempt was in when its bound ran out, or 0.
+    int timedOutStage = 0;
     while ( locked && !written && attempts < DumpAttempts ) {
         if ( attempts == 1 ) {
             Sleep( 100 );
         }
-        written = writeMinidumpFile( dumpPath, job.info, job.threadId, full,
-                                     attempts == DumpAttempts - 1, &errors[ attempts ] );
+        const auto started = GetTickCount64();
+        if ( attempts < DumpAttempts - 1 ) {
+            written = writeMinidumpFile( dumpPath, job.info, job.threadId, full,
+                                         &errors[ attempts ] );
+        }
+        else {
+            // #304: said before the snapshot, so a record whose process never got further shows it.
+            if ( file != INVALID_HANDLE_VALUE ) {
+                writeAll( file, "dump snapshot: started\n" );
+                FlushFileBuffers( file );
+            }
+            written = writeHelperSnapshot( full, &errors[ attempts ], &timedOutStage );
+        }
+        times[ attempts ] = GetTickCount64() - started;
         ++attempts;
     }
     if ( locked ) {
@@ -420,7 +577,19 @@ DWORD WINAPI crashThread( void* )
                     append( result, sizeof( result ), " 0x" );
                     appendNumber( result, sizeof( result ), errors[ index ], 16, 8 );
                 }
+                // #304: "; snapshot timed out in capture" when its bound ran out.
+                if ( timedOutStage != 0 ) {
+                    append( result, sizeof( result ), "; snapshot timed out in " );
+                    append( result, sizeof( result ), stageName( timedOutStage ) );
+                }
                 append( result, sizeof( result ), ")" );
+            }
+            // #304: how long each attempt took, so a slow or stuck one shows in the record.
+            append( result, sizeof( result ), "\ndump attempt times:" );
+            for ( int index = 0; index < attempts; ++index ) {
+                append( result, sizeof( result ), " " );
+                appendNumber( result, sizeof( result ), times[ index ] );
+                append( result, sizeof( result ), " ms" );
             }
             append( result, sizeof( result ), "\n" );
         }
@@ -454,6 +623,7 @@ void writeCrash( const char* reason, EXCEPTION_POINTERS* info )
         crashJob.frameCount
             = static_cast<int>( CaptureStackBackTrace( 0, CrashFrames, crashJob.frames, nullptr ) );
         crashJob.thrown = throwFrozen.load() ? frozenThrow : windowsThrow;
+        crashWaitStarted = GetTickCount64();
         if ( const auto thread
              = CreateThread( nullptr, 256 * 1024, crashThread, nullptr, 0, nullptr ) ) {
             WaitForSingleObject( thread, CrashWaitMs );
@@ -540,9 +710,40 @@ void installPlatformHandlers()
     if ( const auto* failures = std::getenv( "CILOGG_TEST_MINIDUMP_FAILURES" ) ) {
         forcedDumpFailures = std::atoi( failures );
     }
+    // #304: tests make the snapshot attempt stall, to check its bound (the helper reads it too).
+    stalledStage = stallFromEnvironment();
+    if ( const auto* bound = std::getenv( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS" ) ) {
+        attemptBoundMs = static_cast<DWORD>( std::strtoul( bound, nullptr, 10 ) );
+    }
+    // #321: the snapshot attempt's helper is this program (its main() calls runDumpHelper first)
+    // unless setDumpHelper names another.
+    if ( helperProgram[ 0 ] == 0 ) {
+        GetModuleFileNameW( nullptr, helperProgram, PathCapacity );
+    }
+    // #315: a stack overflow runs the filter on what is left of the thread's stack, about 15 KB on
+    // a machine without AVX-512 and less with it (each saved CONTEXT carries the larger XSAVE
+    // area). Capturing the frames and starting the helper thread then overflowed again on a Windows
+    // CI runner, which ends the process at once: no record. A guarantee keeps this much stack for
+    // the overflow's handler on the thread that installs the handlers (the main thread).
+    ULONG guarantee = OverflowStackGuarantee;
+    SetThreadStackGuarantee( &guarantee );
     SetUnhandledExceptionFilter( onUnhandledException );
     std::signal( SIGABRT, onAbortSignal );
     _set_purecall_handler( onPureCall );
+}
+
+void setNativeDumpHelper( const QString& program )
+{
+    const auto path = QDir::toNativeSeparators( program ).toStdWString();
+    if ( !path.empty() && path.size() < PathCapacity ) {
+        std::wcscpy( helperProgram, path.c_str() );
+    }
+}
+
+unsigned long overflowStackGuarantee()
+{
+    ULONG current = 0;
+    return SetThreadStackGuarantee( &current ) ? current : 0;
 }
 
 void writeCrashNow( const char* reason )
@@ -597,15 +798,43 @@ QStringList formatThrowFrames( const ThrowSite& site )
 namespace {
 // The helper's dump file, so its watchdog can remove a dump it cut short.
 const wchar_t* helperDumpPath = nullptr;
-constexpr DWORD HelperWatchdogMs = 25 * 1000; // below the caller's 30 s wait
+DWORD helperWatchdogMs = 25 * 1000; // below the caller's 30 s wait; a crash's caller sets its own
+// #321: where the crash handler reads how far this helper got ("<dump>.stage"), or empty.
+std::wstring helperStagePath;
+bool helperDumpWritten = false;
 
 DWORD WINAPI helperWatchdog( void* )
 {
-    Sleep( HelperWatchdogMs );
+    Sleep( helperWatchdogMs );
     if ( helperDumpPath != nullptr ) {
         DeleteFileW( helperDumpPath ); // fails while the file is open; the caller removes it then
     }
     ExitProcess( 6 );
+}
+
+// #321: says the helper's stage to the crash handler that started it ("+" once the dump is
+// written and closed), then stalls there for good when a test asks for it.
+void helperStage( int stage )
+{
+    if ( !helperStagePath.empty() ) {
+        char text[ 32 ] = {};
+        append( text, sizeof( text ), stageName( stage ) );
+        if ( helperDumpWritten ) {
+            append( text, sizeof( text ), "+" );
+        }
+        // Appended, one line per stage: ending this helper mid-write never loses an earlier one.
+        append( text, sizeof( text ), "\n" );
+        const auto file = CreateFileW( helperStagePath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ,
+                                       nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
+        if ( file != INVALID_HANDLE_VALUE ) {
+            writeAll( file, text );
+            FlushFileBuffers( file );
+            CloseHandle( file );
+        }
+    }
+    if ( stage == stalledStage ) {
+        Sleep( INFINITE );
+    }
 }
 } // namespace
 
@@ -648,22 +877,60 @@ int runDumpHelper( int, char** )
     const auto pid = static_cast<DWORD>( std::wcstoul( arguments[ 2 ], nullptr, 10 ) );
     helperDumpPath = arguments[ 3 ];
     const bool full = std::wcscmp( arguments[ 4 ], L"full" ) == 0;
+    // #321: a crashed process's snapshot attempt adds the crashed thread, its exception pointers
+    // (an address in that process) and how long this helper may take.
+    DWORD crashedThread = 0;
+    ULONG_PTR exceptionPointers = 0;
+    for ( int index = 5; index + 1 < count; index += 2 ) {
+        if ( std::wcscmp( arguments[ index ], L"--thread" ) == 0 ) {
+            crashedThread = static_cast<DWORD>( std::wcstoul( arguments[ index + 1 ], nullptr, 10 ) );
+        }
+        else if ( std::wcscmp( arguments[ index ], L"--exception" ) == 0 ) {
+            exceptionPointers
+                = static_cast<ULONG_PTR>( std::wcstoull( arguments[ index + 1 ], nullptr, 16 ) );
+        }
+        else if ( std::wcscmp( arguments[ index ], L"--watchdog" ) == 0 ) {
+            helperWatchdogMs = static_cast<DWORD>( std::wcstoul( arguments[ index + 1 ], nullptr, 10 ) );
+        }
+    }
+    const bool crash = crashedThread != 0;
+    if ( crash ) {
+        helperStagePath = std::wstring( helperDumpPath ) + L".stage";
+        stalledStage = stallFromEnvironment();
+    }
+    // A crash's helper says why it failed in its exit code (the Windows error, or an HRESULT,
+    // which an int return would make negative: main() would take that for "not a helper"), so it
+    // ends itself; the process dump of an exception report keeps its fixed codes.
+    const auto failed = [ crash ]( int fixed, DWORD why ) {
+        if ( crash ) {
+            ExitProcess( why != 0 ? why : static_cast<DWORD>( fixed ) );
+        }
+        return fixed;
+    };
     // Never outlive the caller's wait: whatever stalls the dump, end before it gives up.
     if ( const auto watchdog = CreateThread( nullptr, 0, helperWatchdog, nullptr, 0, nullptr ) ) {
         CloseHandle( watchdog );
     }
+    helperStage( StageOpen );
     const auto process = OpenProcess( PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION
                                           | PROCESS_VM_READ | PROCESS_DUP_HANDLE,
                                       FALSE, pid );
     if ( process == nullptr ) {
-        return 3;
+        return failed( 3, GetLastError() );
     }
-    const auto file = CreateFileW( helperDumpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                   FILE_ATTRIBUTE_NORMAL, nullptr );
+    // Shared for deletion: a crashed process that ends this helper removes an unfinished dump.
+    const auto file = CreateFileW( helperDumpPath, GENERIC_WRITE, FILE_SHARE_DELETE, nullptr,
+                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file == INVALID_HANDLE_VALUE ) {
+        const auto why = GetLastError();
         CloseHandle( process );
-        return 4;
+        return failed( 4, why );
     }
+    // The crashed thread's exception, read from the target (a snapshot's clone holds it at the
+    // same address).
+    MINIDUMP_EXCEPTION_INFORMATION exception{
+        crashedThread, reinterpret_cast<PEXCEPTION_POINTERS>( exceptionPointers ), TRUE };
+    auto* exceptionInfo = crash && exceptionPointers != 0 ? &exception : nullptr;
     // Dump a snapshot (a copy-on-write clone of its memory): the running CILogg is paused only for
     // the snapshot, not for the whole dump, so its own timeout keeps working.
     HPSS snapshot = nullptr;
@@ -674,24 +941,35 @@ int runDumpHelper( int, char** )
         | PSS_CAPTURE_THREAD_CONTEXT_EXTENDED | PSS_CREATE_BREAKAWAY | PSS_CREATE_BREAKAWAY_OPTIONAL
         | PSS_CREATE_USE_VM_ALLOCATIONS | PSS_CREATE_RELEASE_SECTION );
     BOOL written = FALSE;
+    DWORD why = 0;
+    helperStage( StageCapture );
     if ( PssCaptureSnapshot( process, SnapshotFlags, CONTEXT_ALL, &snapshot ) == ERROR_SUCCESS ) {
         MINIDUMP_CALLBACK_INFORMATION callback{ snapshotCallback, nullptr };
+        helperStage( StageDump );
         written = MiniDumpWriteDump( reinterpret_cast<HANDLE>( snapshot ), pid, file,
-                                     full ? FullDump : SmallDump, nullptr, nullptr, &callback );
+                                     full ? FullDump : SmallDump, exceptionInfo, nullptr,
+                                     &callback );
+        why = written ? 0 : GetLastError();
+        CloseHandle( file );
+        helperDumpWritten = written != FALSE;
+        helperStage( StageFree );
         PssFreeSnapshot( GetCurrentProcess(), snapshot );
         std::fputs( "dumped: snapshot\n", stdout ); // tests check the snapshot path is taken
     }
     else {
         // No snapshot (an old Windows, say): dump the process itself; the watchdog still holds.
         std::fputs( "dumped: process\n", stdout );
-        written = MiniDumpWriteDump( process, pid, file, full ? FullDump : SmallDump, nullptr,
-                                     nullptr, nullptr );
+        helperStage( StageDump );
+        written = MiniDumpWriteDump( process, pid, file, full ? FullDump : SmallDump,
+                                     exceptionInfo, nullptr, nullptr );
+        why = written ? 0 : GetLastError();
+        CloseHandle( file );
+        helperDumpWritten = written != FALSE;
     }
-    CloseHandle( file );
     CloseHandle( process );
     if ( !written ) {
         DeleteFileW( helperDumpPath );
-        return 5;
+        return failed( 5, why );
     }
     return 0;
 }
