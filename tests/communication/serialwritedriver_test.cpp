@@ -64,7 +64,7 @@ struct Rig {
                            }() )
                                .value;
     WriteEpoch epoch{ "serial-test", 9 };
-    SerialWriteContext context{ epoch, std::chrono::steady_clock::now(),
+    SerialWriteContext context{ epoch, std::make_shared<WriterClock>(),
                                 std::make_shared<StreamWritePolicyPublication>() };
     Device device;
     std::unique_ptr<SharedWriter> writer;
