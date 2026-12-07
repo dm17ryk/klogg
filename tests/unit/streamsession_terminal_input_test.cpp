@@ -251,7 +251,15 @@ TEST_CASE( "A send observer that cancels the run withdraws the write it was told
                           }
                       } );
     QString error;
-    REQUIRE( executeResponseDefinition( f.session.get(), response, {}, &error ) );
+    const bool started = executeResponseDefinition( f.session.get(), response, {}, &error );
+    if ( delayMs == 0 ) {
+        // An immediate send is cancelled within the call, which reports it.
+        CHECK_FALSE( started );
+        CHECK( error.contains( QStringLiteral( "send observer" ) ) );
+    }
+    else {
+        REQUIRE( started );
+    }
     REQUIRE( QTest::qWaitFor( [ & ] { return told == 1; }, 5000 ) );
     QTest::qWait( 200 );
     CHECK( f.sent().isEmpty() );
