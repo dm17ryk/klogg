@@ -168,7 +168,8 @@ constexpr const char16_t* ControlCharacters[] = {
     u"run.bat\u2028foo",
     u"run.bat\u2029foo",
     u"run.bat\u3000foo",
-    u"C:\\x\\run.bat\u202Etxt.exe",
+    // U+202E as a hex escape: GCC's -Werror=bidi-chars refuses the \u form of a bidi control.
+    u"C:\\x\\run.bat\x202E" u"txt.exe",
     u"run.bat\u200Bfoo",
     u"run.bat\uFEFFfoo",
     u"run.bat\001foo",
