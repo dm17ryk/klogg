@@ -327,6 +327,7 @@ target_link_libraries(
          klogg_ai
          klogg_lab
          klogg_logdata
+         klogg_logformat
          klogg_crash_handler_gui
          klogg_settings_gui
          klogg_versioncheck

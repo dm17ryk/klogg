@@ -85,6 +85,8 @@ add_executable(cilogg_tests
     queryspec_test.cpp
     datasetpage_test.cpp
     capturedataset_test.cpp
+    logformatregistry_test.cpp
+    formatrecognition_test.cpp
     tests_main.cpp
 )
 

@@ -4,8 +4,8 @@
 // R06b test fixture: installs CILogg's crash handlers with <folder> and crashes as <mode> asks:
 // segv; thread (segv on a worker thread); throw (an uncaught exception); thread-throw (the same on
 // a worker thread); noexcept (an exception out of a noexcept function); thread-noexcept (the same
-// on a worker thread); overflow (a stack overflow); thread-overflow (the same on a worker thread,
-// Windows); abort; guarantee and thread-guarantee print the overflow stack guarantee of the main or
+// on a worker thread); overflow (a stack overflow); thread-overflow (the same on a worker
+// thread); abort; guarantee and thread-guarantee print the overflow stack guarantee of the main or
 // a worker thread. crashdumps_test.cpp checks the crash
 // record (and minidump) it leaves. It is also the tests' minidump helper (runDumpHelper).
 
@@ -97,6 +97,33 @@ int main( int argc, char** argv )
         std::fflush( stdout );
         return 0;
     }
+#ifdef __linux__
+    // #328: the address space (VmSize, KiB) before and after many threads started and ended one
+    // after another; each thread's alternate stack is given back when it ends.
+    if ( mode == QLatin1String( "thread-release" ) ) {
+        const auto vmSizeKiB = [] {
+            unsigned long size = 0;
+            if ( auto* status = std::fopen( "/proc/self/status", "r" ) ) {
+                char line[ 256 ] = {};
+                while ( std::fgets( line, sizeof( line ), status ) != nullptr ) {
+                    if ( std::sscanf( line, "VmSize: %lu", &size ) == 1 ) {
+                        break;
+                    }
+                }
+                std::fclose( status );
+            }
+            return size;
+        };
+        std::thread( [] {} ).join(); // the first thread's own stack, cached for the others
+        const auto before = vmSizeKiB();
+        for ( int index = 0; index < 500; ++index ) {
+            std::thread( [] {} ).join();
+        }
+        std::printf( "vmsize=%lu %lu\n", before, vmSizeKiB() );
+        std::fflush( stdout );
+        return 0;
+    }
+#endif
     if ( mode == QLatin1String( "segv" ) ) {
         *nullPointer = 1;
     }

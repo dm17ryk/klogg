@@ -1565,7 +1565,8 @@
             "GitNexus refresh timedout90s; stale-index structs reported LOW/zero callers while reader/run targets were absent. Direct review identified scanner/preview reader paths; graph results are not structural verification. CodeGraph worktree unindexed, code-review-graph unavailable."
           ],
           "commit": "31e5dd165240820c0864f17f2a90b0a6dfec986b",
-          "pullRequest": "https://github.com/dm17ryk/klogg/pull/87"
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/87",
+          "integrationState": "merged"
         },
         {
           "id": "F01c",
@@ -1617,12 +1618,12 @@
           ],
           "commit": "26c2e2f8c55e234aa3b65b0209606932bbcb7b98",
           "pullRequest": "https://github.com/dm17ryk/klogg/pull/92",
-          "integrationState": "pull_request_open"
+          "integrationState": "merged"
         },
         {
           "id": "F01e",
           "status": "implemented_pending_gates",
-          "integrationState": "open_pr",
+          "integrationState": "merged",
           "base": "080b504c184796ad3942383149d0385503dd9643",
           "branch": "codex/f01-dataset-references",
           "scope": "Internal checked revision stamps, tagged cursor/lineage references, strict v1 wire codecs and mandatory owner lookup; independent of PR90 and PR92, with F01c/PR91 now integrated in master",
@@ -1711,7 +1712,9 @@
         {
           "id": "F01h2",
           "status": "implemented_pending_gates",
-          "integrationState": "local",
+          "integrationState": "merged",
+          "commit": "50b20d121e2d748c72546221457122de3ae16638",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/329",
           "base": "a70a308f581df909d6cf9d9a933c5858e2657771",
           "branch": "AgentK/f01h2-dataset-transports",
           "scope": "describe_dataset and the typed get_analysis_results through Commander IPC, the CLI, the native MCP and the Python client, with CLI/MCP parity in the G03 analysis parity run",
@@ -1772,12 +1775,37 @@
       "slices": []
     },
     "F02": {
-      "status": "planned",
+      "status": "in_progress",
       "commit": null,
       "pullRequest": null,
       "evidence": [],
-      "limitations": [],
-      "slices": []
+      "limitations": [
+        "Planned slices: F02a core (this entry); F02b list/get/validate/put/detect/set_source_format/get_source_format through Commander, CLI, MCP and Python with schemas/cilogg-formats-v1.schema.json and parity; F02c regex-profile detection through the supervised worker; F02d GUI profile dock; F02e builtin/plugin/imported/user sources with precedence, config-pack formats and import/export.",
+        "Previews have no UUID (their identity is the name), so the task's preview round-trip clause means name-keyed preview export stays unchanged; F02 does not touch previews."
+      ],
+      "slices": [
+        {
+          "id": "F02a",
+          "status": "implemented_pending_gates",
+          "integrationState": "local",
+          "base": "50b20d121e2d748c72546221457122de3ae16638",
+          "branch": "AgentK/f02",
+          "scope": "New klogg_logformat library: LogFormatDefinition with strict version-1 JSON codec, LogFormatRegistry of immutable revisions with compare-and-swap puts, and bounded explainable recognize() over a sample of decoded lines",
+          "rulings": [
+            "A put without expectedRevision creates; with it, the id must be at exactly that latest revision (revision_conflict otherwise). An unchanged definition is not republished. Holders of a revision keep it unchanged; the registry retains the newest 64 revisions per profile.",
+            "Thresholds are integer basis points (minMatch 8000, minWinnerMargin 1000) compared by exact integer arithmetic; fractions are only reported.",
+            "Blank lines are read and counted but not judged. maxDecodedBytes counts UTF-8 bytes of the decoded text and reading stops before the line that would exceed it.",
+            "The winner margin is measured against the runner-up, eligible or not; an ambiguous result and any filename hint leave the source plain text.",
+            "Only json profiles are judged in-process (one bounded parse per line, optional requiredKeys). Regex profiles are listed as requires_supervised_worker, plain_text profiles are never detected, and the other parser kinds wait for their F03 parsers (parser_unavailable).",
+            "Version 1 decoding is strict (unknown members fail with their JSON path); a newer schemaVersion fails with the supported range."
+          ],
+          "localVerification": "Scratch clang build of the four logformat sources and both test files: 7 cases, 248 assertions pass; clang -Wall -Wextra -Wshadow-all -Wconversion -Wsign-conversion -Wshorten-64-to-32 and GCC 13.2 (-Wshadow -Wconversion -Wdangling-reference) clean on every new file. One independent local review round (1 high, 6 medium, 3 low: the whole-profile size bound, hidden controls and unpaired surrogates, unchecked F03-kind options, the glob's literal '*', paths in the hint name, the oversized-first-line reason, per-line reason allocations, encoding under the registry lock, revision \"0\", error paths, a leading BOM) fixed before the first push, with tests for each. MSVC (Qt 6.10.1) RelWithDebInfo full build: [F02] 7 cases / 248 assertions, [data] 100 / 34171 and [commander] 61 / 1538 pass; ctest cilogg_tests_other (which holds the [data][F02] cases) passed in 130.37 s of its 180 s budget.",
+          "limitations": [
+            "No public operation, GUI, persistence or profile source loading yet (F02b to F02e).",
+            "Regex and F03 parser kinds are not evaluated by detection in this slice."
+          ]
+        }
+      ]
     },
     "V01": {
       "status": "planned",

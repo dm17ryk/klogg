@@ -102,7 +102,9 @@ The record shows each attempt:
 
 Nothing is uploaded. The 10 newest crash records are kept, and their dumps are kept within 2 GiB in all (the newest dump is always kept).
 
-The crash handlers work from buffers prepared in advance and avoid the heap and locks where they can. That is best effort, not a guarantee, in a process that is already broken. On Linux and macOS a stack overflow on a thread other than the main thread ends CILogg without a record.
+The crash handlers work from buffers prepared in advance and avoid the heap and locks where they can. That is best effort, not a guarantee, in a process that is already broken. On Linux and macOS each thread runs the handler on a stack of its own (an alternate signal stack), so a stack overflow leaves its record on any thread. The exceptions end CILogg without a record: a thread started before the handlers are installed and, on Linux, a thread the C library starts for itself (a timer's, say) or any worker thread of a sanitizer build.
+
+On Linux CILogg starts every thread through its own `pthread_create`, which gives the new thread that stack. If that is ever suspected of a problem, set the environment variable `CILOGG_NO_THREAD_ALTSTACK=1` before starting CILogg: threads then start as they would without it, and only the main thread keeps an alternate stack, so a stack overflow on a worker thread ends CILogg without a record. The variable works the same way on macOS. Any value other than empty or `0` turns the stacks off.
 
 The next start turns each new crash record into a **crash report**, a report folder like the ones above:
 
