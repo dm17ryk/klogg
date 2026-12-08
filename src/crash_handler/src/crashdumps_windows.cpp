@@ -100,6 +100,26 @@ constexpr DWORD HelperGraceMs = 5000; // the helper's own watchdog ends after th
 // CILOGG_TEST_MINIDUMP_ATTEMPT_MS shortens the bound.
 int stalledStage = 0;
 DWORD attemptBoundMs = 0;
+// #310: an in-process attempt (1 or 2) suspends every other thread of this process while it runs,
+// the crashed thread's bounded wait too, so only another process can end one that never returns.
+// Before attempt 1 the minidump helper starts as a watcher (--watch): when the attempts outlast
+// their bound it takes the dump's token, dumps a snapshot of this process from outside, ends the
+// process and appends the dump result to the record. The crash handler takes the token when its
+// attempts return, and ends the watcher. CILOGG_TEST_MINIDUMP_STALL=inprocess blocks an in-process
+// attempt for good, with its dump file open, as a real hang would.
+bool stalledInProcess = false;
+HANDLE dumpToken = nullptr;
+HANDLE watcherProcess = nullptr;
+constexpr wchar_t WatchSuffix[] = L".watch";
+// The token's name: this process and this crash (a test writes several crashes in one process).
+void appendTokenName( wchar_t* out, size_t capacity, DWORD pid, unsigned long long crash )
+{
+    out[ 0 ] = 0;
+    append( out, capacity, L"Local\\CILoggCrashDump-" );
+    appendNumber( out, capacity, pid );
+    append( out, capacity, L"-" );
+    appendNumber( out, capacity, crash );
+}
 // The helper program, as a native path: this program when the handlers are installed, or what
 // setDumpHelper names; nothing is converted during a crash.
 wchar_t helperProgram[ PathCapacity ] = {};
@@ -133,7 +153,15 @@ int stageNamed( const char* name, size_t length )
 int stallFromEnvironment()
 {
     const auto* stall = std::getenv( "CILOGG_TEST_MINIDUMP_STALL" );
-    return stall == nullptr ? 0 : stageNamed( stall, std::strlen( stall ) );
+    if ( stall == nullptr ) {
+        return 0;
+    }
+    // #310: "inprocess,<stage>" also stalls the watcher at <stage>.
+    constexpr char InProcess[] = "inprocess,";
+    if ( std::strncmp( stall, InProcess, sizeof( InProcess ) - 1 ) == 0 ) {
+        stall += sizeof( InProcess ) - 1;
+    }
+    return stageNamed( stall, std::strlen( stall ) );
 }
 
 // MiniDumpWriteDump of a PSS snapshot: tell DbgHelp the handle is a snapshot.
@@ -163,6 +191,9 @@ bool writeMinidumpFile( const wchar_t* path, EXCEPTION_POINTERS* info, DWORD thr
     if ( file == INVALID_HANDLE_VALUE ) {
         *error = GetLastError();
         return false;
+    }
+    if ( stalledInProcess ) {
+        Sleep( INFINITE ); // #310: a test's hung attempt, holding its dump file like a real one
     }
     MINIDUMP_EXCEPTION_INFORMATION exception{ threadId, info, FALSE };
     const BOOL written = MiniDumpWriteDump( GetCurrentProcess(), GetCurrentProcessId(), file,
@@ -459,6 +490,106 @@ bool writeHelperSnapshot( bool full, DWORD* error, int* timedOutStage )
     return false;
 }
 
+// #310: starts the minidump helper as the watcher of the in-process attempts (see dumpToken). False
+// when it cannot: the attempts then run unwatched, as before.
+bool startDumpWatcher( bool full )
+{
+    if ( helperProgram[ 0 ] == 0 ) {
+        return false;
+    }
+    static wchar_t tokenName[ 80 ] = {};
+    const auto crash = GetTickCount64();
+    appendTokenName( tokenName, sizeof( tokenName ) / sizeof( tokenName[ 0 ] ),
+                     GetCurrentProcessId(), crash );
+    dumpToken = CreateSemaphoreW( nullptr, 1, 1, tokenName );
+    if ( dumpToken != nullptr && GetLastError() == ERROR_ALREADY_EXISTS ) {
+        CloseHandle( dumpToken ); // not this crash's: its count is not ours to trust
+        dumpToken = nullptr;
+    }
+    if ( dumpToken == nullptr ) {
+        return false;
+    }
+    DWORD bound = attemptBoundMs != 0 ? attemptBoundMs
+                  : full              ? FullSnapshotAttemptMs
+                                      : SnapshotAttemptMs;
+    // The watch and then the watcher's snapshot (of the same bound), within what is left of the
+    // crashed thread's wait: a process whose attempts were only slow ends after that wait.
+    if ( const auto started = crashWaitStarted.load() ) {
+        const auto used = GetTickCount64() - started;
+        const auto left = used + RecordMarginMs < CrashWaitMs
+                              ? static_cast<DWORD>( CrashWaitMs - RecordMarginMs - used )
+                              : 0;
+        bound = left / 2 < bound ? left / 2 : bound;
+    }
+    if ( bound == 0 ) {
+        CloseHandle( dumpToken );
+        dumpToken = nullptr;
+        return false;
+    }
+    // How the process ends when the watcher ends it: as the crash would have.
+    DWORD exitCode = 3; // abort()'s
+    if ( crashJob.info != nullptr && crashJob.info->ExceptionRecord != nullptr ) {
+        exitCode = crashJob.info->ExceptionRecord->ExceptionCode;
+    }
+    const auto capacity = sizeof( helperCommand ) / sizeof( helperCommand[ 0 ] );
+    helperCommand[ 0 ] = 0;
+    append( helperCommand, capacity, L"\"" );
+    append( helperCommand, capacity, helperProgram );
+    append( helperCommand, capacity, L"\" --internal-minidump-writer " );
+    appendNumber( helperCommand, capacity, GetCurrentProcessId() );
+    append( helperCommand, capacity, L" \"" );
+    append( helperCommand, capacity, dumpPath );
+    append( helperCommand, capacity, WatchSuffix );
+    append( helperCommand, capacity, full ? L"\" full --thread " : L"\" small --thread " );
+    appendNumber( helperCommand, capacity, crashJob.threadId );
+    append( helperCommand, capacity, L" --exception " );
+    appendNumber( helperCommand, capacity,
+                  static_cast<unsigned long long>( reinterpret_cast<ULONG_PTR>( crashJob.info ) ),
+                  16 );
+    append( helperCommand, capacity, L" --watch " );
+    appendNumber( helperCommand, capacity, static_cast<unsigned long long>( bound ) );
+    append( helperCommand, capacity, L" --token " );
+    appendNumber( helperCommand, capacity, crash );
+    append( helperCommand, capacity, L" --exit " );
+    appendNumber( helperCommand, capacity, static_cast<unsigned long long>( exitCode ), 16 );
+    append( helperCommand, capacity, L" --record \"" );
+    append( helperCommand, capacity, recordPath );
+    // The watch, then a snapshot dump of the same bound.
+    append( helperCommand, capacity, L"\" --watchdog " );
+    appendNumber( helperCommand, capacity,
+                  2ULL * static_cast<unsigned long long>( bound ) + HelperGraceMs );
+    STARTUPINFOW startup{};
+    startup.cb = sizeof( startup );
+    PROCESS_INFORMATION started{};
+    if ( !CreateProcessW( helperProgram, helperCommand, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                          nullptr, nullptr, &startup, &started ) ) {
+        CloseHandle( dumpToken );
+        dumpToken = nullptr;
+        return false;
+    }
+    CloseHandle( started.hThread );
+    watcherProcess = started.hProcess;
+    return true;
+}
+
+// #310: true when this process keeps the dump (its in-process attempts returned in time); false
+// when the watcher took it over, to snapshot, end this process and write the result.
+bool keepDumpFromWatcher()
+{
+    if ( dumpToken == nullptr ) {
+        return true; // no watcher
+    }
+    const bool kept = WaitForSingleObject( dumpToken, 0 ) == WAIT_OBJECT_0;
+    if ( kept ) {
+        TerminateProcess( watcherProcess, 0 );
+        CloseHandle( watcherProcess );
+        watcherProcess = nullptr;
+        CloseHandle( dumpToken );
+        dumpToken = nullptr;
+    }
+    return kept;
+}
+
 // The record (first) and the dump of crashJob, on the helper thread.
 DWORD WINAPI crashThread( void* )
 {
@@ -480,8 +611,9 @@ DWORD WINAPI crashThread( void* )
     append( recordPath, PathCapacity, basePath );
     append( recordPath, PathCapacity, L".txt" );
 
-    const auto file = CreateFileW( recordPath, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                   CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
+    // Shared for writing: a watcher that takes over the dump appends its result (#310).
+    const auto file = CreateFileW( recordPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr );
     if ( file != INVALID_HANDLE_VALUE ) {
         recordText[ 0 ] = 0;
         auto* text = recordText;
@@ -531,12 +663,24 @@ DWORD WINAPI crashThread( void* )
     bool written = false;
     // #304: the stage a snapshot attempt was in when its bound ran out, or 0.
     int timedOutStage = 0;
+    // #310: the in-process attempts run watched from another process (startDumpWatcher).
+    const bool watched = locked && startDumpWatcher( full );
     while ( locked && !written && attempts < DumpAttempts ) {
         if ( attempts == 1 ) {
             Sleep( 100 );
         }
+        if ( attempts == DumpAttempts - 1 && watched && !keepDumpFromWatcher() ) {
+            break; // the watcher took the dump over: see below
+        }
         const auto started = GetTickCount64();
         if ( attempts < DumpAttempts - 1 ) {
+            // #310: said before each in-process attempt, so a record whose attempt never returned
+            // shows which one (its watcher reads it too).
+            if ( file != INVALID_HANDLE_VALUE ) {
+                writeAll( file, attempts == 0 ? "dump attempt 1: started\n"
+                                              : "dump attempt 2: started\n" );
+                FlushFileBuffers( file );
+            }
             written = writeMinidumpFile( dumpPath, job.info, job.threadId, full,
                                          &errors[ attempts ] );
         }
@@ -553,6 +697,16 @@ DWORD WINAPI crashThread( void* )
     }
     if ( locked ) {
         ReleaseSRWLockExclusive( &dbghelpLock );
+    }
+    // #310: the in-process attempts are over (an early success, or before the snapshot above).
+    if ( watched && watcherProcess != nullptr && !keepDumpFromWatcher() ) {
+        // The watcher took the dump over in the moment the attempts returned: it dumps a snapshot,
+        // writes the result and ends this process. Nothing more to write here.
+        if ( file != INVALID_HANDLE_VALUE ) {
+            CloseHandle( file );
+        }
+        Sleep( CrashWaitMs );
+        return 0;
     }
     if ( file != INVALID_HANDLE_VALUE ) {
         // "dump result: written", "written (attempt 3 of 3, snapshot; earlier errors: ...)" or
@@ -714,6 +868,11 @@ void installPlatformHandlers()
     }
     // #304: tests make the snapshot attempt stall, to check its bound (the helper reads it too).
     stalledStage = stallFromEnvironment();
+    if ( const auto* stall = std::getenv( "CILOGG_TEST_MINIDUMP_STALL" ) ) {
+        // #310: "inprocess", or "inprocess,<stage>" (the watcher also stalls at <stage>).
+        stalledInProcess = std::strncmp( stall, "inprocess", 9 ) == 0
+                           && ( stall[ 9 ] == '\0' || stall[ 9 ] == ',' );
+    }
     if ( const auto* bound = std::getenv( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS" ) ) {
         attemptBoundMs = static_cast<DWORD>( std::strtoul( bound, nullptr, 10 ) );
     }
@@ -807,11 +966,157 @@ const wchar_t* helperDumpPath = nullptr;
 DWORD helperWatchdogMs = 25 * 1000; // below the caller's 30 s wait; a crash's caller sets its own
 // #321: where the crash handler reads how far this helper got ("<dump>.stage"), or empty.
 std::wstring helperStagePath;
-bool helperDumpWritten = false;
+// Set by the main thread once the dump is written and closed; the watchdog reads it.
+std::atomic_bool helperDumpWritten{ false };
+std::atomic_int helperCurrentStage{ 0 };
+
+// #310: a watcher (--watch) of a crashed process's in-process attempts. Once it has taken the dump
+// over it must end that process and leave a result in its record, whatever happens to the dump.
+HANDLE watchedProcess = nullptr;
+// Idle, then Owns once the watcher took the dump over, then Finishing for the one thread (main or
+// watchdog) that ends the process and writes the result; the other leaves it to that thread.
+enum WatchState : int { WatchIdle, WatchOwns, WatchFinishing };
+std::atomic_int watchState{ WatchIdle };
+bool finishWatch()
+{
+    int owns = WatchOwns;
+    return watchState.compare_exchange_strong( owns, WatchFinishing );
+}
+unsigned long long watchToken = 0;
+const wchar_t* watchRecordPath = nullptr;
+DWORD watchExitCode = 3;
+DWORD watchBoundMs = 0;
+int watchedAttempt = 1;
+
+void appendToWatchedRecord( const char* text )
+{
+    if ( watchRecordPath == nullptr ) {
+        return;
+    }
+    const auto file = CreateFileW( watchRecordPath, FILE_APPEND_DATA,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                   FILE_ATTRIBUTE_NORMAL, nullptr );
+    if ( file != INVALID_HANDLE_VALUE ) {
+        writeAll( file, text );
+        FlushFileBuffers( file );
+        CloseHandle( file );
+    }
+}
+
+// The in-process attempt that did not return: the last one the record says started.
+int lastStartedAttempt()
+{
+    static char text[ 16 * 1024 ] = {};
+    if ( watchRecordPath == nullptr ) {
+        return 1;
+    }
+    const auto file = CreateFileW( watchRecordPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr );
+    if ( file == INVALID_HANDLE_VALUE ) {
+        return 1;
+    }
+    DWORD read = 0;
+    ReadFile( file, text, sizeof( text ) - 1, &read, nullptr );
+    CloseHandle( file );
+    text[ read ] = 0;
+    return std::strstr( text, "dump attempt 2: started" ) != nullptr ? 2 : 1;
+}
+
+// "dump result: written (attempt 1 of 3 did not return within 60000 ms; snapshot by the watcher)",
+// or "failed (...; the watcher's snapshot failed: 0x...)" / "... timed out in <stage>)".
+void appendWatcherResult( bool written, DWORD why, int timedOutStage )
+{
+    char line[ 256 ] = {};
+    append( line, sizeof( line ), written ? "dump result: written (attempt "
+                                          : "dump result: failed (attempt " );
+    appendNumber( line, sizeof( line ), static_cast<unsigned long long>( watchedAttempt ) );
+    append( line, sizeof( line ), " of 3 did not return within " );
+    appendNumber( line, sizeof( line ), static_cast<unsigned long long>( watchBoundMs ) );
+    append( line, sizeof( line ), " ms; " );
+    if ( written ) {
+        append( line, sizeof( line ), "snapshot by the watcher)\n" );
+    }
+    else if ( timedOutStage != 0 ) {
+        append( line, sizeof( line ), "the watcher's snapshot timed out in " );
+        append( line, sizeof( line ), stageName( timedOutStage ) );
+        append( line, sizeof( line ), ")\n" );
+    }
+    else {
+        append( line, sizeof( line ), "the watcher's snapshot failed: 0x" );
+        appendNumber( line, sizeof( line ), why, 16, 8 );
+        append( line, sizeof( line ), ")\n" );
+    }
+    appendToWatchedRecord( line );
+}
+
+// Says the watcher took over, then ends the crashed process. The line also renews the record's
+// time: a CILogg that starts meanwhile leaves a record younger than 10 s alone, and the result
+// follows within that (crashdumps.cpp, MinRecordAgeMs).
+void endWatchedProcess()
+{
+    appendToWatchedRecord( "dump watcher: took over\n" );
+    if ( watchedProcess != nullptr ) {
+        TerminateProcess( watchedProcess, watchExitCode );
+        WaitForSingleObject( watchedProcess, 4000 );
+    }
+    // Read now that the process cannot start another attempt.
+    watchedAttempt = lastStartedAttempt();
+}
+
+// The thread that finishes the watch (finishWatch() returned true): ends the crashed process, its
+// hung attempt's dump file closes with it, the snapshot's dump (<dump>.watch, written and closed)
+// takes that file's name, and the record gets the result. Ends this helper.
+[[noreturn]] void publishWatcherDump()
+{
+    endWatchedProcess();
+    std::wstring target( helperDumpPath );
+    const auto suffix = std::wcslen( WatchSuffix );
+    if ( target.size() > suffix
+         && target.compare( target.size() - suffix, suffix, WatchSuffix ) == 0 ) {
+        target.resize( target.size() - suffix );
+    }
+    DWORD why = 0;
+    BOOL moved = FALSE;
+    for ( int tries = 0; tries < 30 && !moved; ++tries ) { // 3 s: within MinRecordAgeMs
+        moved = MoveFileExW( helperDumpPath, target.c_str(), MOVEFILE_REPLACE_EXISTING );
+        if ( !moved ) {
+            why = GetLastError();
+            Sleep( 100 );
+        }
+    }
+    if ( !moved ) {
+        DeleteFileW( helperDumpPath );
+        DeleteFileW( target.c_str() );
+    }
+    appendWatcherResult( moved != FALSE, why, 0 );
+    ExitProcess( moved ? 0 : why );
+}
+
+// #310: a thread that could not finish the watch because the other one is finishing it waits for
+// that one to end this helper; returning (main() would exit) could cut its result short.
+void waitWhileOtherThreadFinishesWatch()
+{
+    if ( watchState.load() == WatchFinishing ) {
+        Sleep( INFINITE );
+    }
+}
 
 DWORD WINAPI helperWatchdog( void* )
 {
     Sleep( helperWatchdogMs );
+    // #310: a watcher whose own snapshot stalled still ends the crashed process and says so. A
+    // dump already written and closed (the stall was in freeing the snapshot) is kept.
+    if ( finishWatch() ) {
+        if ( helperDumpWritten.load() ) {
+            publishWatcherDump();
+        }
+        endWatchedProcess();
+        const int stage = helperCurrentStage.load();
+        appendWatcherResult( false, WAIT_TIMEOUT, stage != 0 ? stage : StageOpen );
+    }
+    else {
+        waitWhileOtherThreadFinishesWatch(); // the main thread writes the result, then exits
+    }
     if ( helperDumpPath != nullptr ) {
         DeleteFileW( helperDumpPath ); // fails while the file is open; the caller removes it then
     }
@@ -822,6 +1127,7 @@ DWORD WINAPI helperWatchdog( void* )
 // written and closed), then stalls there for good when a test asks for it.
 void helperStage( int stage )
 {
+    helperCurrentStage = stage;
     if ( !helperStagePath.empty() ) {
         char text[ 32 ] = {};
         append( text, sizeof( text ), stageName( stage ) );
@@ -898,16 +1204,40 @@ int runDumpHelper( int, char** )
         else if ( std::wcscmp( arguments[ index ], L"--watchdog" ) == 0 ) {
             helperWatchdogMs = static_cast<DWORD>( std::wcstoul( arguments[ index + 1 ], nullptr, 10 ) );
         }
+        // #310: a watcher of the crashed process's in-process attempts.
+        else if ( std::wcscmp( arguments[ index ], L"--watch" ) == 0 ) {
+            watchBoundMs = static_cast<DWORD>( std::wcstoul( arguments[ index + 1 ], nullptr, 10 ) );
+        }
+        else if ( std::wcscmp( arguments[ index ], L"--exit" ) == 0 ) {
+            watchExitCode = static_cast<DWORD>( std::wcstoul( arguments[ index + 1 ], nullptr, 16 ) );
+        }
+        else if ( std::wcscmp( arguments[ index ], L"--record" ) == 0 ) {
+            watchRecordPath = arguments[ index + 1 ];
+        }
+        else if ( std::wcscmp( arguments[ index ], L"--token" ) == 0 ) {
+            watchToken = std::wcstoull( arguments[ index + 1 ], nullptr, 10 );
+        }
     }
     const bool crash = crashedThread != 0;
-    if ( crash ) {
+    const bool watch = crash && watchBoundMs != 0;
+    if ( crash && !watch ) {
         helperStagePath = std::wstring( helperDumpPath ) + L".stage";
+    }
+    if ( crash ) {
         stalledStage = stallFromEnvironment();
     }
     // A crash's helper says why it failed in its exit code (the Windows error, or an HRESULT,
     // which an int return would make negative: main() would take that for "not a helper"), so it
-    // ends itself; the process dump of an exception report keeps its fixed codes.
+    // ends itself; the process dump of an exception report keeps its fixed codes. A watcher that
+    // took the dump over ends the crashed process first and records the failure (#310).
     const auto failed = [ crash ]( int fixed, DWORD why ) {
+        if ( finishWatch() ) {
+            endWatchedProcess();
+            appendWatcherResult( false, why != 0 ? why : static_cast<DWORD>( fixed ), 0 );
+        }
+        else {
+            waitWhileOtherThreadFinishesWatch(); // the watchdog writes the result, then exits
+        }
         if ( crash ) {
             ExitProcess( why != 0 ? why : static_cast<DWORD>( fixed ) );
         }
@@ -916,6 +1246,21 @@ int runDumpHelper( int, char** )
     // Never outlive the caller's wait: whatever stalls the dump, end before it gives up.
     if ( const auto watchdog = CreateThread( nullptr, 0, helperWatchdog, nullptr, 0, nullptr ) ) {
         CloseHandle( watchdog );
+    }
+    if ( watch ) {
+        // #310: wait for the in-process attempts; take the dump over only when they outlast the
+        // bound and the crash handler has not taken its token (it does when they return).
+        watchedProcess = OpenProcess( SYNCHRONIZE | PROCESS_TERMINATE, FALSE, pid );
+        wchar_t tokenName[ 80 ] = {};
+        appendTokenName( tokenName, sizeof( tokenName ) / sizeof( tokenName[ 0 ] ), pid,
+                         watchToken );
+        const auto token = OpenSemaphoreW( SYNCHRONIZE, FALSE, tokenName );
+        if ( watchedProcess == nullptr || token == nullptr
+             || WaitForSingleObject( watchedProcess, watchBoundMs ) != WAIT_TIMEOUT
+             || WaitForSingleObject( token, 0 ) != WAIT_OBJECT_0 ) {
+            ExitProcess( 0 ); // nothing to do: the attempts returned, or the process ended
+        }
+        watchState = WatchOwns;
     }
     helperStage( StageOpen );
     const auto process = OpenProcess( PROCESS_CREATE_PROCESS | PROCESS_QUERY_INFORMATION
@@ -976,6 +1321,12 @@ int runDumpHelper( int, char** )
     if ( !written ) {
         DeleteFileW( helperDumpPath );
         return failed( 5, why );
+    }
+    if ( watch ) {
+        if ( finishWatch() ) {
+            publishWatcherDump(); // #310
+        }
+        waitWhileOtherThreadFinishesWatch(); // the watchdog publishes this dump, then exits
     }
     return 0;
 }

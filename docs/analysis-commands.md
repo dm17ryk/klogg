@@ -1,6 +1,6 @@
 # Analysis through Commander, CLI and native MCP (P03d)
 
-All five operations use `executeAnalysisOperation` and the application-owned
+All analysis operations use `executeAnalysisOperation` and the application-owned
 `AnalysisJobService`. Widgets supply only frozen source/scope descriptors. MCP
 discovers the commands from normal CLI help and invokes the same Commander path.
 A running CILogg instance is required, as for existing Commander operations.
@@ -19,6 +19,21 @@ Use files for larger inputs because OS command-line limits are smaller than the
 object or JSON string and spools it into a temporary file for the duration of
 the CLI call. Do not combine it with `json_file`. No worker executable override
 is accepted from public requests.
+
+The job operations (`get_analysis_job`, `get_analysis_results`,
+`cancel_analysis_job`, `release_analysis_job`) also take the whole request as
+`--analysis-json` / `--json-file` instead of `--job-id`, `--cursor` and
+`--page-size`; the two forms are never combined. A typed capture-dataset request
+needs the JSON form, because its `dataset` selection and its cursor are objects,
+and so does `describe_dataset` (see [analysis-datasets.md](analysis-datasets.md)):
+
+```console
+cilogg command --action describe_dataset --json-file describe.json
+cilogg command --action get_analysis_results --json-file page.json
+```
+
+The Python client takes the same request as `analysis_json`, or as `job_id`,
+`cursor`, `page_size` and `dataset`.
 
 Example inline-text request:
 

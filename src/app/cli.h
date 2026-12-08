@@ -431,7 +431,8 @@ private:
             "    A preview or protocol route may set its own timeoutMs (100..10000) and "
             "resultLimitKiB (128..4096).\n"
             "  show_preview_decoder_settings [window selector]\n"
-            "  get_analysis_job --job-id <id> [tab selector]\n"
+            "  get_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
             "  value_counts [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
             "  get_value_count [--analysis-json <json> | --json-file <row.json>] [tab selector]\n"
             "  export_value_counts [--analysis-json <json> | --json-file <export.json>] [tab "
@@ -444,8 +445,16 @@ private:
             "selector]\n"
             "  get_analysis_results --job-id <id> [--cursor <cursor>] [--page-size <count>] [tab "
             "selector]\n"
-            "  cancel_analysis_job --job-id <id> [tab selector]\n"
-            "  release_analysis_job --job-id <id> [tab selector]\n"
+            "    Or the whole request as [--analysis-json <json> | --json-file <request.json>] "
+            "(jobId, cursor, pageSize, dataset); dataset selects typed capture pages, whose "
+            "cursor is an object. The job commands take the same JSON form.\n"
+            "  describe_dataset [--analysis-json <json> | --json-file <request.json>] [tab "
+            "selector]\n"
+            "    Typed capture-dataset descriptor of a regex job: jobId and dataset.\n"
+            "  cancel_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
+            "  release_analysis_job [--job-id <id> | --analysis-json <json> | --json-file "
+            "<request.json>] [tab selector]\n"
             "  show_regex_lab [--window-index <index> | tab selector]\n"
             "  get_regex_lab [--window-index <index> | tab selector]\n"
             "  set_regex_lab [--analysis-json <json> | --json-file <draft.json>] [tab selector]\n"
@@ -2192,6 +2201,37 @@ private:
             result.output_message = formatParserError( parser, message.arg( actionName ) );
             return false;
         };
+        // Reads exactly one of --analysis-json or --json-file as a JSON object of at most 16 MiB.
+        const auto readAnalysisJson = [ & ]() -> std::optional<QVariantMap> {
+            if ( parser.isSet( "analysis-json" ) == parser.isSet( jsonFileOption ) ) {
+                result.output_message = formatParserError( parser, "Provide exactly one of --analysis-json or --json-file." );
+                return std::nullopt;
+            }
+            QByteArray bytes;
+            constexpr qint64 AnalysisJsonBytes = 16 * 1024 * 1024;
+            if ( parser.isSet( jsonFileOption ) ) {
+                QFile file( parser.value( jsonFileOption ) );
+                if ( !file.open( QIODevice::ReadOnly ) || file.size() > AnalysisJsonBytes ) {
+                    result.output_message = formatParserError( parser, "Cannot read analysis JSON (maximum 16 MiB)." );
+                    return std::nullopt;
+                }
+                bytes = file.read( AnalysisJsonBytes + 1 );
+            }
+            else {
+                bytes = parser.value( "analysis-json" ).toUtf8();
+            }
+            if ( bytes.size() > AnalysisJsonBytes ) {
+                result.output_message = formatParserError( parser, "Analysis JSON exceeds 16 MiB." );
+                return std::nullopt;
+            }
+            QJsonParseError error;
+            const auto document = QJsonDocument::fromJson( bytes, &error );
+            if ( error.error != QJsonParseError::NoError || !document.isObject() ) {
+                result.output_message = formatParserError( parser, "Analysis JSON must be an object." );
+                return std::nullopt;
+            }
+            return document.object().toVariantMap();
+        };
         if ( !isCommanderPaneAction( *action )
              && ( hasPaneId || hasPaneIndex || hasDirection || hasPaneTabs ) ) {
             paneFailure( QStringLiteral(
@@ -2402,44 +2442,44 @@ private:
                  && !parser.isSet( jsonFileOption ) ) {
                 break;
             }
-            if ( parser.isSet( "analysis-json" ) == parser.isSet( jsonFileOption ) ) {
-                result.output_message = formatParserError( parser, "Provide exactly one of --analysis-json or --json-file." );
-                return result;
-            }
-            QByteArray bytes;
-            constexpr qint64 AnalysisJsonBytes = 16 * 1024 * 1024;
-            if ( parser.isSet( jsonFileOption ) ) {
-                QFile file( parser.value( jsonFileOption ) );
-                if ( !file.open( QIODevice::ReadOnly ) || file.size() > AnalysisJsonBytes ) {
-                    result.output_message = formatParserError( parser, "Cannot read analysis JSON (maximum 16 MiB)." );
-                    return result;
-                }
-                bytes = file.read( AnalysisJsonBytes + 1 );
-            }
-            else {
-                bytes = parser.value( "analysis-json" ).toUtf8();
-            }
-            if ( bytes.size() > AnalysisJsonBytes ) {
-                result.output_message = formatParserError( parser, "Analysis JSON exceeds 16 MiB." );
-                return result;
-            }
-            QJsonParseError error;
-            const auto document = QJsonDocument::fromJson( bytes, &error );
-            if ( bytes.size() > AnalysisJsonBytes || error.error != QJsonParseError::NoError || !document.isObject() ) {
-                result.output_message = formatParserError( parser, "Analysis JSON must be an object of at most 16 MiB." );
-                return result;
-            }
+            auto json = readAnalysisJson();
+            if ( !json ) return result;
             if ( *action == CommanderAction::SetRegexLab || *action == CommanderAction::SetValueCounts )
-                request.definitionPayload = document.object().toVariantMap();
+                request.definitionPayload = std::move( *json );
             else
-                request.analysisArguments = document.object().toVariantMap();
+                request.analysisArguments = std::move( *json );
             if ( !validateTabSelector( commanderActionToString( *action ), false, true ) ) return result;
             break;
         }
         case CommanderAction::GetAnalysisJob:
         case CommanderAction::GetAnalysisResults:
         case CommanderAction::CancelAnalysisJob:
-        case CommanderAction::ReleaseAnalysisJob: {
+        case CommanderAction::ReleaseAnalysisJob:
+        case CommanderAction::DescribeDataset: {
+            // F01h2: a typed request (dataset selection, typed cursor object) is a JSON object, so
+            // these operations also take the whole request as --analysis-json / --json-file. The
+            // JSON is the request; it is never merged with the flags.
+            const bool jobFlags
+                = parser.isSet( "job-id" ) || parser.isSet( "cursor" ) || parser.isSet( "page-size" );
+            if ( parser.isSet( "analysis-json" ) || parser.isSet( jsonFileOption ) ) {
+                if ( jobFlags ) {
+                    result.output_message = formatParserError(
+                        parser, "Use either --analysis-json/--json-file or --job-id, --cursor and "
+                                "--page-size, not both." );
+                    return result;
+                }
+                auto json = readAnalysisJson();
+                if ( !json ) return result;
+                request.analysisArguments = std::move( *json );
+                if ( !validateTabSelector( commanderActionToString( *action ), false, true ) ) return result;
+                break;
+            }
+            if ( *action == CommanderAction::DescribeDataset ) {
+                result.output_message = formatParserError(
+                    parser, "describe_dataset requires --analysis-json or --json-file with jobId and "
+                            "dataset." );
+                return result;
+            }
             const auto id = parser.value( "job-id" );
             if ( id.isEmpty() || id.size() > 128 ) {
                 result.output_message = formatParserError( parser, "An analysis --job-id is required (maximum 128 characters)." );

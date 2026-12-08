@@ -88,7 +88,14 @@ The helper takes a snapshot of the crashed process and dumps it, with the crashe
 
 The crashed process waits for the helper for at most 60 seconds, or 4 minutes for a full-memory dump. When that time runs out, it ends the helper and removes the unfinished dump. A dump the helper had already written is kept.
 
+Attempts 1 and 2 run inside the crashed process and pause its other threads while they run, so the crashed process cannot stop one that never returns (#310). Before attempt 1 the crash handler therefore starts the helper as a watcher, with the same 60-second or 4-minute limit:
+
+- If the attempts return in time, the crash handler ends the watcher and goes on as above.
+- If they do not, the watcher dumps a snapshot of the crashed process from outside, writes `dump watcher: took over`, ends the process, and writes the result to the record. For example, `dump result: written (attempt 1 of 3 did not return within 60000 ms; snapshot by the watcher)`.
+
 The record shows each attempt:
+
+- `dump attempt 1: started` and `dump attempt 2: started` are written before the in-process attempts, so a record whose process stopped there shows which attempt it was in.
 
 - `dump result:` says whether the dump was written, on which attempt, and each failed attempt's Windows error. For example, `written (attempt 3 of 3, snapshot; earlier errors: 0x800706f8 0x800706f8)`, or `failed (...; snapshot timed out in capture)` with the helper's stage.
 - `dump attempt times:` lists how long each attempt took.

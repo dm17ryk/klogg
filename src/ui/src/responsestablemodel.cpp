@@ -89,11 +89,11 @@ QVariant ResponsesTableModel::data( const QModelIndex& index, int role ) const
         break;
     case 2:
         if ( role == Qt::DisplayRole ) {
-            // A response that starts programs says so (#259b), and one a refused process step
-            // keeps from running at all (review round 6) says that instead.
+            // A response that starts programs says so (#259b), and one a refused process step, or
+            // (#322) a step of an unknown kind, keeps from running at all says that instead.
             const auto name
                 = !responseProcessRefusal( response ).isEmpty()
-                      ? tr( "%1 [cannot run: a process step is refused]" ).arg( response.name )
+                      ? tr( "%1 [cannot run: a step is refused]" ).arg( response.name )
                   : responseProcessPrograms( response ).isEmpty()
                       ? response.name
                       : tr( "%1 [starts programs]" ).arg( response.name );

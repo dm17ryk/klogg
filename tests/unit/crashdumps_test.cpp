@@ -752,6 +752,89 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
         CHECK( dumpsLeft().isEmpty() );
     }
 }
+
+TEST_CASE( "An in-process dump attempt that never returns is ended from outside, with a dump",
+           "[diagnostics][crashdumps]" )
+{
+    // #310: an in-process attempt suspends the crashed process's other threads, its own bounded
+    // wait among them, so a hung one used to leave the process stuck and the record without a
+    // result. The watcher started before attempt 1 takes over after the bound: it dumps a snapshot
+    // from outside, ends the process and writes the result. The stall hook blocks the attempt with
+    // its dump file open, as a real hang does.
+    struct Case {
+        const char* failures; // forced failures before the attempt that hangs
+        int attempt;          // the attempt that hangs
+        const char* stall;    // "inprocess", or also a stage where the watcher itself then stalls
+    };
+    // The third: the watcher writes its dump, then stalls freeing the snapshot; its watchdog still
+    // publishes that dump (a written dump is kept, as attempt 3's "free" case keeps one).
+    for ( const auto& hang : { Case{ "0", 1, "inprocess" }, Case{ "1", 2, "inprocess" },
+                               Case{ "0", 1, "inprocess,free" } } ) {
+        INFO( "attempt " << hang.attempt << " hangs, stall " << hang.stall );
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        const auto folder = dir.filePath( "crashes" );
+        QProcess process;
+        process.setWorkingDirectory( dir.path() );
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", hang.failures );
+        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", hang.stall );
+        // The watcher's bound; its snapshot dump comes after it (a real one: give it time).
+        constexpr int BoundMs = 5000;
+        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( BoundMs ) );
+        process.setProcessEnvironment( environment );
+        QElapsedTimer elapsed;
+        elapsed.start();
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ), { folder, "segv" } );
+        REQUIRE( process.waitForFinished( 120000 ) );
+        // Ended by the watcher, not after the crashed thread's 5 minutes (it is not suspended by
+        // the stall hook, but its wait would be by a real hang).
+        CHECK( elapsed.elapsed() < 90000 );
+        CHECK( elapsed.elapsed() >= BoundMs - 100 );
+        // The watcher ends the process as the crash would have.
+        CHECK( static_cast<uint>( process.exitCode() ) == 0xC0000005u );
+        const auto records
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
+        REQUIRE( records.size() == 1 );
+        // The watcher moves its dump and writes the result just after the process ends.
+        const auto watcherBusy = [ &folder ] {
+            return !QDir( folder )
+                        .entryList( { QStringLiteral( "*.watch*" ) }, QDir::Files )
+                        .isEmpty();
+        };
+        QString text;
+        QElapsedTimer finishing;
+        finishing.start();
+        do {
+            text = readText( QDir( folder ).filePath( records.front() ) );
+            if ( text.contains( "dump result:" ) && !watcherBusy() )
+                break;
+            std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        } while ( finishing.elapsed() < 15000 );
+        INFO( text.toStdString() );
+        // Said before each in-process attempt, so the record shows which one hung.
+        CHECK( text.contains( "dump attempt 1: started" ) );
+        CHECK( text.contains( "dump attempt 2: started" ) == ( hang.attempt == 2 ) );
+        CHECK( !text.contains( "dump snapshot: started" ) );
+        CHECK( text.contains( "dump watcher: took over" ) );
+        CHECK( text.contains( QStringLiteral( "dump result: written (attempt %1 of 3 did not return "
+                                              "within %2 ms; snapshot by the watcher)" )
+                                  .arg( hang.attempt )
+                                  .arg( BoundMs ) ) );
+        // The snapshot's dump, under the crash's name, with the crash's exception; nothing else left.
+        const auto files = QDir( folder ).entryList( QDir::Files );
+        INFO( files.join( QLatin1Char( ' ' ) ).toStdString() );
+        const auto dumps
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+        REQUIRE( dumps.size() == 1 );
+        CHECK( QDir( folder )
+                   .entryList( { QStringLiteral( "*.watch*" ), QStringLiteral( "*.stage" ) },
+                               QDir::Files )
+                   .isEmpty() );
+        CHECK( isMinidump( QDir( folder ).filePath( dumps.front() ) ) );
+        CHECK( dumpExceptionCode( QDir( folder ).filePath( dumps.front() ) ) == 0xC0000005u );
+    }
+}
 #endif
 
 TEST_CASE( "A report whose attachment cannot be copied is incomplete, so a crash is retried",

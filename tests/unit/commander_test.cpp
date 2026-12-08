@@ -71,6 +71,65 @@ TEST_CASE( "Analysis commands preserve JSON options through CLI and IPC", "[comm
     CHECK( CliParameters( { "cilogg", "command", "--action", "get_analysis_results", "--job-id", "job", "--page-size", "1.5" } ).parse_error );
 }
 
+TEST_CASE( "Typed dataset requests travel whole as analysis JSON", "[commander][analysiscommands]" )
+{
+    // F01h2: the dataset selection and the typed cursor are objects, which no flag can carry.
+    const QString typed = R"json({"jobId":"job","pageSize":3,"dataset":{"subpattern":0,"captures":["v"]},"cursor":{"kind":"cursor","token":"t"}})json";
+    CliParameters page( { "cilogg", "command", "--action", "get_analysis_results", "--analysis-json", typed, "--tab-id", "t1" } );
+    REQUIRE_FALSE( page.parse_error );
+    REQUIRE( page.commander_request );
+    const auto& arguments = page.commander_request->analysisArguments;
+    CHECK( arguments.value( "jobId" ) == "job" );
+    CHECK( arguments.value( "pageSize" ).toInt() == 3 );
+    CHECK( arguments.value( "dataset" ).toMap().value( "captures" ).toList() == QVariantList{ "v" } );
+    CHECK( arguments.value( "cursor" ).toMap().value( "token" ) == "t" );
+    CHECK( page.commander_request->definitionPayload.isEmpty() );
+    const auto restored = commanderRequestFromVariantMap( commanderRequestToVariantMap( *page.commander_request ) );
+    REQUIRE( restored );
+    CHECK( restored->analysisArguments == arguments );
+
+    const QString describe = R"json({"jobId":"job","dataset":{"subpattern":0}})json";
+    CliParameters described( { "cilogg", "command", "--action", "describe_dataset", "--analysis-json", describe } );
+    REQUIRE_FALSE( described.parse_error );
+    REQUIRE( described.commander_request );
+    CHECK( commanderActionToString( described.commander_request->action ) == "describe_dataset" );
+    CHECK( isCommanderAnalysisAction( described.commander_request->action ) );
+    CHECK( described.commander_request->analysisArguments.value( "dataset" ).toMap().contains( "subpattern" ) );
+
+    // The JSON is the request: no merge with the flags, and describe_dataset has no flag form.
+    for ( const auto& flag : { QStringList{ "--job-id", "job" }, QStringList{ "--cursor", "c" }, QStringList{ "--page-size", "2" } } ) {
+        QStringList argv{ "cilogg", "command", "--action", "get_analysis_results", "--analysis-json", typed };
+        argv << flag;
+        CHECK( CliParameters( argv ).parse_error );
+    }
+    for ( const auto& action : { "get_analysis_job", "cancel_analysis_job", "release_analysis_job", "describe_dataset" } ) {
+        INFO( action );
+        CHECK( CliParameters( { "cilogg", "command", "--action", action, "--job-id", "job", "--analysis-json", R"({"jobId":"job"})" } ).parse_error );
+    }
+    // A request file is read whole, as for the other analysis commands.
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    QFile file( directory.filePath( "request.json" ) );
+    REQUIRE( file.open( QIODevice::WriteOnly ) );
+    file.write( R"({"jobId":"from-file"})" );
+    file.close();
+    for ( const auto& action : { "get_analysis_job", "cancel_analysis_job", "release_analysis_job" } ) {
+        INFO( action );
+        CliParameters fromFile( { "cilogg", "command", "--action", action, "--json-file", file.fileName() } );
+        REQUIRE_FALSE( fromFile.parse_error );
+        CHECK( fromFile.commander_request->analysisArguments == QVariantMap{ { "jobId", "from-file" } } );
+    }
+    CHECK( CliParameters( { "cilogg", "command", "--action", "describe_dataset", "--job-id", "job" } ).parse_error );
+    CHECK( CliParameters( { "cilogg", "command", "--action", "describe_dataset", "--analysis-json", "[]" } ).parse_error );
+    CHECK( CliParameters( { "cilogg", "command", "--action", "get_analysis_job", "--analysis-json", "{}", "--json-file", "x.json" } ).parse_error );
+
+    // Native MCP builds its catalog from this help text; the JSON form is discoverable.
+    const CliParameters help( { "cilogg", "command", "--help" } );
+    const auto commands = cilogg::mcp::parseCommandHelp( help.exit_message ).value( "commands" ).toObject();
+    CHECK( commands.value( "describe_dataset" ).toString().contains( "--analysis-json" ) );
+    CHECK( commands.value( "get_analysis_results" ).toString().contains( "dataset" ) );
+}
+
 TEST_CASE( "Regex Lab commands support window selectors and round trip definitions", "[commander][regexlab]" )
 {
     for ( const auto& name : { "show_regex_lab", "get_regex_lab", "set_regex_lab",
