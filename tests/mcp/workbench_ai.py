@@ -18,8 +18,11 @@ from workbench_contracts import ParityError, compare_json
 
 LOG = logging.getLogger("workbench.ai")
 OPERATIONS = ("open_file", "close_tab", "get_info", "ai_ask", "ai_history", "ai_cancel",
-              "ai_detect_local")
+              "ai_detect_local", "ai_search")
 ANSWER = "The connection to the server failed at [L2]; the next line [L3] is a retry."
+# #340: the answer to a search request is a proposal, as a model would write it.
+SEARCH_ANSWER = ('Here it is:\n```json\n{"pattern": "connect .* failed", "regex": true, '
+                 '"explanation": "Failed connections."}\n```')
 SECRET_IP = "192.168.7.20"
 
 
@@ -54,9 +57,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(404, {"error": "not found"})
             return
         _Endpoint.requests.append({"path": self.path, "body": body})
+        system = " ".join(str(message.get("content", "")) for message in body.get("messages", [])
+                          if message.get("role") == "system")
+        content = SEARCH_ANSWER if "one CILogg search" in system else ANSWER
         reply = {
             "model": body.get("model", ""),
-            "choices": [{"message": {"role": "assistant", "content": ANSWER},
+            "choices": [{"message": {"role": "assistant", "content": content},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 10},
         }
@@ -175,12 +181,63 @@ def exercise_ai(cli, command, catalog, artifacts):
                                   success=False)
             if refused.get("reason") != "not_running":
                 raise ParityError(f"ai_cancel_refusal: {transport} {refused}")
+        proposal = _exercise_search(cli, command, tab)
         detected = _exercise_detect_local(cli, command)
         return {"id": "ai-ask", "passed": True, "citedLines": entry["citedLines"],
                 "sentLines": through_cli["sentLines"], "bytes": through_cli["bytes"],
-                "detectedServers": len(detected["servers"])}
+                "detectedServers": len(detected["servers"]),
+                "searchMatches": proposal["sampleMatches"]}
     finally:
         command("close_tab", {"tab_id": tab})
+
+
+def _exercise_search(cli, command, tab):
+    """#340: ai_search previews like ai_ask (its own digest), and the stored proposal is the
+    model's search, checked on the sent lines; nothing is searched."""
+    request = {"question": "failed connections", "scope": "tab"}
+    through_cli = cli("ai_search", "--analysis-json", json.dumps(request), "--tab-id", tab)
+    through_mcp = command("ai_search", {"analysis_json": request, "tab_id": tab})
+    compare_json(through_cli, through_mcp, "$.search_preview")
+    if SECRET_IP in through_cli["text"] or through_cli["sentLines"] != 3:
+        raise ParityError(f"ai_search_preview: {through_cli}")
+    ask_digest = cli("ai_ask", "--analysis-json",
+                     json.dumps({"question": "failed connections", "scope": "tab"}),
+                     "--tab-id", tab)["digest"]
+    if ask_digest == through_cli["digest"]:
+        raise ParityError("ai_search_digest_same_as_ask")
+    before = len(_Endpoint.requests)
+    refused = command("ai_search", {"analysis_json": dict(request, send=True, digest=ask_digest),
+                                    "tab_id": tab}, success=False)
+    if refused.get("reason") != "preview_changed" or len(_Endpoint.requests) != before:
+        raise ParityError(f"ai_search_sent_with_ask_digest: {refused}")
+
+    sent = command("ai_search", {"analysis_json": dict(request, send=True,
+                                                       digest=through_cli["digest"]),
+                                 "tab_id": tab})
+    entry_id = sent["id"]
+    deadline = time.monotonic() + 30
+    while True:
+        entry = cli("ai_history", "--analysis-json", json.dumps({"id": entry_id}))["entry"]
+        if entry["state"] != "running":
+            break
+        if time.monotonic() > deadline:
+            raise ParityError("ai_search_timeout")
+        time.sleep(0.05)
+    if entry["state"] != "completed" or entry["kind"] != "search":
+        raise ParityError(f"ai_search_failed: {entry.get('error')}")
+    compare_json(entry, command("ai_history", {"analysis_json": {"id": entry_id}})["entry"],
+                 "$.search_history")
+    proposal = entry["proposal"]
+    compare_json("connect .* failed", proposal["pattern"], "$.proposal.pattern")
+    compare_json(True, proposal["valid"], "$.proposal.valid")
+    compare_json([2], proposal["matchedLines"], "$.proposal.matchedLines")
+    if entry["inputTokens"] != 10 or entry["elapsedMs"] < 0:
+        raise ParityError(f"ai_search_usage: {entry}")
+    body = _Endpoint.requests[-1]["body"]
+    user = body["messages"][-1]["content"]
+    if SECRET_IP in user or "Find: failed connections" not in user:
+        raise ParityError("ai_search_request")
+    return proposal
 
 
 def _exercise_detect_local(cli, command):

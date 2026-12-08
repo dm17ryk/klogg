@@ -6,6 +6,7 @@
 // The lines are read through the same frozen analysis scopes Regex Lab uses; nothing is sent
 // without `send`, and nothing changes the source.
 #include "aiaskdock.h"
+#include "aisearch.h"
 #include "aiservice.h"
 #include "analysisjob.h"
 #include "log.h"
@@ -211,13 +212,16 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
         return commanderSuccess( {}, { { "id", id }, { "state", "cancelled" } } );
     }
 
-    // ai_ask
+    // ai_ask, and ai_search (#340): the same scope, preview, redaction and digest; a search asks
+    // for a proposed pattern, and its default scope is the visible lines, samples of the format.
     if ( !service.isEnabled() ) {
         return aiFailure( "ai_disabled",
                           tr( "No AI provider is configured (Preferences > AI)." ) );
     }
+    const bool isSearch = request.action == CommanderAction::AiSearch;
     const auto question = arguments.value( "question" ).toString().trimmed();
-    const auto kind = arguments.value( "scope", scope::Selection ).toString();
+    const auto kind
+        = arguments.value( "scope", isSearch ? scope::Visible : scope::Selection ).toString();
     // Only a real boolean sends: "send":"no" must not turn into true.
     const auto sendValue = arguments.value( "send", false );
     if ( sendValue.typeId() != QMetaType::Bool ) {
@@ -296,7 +300,8 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
     lines.scopeLimited = source->scopeLimited;
     lines.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );
     lines.sourceGeneration = source->snapshot.generation;
-    auto preview = buildPreview( lines, question, askSettings, service.destination() );
+    auto preview = buildPreview( lines, question, askSettings, service.destination(),
+                                 isSearch ? cilogg::ai::kind::Search : cilogg::ai::kind::Ask );
     preview.sourcePath = session_.getFilename( crawler );
 
     auto payload = previewToVariantMap( preview, !send || arguments.value( "includeText" ).toBool() );
@@ -315,7 +320,8 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
                                   "again before sending." ) );
         }
         QString reason;
-        const auto id = service.startAsk( preview, &reason );
+        const auto id = isSearch ? service.startSearch( preview, &reason )
+                                 : service.startAsk( preview, &reason );
         if ( id.isEmpty() ) {
             return aiFailure( reason, reason == QLatin1String( "empty_scope" )
                                           ? tr( "The scope has no lines to send." )
@@ -324,7 +330,8 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
         payload.insert( "id", id );
         payload.insert( "state", service.isRunning( id ) ? QStringLiteral( "running" )
                                                          : service.history().find( id )->state );
-        LOG_INFO << "Ask AI sent id=" << id << " scope=" << kind << " lines="
+        LOG_INFO << ( isSearch ? "AI search sent id=" : "Ask AI sent id=" ) << id
+                 << " scope=" << kind << " lines="
                  << preview.sentLines.size() << " bytes=" << preview.bytes
                  << " partial=" << preview.partial;
     }

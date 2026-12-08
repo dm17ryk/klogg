@@ -1,5 +1,8 @@
 #include "aiservice.h"
 
+#include "aisearch.h"
+#include "log.h"
+
 #include <QPointer>
 #include <QUuid>
 
@@ -177,6 +180,16 @@ void AiService::withProvider( ProviderDone done )
 
 QString AiService::startAsk( const AskPreview& preview, QString* error )
 {
+    return start( preview, kind::Ask, error );
+}
+
+QString AiService::startSearch( const AskPreview& preview, QString* error )
+{
+    return start( preview, kind::Search, error );
+}
+
+QString AiService::start( const AskPreview& preview, const QString& entryKind, QString* error )
+{
     const auto fail = [ error ]( const QString& reason ) {
         if ( error ) {
             *error = reason;
@@ -186,6 +199,10 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     if ( !isEnabled() ) {
         return fail( QStringLiteral( "ai_disabled" ) );
     }
+    // The preview's digest was computed for its kind: an ask preview is never sent as a search.
+    if ( preview.kind != entryKind ) {
+        return fail( QStringLiteral( "preview_kind" ) );
+    }
     if ( preview.question.isEmpty() ) {
         return fail( QStringLiteral( "question_required" ) );
     }
@@ -194,6 +211,7 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     }
 
     HistoryEntry entry;
+    entry.kind = entryKind;
     entry.id = QUuid::createUuid().toString( QUuid::WithoutBraces );
     entry.createdUtc = QDateTime::currentDateTimeUtc();
     entry.state = QStringLiteral( "running" );
@@ -217,8 +235,14 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
     history().save();
     Q_EMIT historyChanged( id );
 
-    const auto request = askRequest( preview );
+    const auto request
+        = entryKind == kind::Search ? searchRequest( preview ) : askRequest( preview );
     running_.insert( id, [] {} );
+    Pending pending;
+    if ( entryKind == kind::Search ) {
+        pending.sampleText = preview.text;
+    }
+    pending_.insert( id, pending );
     QPointer<AiService> self( this );
     // The preview was approved for this destination; if the settings change before the provider
     // is ready (e.g. while a key is being stored), nothing is sent.
@@ -249,6 +273,9 @@ QString AiService::startAsk( const AskPreview& preview, QString* error )
             auto updated = *stored;
             updated.local = provider->isLocal();
             self->history().put( updated );
+        }
+        if ( self->pending_.contains( id ) ) {
+            self->pending_[ id ].sent.start();
         }
         // The provider is kept alive by the callback until it answers.
         auto cancel = provider->chat( request, [ self, id, provider ]( const ChatResult& result ) {
@@ -285,12 +312,43 @@ void AiService::finish( const QString& id, const ChatResult& result )
         return;
     }
     running_.remove( id );
+    const auto pending = pending_.take( id );
     const auto* stored = history().find( id );
     if ( !stored ) {
         return;
     }
     auto entry = *stored;
-    if ( result.ok ) {
+    if ( pending.sent.isValid() ) {
+        entry.elapsedMs = pending.sent.elapsed();
+    }
+    entry.inputTokens = result.usage.inputTokens;
+    entry.outputTokens = result.usage.outputTokens;
+    if ( result.ok && entry.kind == kind::Search ) {
+        entry.answer = result.text;
+        entry.model = result.model;
+        const auto parsed = parseSearchProposal( result.text );
+        if ( parsed.proposal ) {
+            entry.state = QStringLiteral( "completed" );
+            auto proposal = parsed.proposal->toVariantMap();
+            const auto check = checkProposal( *parsed.proposal, pending.sampleText );
+            const auto checked = check.toVariantMap();
+            for ( auto it = checked.begin(); it != checked.end(); ++it ) {
+                proposal.insert( it.key(), it.value() );
+            }
+            entry.proposal = proposal;
+            LOG_INFO << "AI search proposal id=" << id << " valid=" << check.valid
+                     << " sampleMatches=" << check.sampleMatches << "/" << check.sampleLines
+                     << " elapsedMs=" << entry.elapsedMs;
+        }
+        else {
+            // The answer is kept so the user can see what the model wrote.
+            entry.state = QStringLiteral( "failed" );
+            entry.error = QStringLiteral( "The model's answer is not a search proposal: %1" )
+                              .arg( parsed.error );
+            LOG_INFO << "AI search answer refused id=" << id << " reason=" << parsed.error;
+        }
+    }
+    else if ( result.ok ) {
         entry.state = QStringLiteral( "completed" );
         entry.answer = result.text;
         entry.model = result.model;

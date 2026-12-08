@@ -6,6 +6,7 @@
 #include "aisettings.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QMap>
 #include <QObject>
 
@@ -45,6 +46,9 @@ public:
     // Records a running entry for the preview and sends it. Fails (empty id) when AI is off or
     // nothing is to be sent.
     QString startAsk( const AskPreview& preview, QString* error );
+    // Natural-language search (#340): the same, for a preview built with kind "search". The
+    // answer is stored as a proposal, compiled and tried on the sent lines; nothing is searched.
+    QString startSearch( const AskPreview& preview, QString* error );
     bool cancel( const QString& id );
     bool isRunning( const QString& id ) const
     {
@@ -94,7 +98,14 @@ private:
     AiService();
     using ProviderDone = std::function<void( std::shared_ptr<AiProvider> provider, QString error )>;
     void withProvider( ProviderDone done );
+    QString start( const AskPreview& preview, const QString& kind, QString* error );
     void finish( const QString& id, const ChatResult& result );
+
+    struct Pending {
+        QElapsedTimer sent;    // started when the request goes to the provider
+        QString sampleText;    // search: the sent lines the proposal is tried on
+    };
+    QMap<QString, Pending> pending_;
 
     std::shared_ptr<AiProvider> override_;
     std::shared_ptr<AiProvider> cached_;

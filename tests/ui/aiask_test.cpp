@@ -11,7 +11,9 @@
 #include "tabbedcrawlerwidget.h"
 
 #include <QAction>
+#include <QComboBox>
 #include <QFile>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -299,4 +301,137 @@ TEST_CASE( "Ask AI is hidden without a provider and answers with cited lines", "
     service.setProviderOverride( nullptr );
     CHECK_FALSE( toggle->isVisible() );
     CHECK_FALSE( dock->isVisible() );
+}
+
+TEST_CASE( "Find lines proposes a search that runs only when the user chooses", "[ui][ai]" )
+{
+    ProviderReset reset;
+    auto& service = AiService::instance();
+    auto session = std::make_shared<Session>();
+    auto& settings = SessionInfo::getSynced();
+    const QString windowId = "AiSearchIntegration";
+    settings.add( windowId );
+    settings.save();
+    MainWindow window( WindowSession{ session, windowId, 0 } );
+    window.show();
+
+    QTemporaryDir directory;
+    const auto path = directory.filePath( "sockets.log" );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "tcp send failed err=-5\n"
+                    "socket 3 closed\n"
+                    "modem ready from 10.0.0.9\n"
+                    "tcp send failed err=-11\n" );
+    }
+    CommanderRequest open;
+    open.action = CommanderAction::OpenFile;
+    open.filePath = path;
+    REQUIRE( window.executeCommanderRequest( open ).ok() );
+    auto* crawler = window.findChild<CrawlerWidget*>();
+    REQUIRE( crawler );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            QString error;
+            const auto request = crawler->analysisRequest( "whole_file", &error );
+            return !crawler->isLoadingInProgress() && request
+                   && request->snapshot.lineCount.get() == 4;
+        },
+        10000 ) );
+    const auto tabId = window.findChild<TabbedCrawlerWidget*>()->tabIdAt( 0 );
+
+    auto fake = std::make_shared<FakeAiProvider>();
+    ChatResult scripted;
+    scripted.ok = true;
+    scripted.text = "```json\n{\"pattern\":\"send failed err=-\\\\d+\",\"regex\":true,"
+                    "\"explanation\":\"Failed TCP sends.\"}\n```";
+    fake->queueChat( scripted );
+    service.setProviderOverride( fake );
+
+    // The command previews like ai_ask, with its own digest: an ask digest does not send it.
+    auto preview = aiCommand( window, CommanderAction::AiSearch,
+                              { { "question", "failed sends" }, { "scope", "tab" } }, tabId );
+    REQUIRE( preview.ok() );
+    CHECK( preview.payload.value( "text" ).toString().contains( "L3: modem ready from <IP>" ) );
+    const auto askPreview = aiCommand( window, CommanderAction::AiAsk,
+                                       { { "question", "failed sends" }, { "scope", "tab" } },
+                                       tabId );
+    REQUIRE( askPreview.ok() );
+    CHECK( askPreview.payload.value( "digest" ) != preview.payload.value( "digest" ) );
+    auto refused = aiCommand( window, CommanderAction::AiSearch,
+                              { { "question", "failed sends" },
+                                { "scope", "tab" },
+                                { "send", true },
+                                { "digest", askPreview.payload.value( "digest" ) } },
+                              tabId );
+    CHECK( refused.payload.value( "reason" ) == "preview_changed" );
+    CHECK( fake->chatRequests().empty() );
+
+    // From the panel in Find lines mode.
+    auto* dock = window.findChild<AiAskDock*>( "aiAskDock" );
+    REQUIRE( dock );
+    dock->prepare( "tab" );
+    auto* mode = dock->findChild<QComboBox*>( "aiAskMode" );
+    REQUIRE( mode );
+    mode->setCurrentIndex( mode->findData( "search" ) );
+    CHECK( dock->state().value( "mode" ) == "search" );
+    dock->findChild<QPlainTextEdit*>( "aiAskQuestion" )->setPlainText( "failed sends" );
+    auto* send = dock->findChild<QPushButton*>( "aiAskSend" );
+    REQUIRE( send->isEnabled() );
+    send->click();
+    REQUIRE( QTest::qWaitFor( [ & ] { return !fake->chatRequests().empty(); }, 5000 ) );
+    const auto sent = fake->chatRequests()[ 0 ].messages[ 0 ].text;
+    CHECK( sent.contains( "L1: tcp send failed err=-5" ) );
+    CHECK_FALSE( sent.contains( "10.0.0.9" ) );
+    CHECK( sent.contains( "Find: failed sends" ) );
+
+    auto* answer = dock->findChild<QTextBrowser*>( "aiAskAnswer" );
+    auto* openLab = dock->findChild<QPushButton*>( "aiAskOpenLab" );
+    auto* runSearch = dock->findChild<QPushButton*>( "aiAskRunSearch" );
+    REQUIRE( openLab );
+    REQUIRE( runSearch );
+    REQUIRE( QTest::qWaitFor( [ & ] { return openLab->isEnabled(); }, 5000 ) );
+    CHECK( runSearch->isEnabled() );
+    const auto html = answer->toHtml();
+    CHECK( html.contains( "send failed err=-\\d+" ) );
+    CHECK( html.contains( "Failed TCP sends." ) );
+    CHECK( html.contains( "Matches 2 of the 4 lines sent: L1, L4" ) );
+
+    // Nothing was searched: the tab's search is untouched until the user chooses.
+    auto* searchText = crawler->findChild<QLineEdit*>( "searchLineEditInner" );
+    REQUIRE( searchText );
+    CHECK( searchText->text().isEmpty() );
+
+    // Open in Regex Lab fills the Lab's draft for the proposal's tab; it does not run it.
+    openLab->click();
+    CommanderRequest getLab;
+    getLab.action = CommanderAction::GetRegexLab;
+    const auto lab = window.executeCommanderRequest( getLab );
+    REQUIRE( lab.ok() );
+    CHECK( lab.payload.value( "visible" ).toBool() );
+    const auto draft = lab.payload.value( "draft" ).toMap();
+    CHECK( draft.value( "pattern" ) == "send failed err=-\\d+" );
+    CHECK( draft.value( "scope" ) == "whole_file" );
+    CHECK_FALSE( draft.value( "options" ).toMap().value( "plainText" ).toBool() );
+    CHECK( lab.payload.value( "sourceTabId" ) == tabId );
+    CHECK( lab.payload.value( "jobId" ).toString().isEmpty() );
+    CHECK( searchText->text().isEmpty() );
+
+    // Search runs it as the tab's search.
+    runSearch->click();
+    REQUIRE( QTest::qWaitFor( [ & ] { return searchText->text() == "send failed err=-\\d+"; },
+                              5000 ) );
+
+    // The stored entry is a search with its proposal, through the history command.
+    const auto history = aiCommand( window, CommanderAction::AiHistory, { { "limit", 1 } } );
+    const auto entry = history.payload.value( "entries" ).toList().value( 0 ).toMap();
+    CHECK( entry.value( "kind" ) == "search" );
+    CHECK( entry.value( "proposal" ).toMap().value( "sampleMatches" ).toInt() == 2 );
+
+    // An answer entry shows no proposal buttons.
+    dock->showEntry( "not-a-search" );
+    CHECK_FALSE( openLab->isVisible() );
+    CHECK_FALSE( dock->openProposalInLab().ok() );
+    service.setProviderOverride( nullptr );
 }
