@@ -2841,8 +2841,11 @@ QByteArray savedStep( int id, int index )
     const auto loaded = ActionsRepository().load();
     for ( const auto& response : loaded.responses ) {
         if ( response.id == id && index < response.response.steps.size() ) {
+            // The step as read: a refused process step keeps its source, a step of an unknown
+            // kind all of its object.
+            const auto& step = response.response.steps.at( index );
             return QJsonDocument( QJsonObject::fromVariantMap(
-                                      response.response.steps.at( index ).process.source ) )
+                                      step.isUnknown() ? step.unknownSource : step.process.source ) )
                 .toJson( QJsonDocument::Compact );
         }
     }
