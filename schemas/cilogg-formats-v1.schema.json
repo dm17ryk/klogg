@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/dm17ryk/klogg/blob/master/schemas/cilogg-formats-v1.schema.json",
   "title": "CILogg format profiles, version 1",
-  "description": "A format profile (F02) and the store file that holds the user's profiles. The C++ codec (src/logformat) is the authority; this schema documents the same shape and is checked against the codec by tests/unit/formatschema_test.cpp. Lengths here count code points; the codec bounds UTF-16 code units and is stricter for characters outside the BMP. Some rules are the codec's alone: role fields must name declared fields, field IDs must be unique, the whole profile with room for its revision is at most 1 MiB, and text may not hold hidden controls or unpaired surrogates.",
+  "description": "A format profile (F02) and the store file that holds the user's profiles. The C++ codec (src/logformat) is the authority; this schema documents the same shape and is checked against the codec by tests/unit/formatschema_test.cpp. Lengths here count code points; the codec bounds UTF-16 code units and is stricter for characters outside the BMP. Some rules are the codec's alone: a revision is at most 18446744073709551615 (the pattern admits any 20 digits), role fields must name declared fields, field IDs must be unique, the whole profile with room for its revision is at most 1 MiB, and text may not hold hidden controls or unpaired surrogates.",
   "$defs": {
     "formatProfile": {
       "description": "One format profile. revision is present once a registry has published the profile.",

@@ -57,17 +57,19 @@ TEST_CASE( "Format operations put, get and list profiles with revision conflicts
     CHECK( created.payload.value( "persisted" ).toBool() );
     CHECK( saves == 1 );
 
-    // Unchanged content: no new revision and no save.
+    // Unchanged content: no new revision, but the store is still written, so "persisted" says what
+    // is on disk even after an earlier save failed.
     const auto same = run( registry, "put_format", { { "format", profile() }, { "expectedRevision", "1" } }, persist );
     REQUIRE( same.ok );
     CHECK( same.payload.value( "revision" ) == QStringLiteral( "1" ) );
     CHECK_FALSE( same.payload.value( "published" ).toBool() );
-    CHECK( saves == 1 );
+    CHECK( same.payload.value( "persisted" ).toBool() );
+    CHECK( saves == 2 );
 
     const auto edited = run( registry, "put_format", { { "format", profile( "v2" ) }, { "expectedRevision", "1" } }, persist );
     REQUIRE( edited.ok );
     CHECK( edited.payload.value( "revision" ) == QStringLiteral( "2" ) );
-    CHECK( saves == 2 );
+    CHECK( saves == 3 );
     CHECK( reason( run( registry, "put_format", { { "format", profile( "v3" ) }, { "expectedRevision", "1" } } ) )
            == QStringLiteral( "revision_conflict@expectedRevision" ) );
     CHECK( reason( run( registry, "put_format", { { "format", profile( "v3" ) } } ) )
@@ -107,6 +109,23 @@ TEST_CASE( "Format operations put, get and list profiles with revision conflicts
     CHECK_FALSE( unsaved.payload.value( "persisted" ).toBool() );
     CHECK( unsaved.payload.value( "persistError" ) == QStringLiteral( "disk full" ) );
     CHECK( registry.latest( Id )->revision == 3 );
+    // Repeating the put once the store can be written again stores it.
+    const auto retried = run( registry, "put_format", { { "format", profile( "v3" ) }, { "expectedRevision", "3" } }, persist );
+    REQUIRE( retried.ok );
+    CHECK_FALSE( retried.payload.value( "published" ).toBool() );
+    CHECK( retried.payload.value( "persisted" ).toBool() );
+    // Without storage nothing is stored.
+    CHECK_FALSE( run( registry, "put_format", { { "format", profile( "v3" ) }, { "expectedRevision", "3" } } )
+                     .payload.value( "persisted" ).toBool() );
+
+    // Builtin and plugin profiles never come through put_format.
+    for ( const auto* source : { "builtin", "plugin" } ) {
+        auto foreign = profile();
+        foreign.insert( "id", QStringLiteral( "5e6f7081-9203-4b4c-8d5e-6f7081920314" ) );
+        foreign.insert( "provenance", QVariantMap{ { "source", source }, { "origin", "" } } );
+        CHECK( reason( run( registry, "put_format", { { "format", foreign } } ) )
+               == QStringLiteral( "invalid_member@format.provenance.source" ) );
+    }
 }
 
 TEST_CASE( "Format operations validate profiles and their sample assertions", "[data][F02]" )
@@ -173,10 +192,10 @@ TEST_CASE( "F02_manual_profile_survives_reopen_and_revisions: stored profiles ke
         LogFormatRegistry registry;
         REQUIRE( run( registry, "put_format", { { "format", profile() } } ).ok );
         REQUIRE( run( registry, "put_format", { { "format", profile( "v2" ) }, { "expectedRevision", "1" } } ).ok );
-        auto builtin = profile();
-        builtin.insert( "id", QStringLiteral( "3c7a5b4d-0e2f-4a8b-9c6d-1e2f3a4b5c6d" ) );
-        builtin.insert( "provenance", QVariantMap{ { "source", "builtin" }, { "origin", "" } } );
-        REQUIRE( run( registry, "put_format", { { "format", builtin } } ).ok );
+        auto builtin = *decodeFormatProfile( QJsonObject::fromVariantMap( profile() ) ).value;
+        builtin.id = QStringLiteral( "3c7a5b4d-0e2f-4a8b-9c6d-1e2f3a4b5c6d" );
+        builtin.provenance.source = ProfileSource::Builtin;
+        REQUIRE( registry.put( builtin, std::nullopt ).value ); // as the application would add one
         REQUIRE( saveFormatProfiles( path, registry ).ok );
     }
     const auto loaded = loadFormatProfiles( path );
@@ -217,5 +236,73 @@ TEST_CASE( "F02_manual_profile_survives_reopen_and_revisions: stored profiles ke
     foreign.close();
     const auto refused = loadFormatProfiles( foreign.fileName() );
     CHECK( refused.profiles.empty() );
+    CHECK_FALSE( refused.complete );
     CHECK( refused.warnings.front().contains( QStringLiteral( "unsupported format store version" ) ) );
+}
+
+TEST_CASE( "The format store never loses what it did not write", "[data][F02]" )
+{
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto path = directory.filePath( QStringLiteral( "format_profiles.json" ) );
+    const auto put = []( LogFormatRegistry& registry, FormatProfileStore& store, const QVariantMap& format,
+                         const QVariantMap& extra = {} ) {
+        auto arguments = extra;
+        arguments.insert( "format", format );
+        return executeFormatOperation( registry, QStringLiteral( "put_format" ), arguments,
+                                       [ & ] { return store.save( registry ); } );
+    };
+
+    SECTION( "a store written by a newer build is kept as a backup before it is replaced" )
+    {
+        QFile newer( path );
+        REQUIRE( newer.open( QIODevice::WriteOnly ) );
+        const QByteArray future = R"({"schemaVersion":2,"profiles":[{"future":true}]})";
+        newer.write( future );
+        newer.close();
+        LogFormatRegistry registry;
+        FormatProfileStore store( path );
+        CHECK_FALSE( store.load( registry ).isEmpty() );
+        const auto result = put( registry, store, profile() );
+        REQUIRE( result.ok );
+        CHECK( result.payload.value( "persisted" ).toBool() );
+        REQUIRE_FALSE( store.lastBackup().isEmpty() );
+        QFile backup( store.lastBackup() );
+        REQUIRE( backup.open( QIODevice::ReadOnly ) );
+        CHECK( backup.readAll() == future );
+        CHECK( loadFormatProfiles( path ).profiles.size() == 1 );
+        // Once replaced by a complete store, later saves make no more backups.
+        REQUIRE( put( registry, store, profile( "v2" ), { { "expectedRevision", "1" } } ).ok );
+        CHECK( store.lastBackup().isEmpty() );
+    }
+
+    SECTION( "two instances merge each other's new profiles and refuse to overwrite a changed one" )
+    {
+        LogFormatRegistry first;
+        LogFormatRegistry second;
+        FormatProfileStore firstStore( path );
+        FormatProfileStore secondStore( path );
+        CHECK( firstStore.load( first ).isEmpty() );
+        CHECK( secondStore.load( second ).isEmpty() ); // both loaded before either wrote
+
+        REQUIRE( put( first, firstStore, profile() ).payload.value( "persisted" ).toBool() );
+        auto other = profile();
+        other.insert( "id", QStringLiteral( "6f708192-0314-4c5d-8e6f-708192031425" ) );
+        other.insert( "name", QStringLiteral( "Other" ) );
+        REQUIRE( put( second, secondStore, other ).payload.value( "persisted" ).toBool() );
+        // The second save took the first instance's profile instead of dropping it.
+        CHECK( second.latest( Id ) );
+        CHECK( loadFormatProfiles( path ).profiles.size() == 2 );
+
+        // Both edit the same profile from revision 1: the later save is refused, nothing is lost.
+        REQUIRE( put( first, firstStore, profile( "first" ), { { "expectedRevision", "1" } } )
+                     .payload.value( "persisted" ).toBool() );
+        const auto clash = put( second, secondStore, profile( "second" ), { { "expectedRevision", "1" } } );
+        REQUIRE( clash.ok ); // published in this instance's registry...
+        CHECK_FALSE( clash.payload.value( "persisted" ).toBool() ); // ...but not over the other one's
+        CHECK( clash.payload.value( "persistError" ).toString().contains( QStringLiteral( "changed by another CILogg" ) ) );
+        LogFormatRegistry reopened;
+        restoreFormatProfiles( reopened, loadFormatProfiles( path ) );
+        CHECK( reopened.latest( Id )->description == QStringLiteral( "first" ) );
+    }
 }

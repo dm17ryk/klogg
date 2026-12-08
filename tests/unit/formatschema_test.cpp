@@ -184,6 +184,14 @@ TEST_CASE( "F02 format schema and codec reject the same malformed profiles", "[d
     both( []( QJsonObject& wire ) {
         wire.insert( QStringLiteral( "multiline" ), QJsonObject{ { QStringLiteral( "mode" ), QStringLiteral( "continuation" ) } } );
     } );
+    // A documented gap: the pattern admits any 20 digits, the codec only revisions up to 2^64-1.
+    auto huge = encodeFormatProfile( profile() );
+    huge.insert( QStringLiteral( "revision" ), QStringLiteral( "99999999999999999999" ) );
+    CHECK( validator.validate( huge, QStringLiteral( "formatProfile" ) ).isEmpty() );
+    CHECK_FALSE( decodeFormatProfile( QJsonDocument( huge ).toJson() ).value );
+    CHECK( validator.def( QStringLiteral( "formatProfile" ) ).isEmpty() == false );
+    CHECK( loadSchema().value( QStringLiteral( "description" ) ).toString().contains( QStringLiteral( "18446744073709551615" ) ) );
+
     // A stored profile must carry its revision.
     QJsonObject store{ { QStringLiteral( "schemaVersion" ), 1 },
                        { QStringLiteral( "profiles" ), QJsonArray{ encodeFormatProfile( profile() ) } } };

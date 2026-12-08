@@ -43,13 +43,24 @@ cilogg command --action put_format --json-file profile.json
 
 ## Store
 
-The user's profiles are stored in `format_profiles.json` next to the settings file as
+The user's profiles are stored in `format_profiles.json` next to the settings file as compact
 `{"schemaVersion": 1, "profiles": [profile...]}`: the latest revision of every user or imported
-profile, revision included, so a profile and its revision number survive a restart. The file is
-replaced atomically after every `put_format` that published a new revision; when that fails the
-publication stands and the payload says `"persisted": false` with the reason. The store is read the
-first time a format command runs. An entry that does not decode is skipped with a logged warning;
-an unreadable or foreign file loads nothing and is left untouched until the next successful save.
+profile, revision included, so a profile and its revision number survive a restart. `put_format`
+accepts only user and imported profiles; builtin and plugin profiles come with the application or a
+plugin. The store is read the first time a format command runs.
+
+- Every successful `put_format` writes the file atomically, unchanged content included, so
+  `"persisted"` always says what is on disk; a failed save leaves the publication and reports
+  `"persisted": false` with the reason.
+- Nothing is lost silently. An entry that does not decode is skipped with a logged warning; a file
+  that is not fully understood (unreadable, a newer store version, skipped entries) is copied to
+  `format_profiles.json.<UTC time>.bak` before the first save replaces it.
+- Saving holds `format_profiles.json.lock`. If another CILogg changed the file since this one read
+  or wrote it, profiles it added are merged in first; a profile both changed is `store_conflict`
+  and nothing is written until the application is reopened.
+- The file is at most 64 MiB, well within what the JSON parser reads; a save that would exceed it
+  fails with `store_too_large`. The registry keeps older revisions within a shared 64 MiB budget,
+  dropping the oldest first.
 
 ## Profile shape (schema version 1)
 

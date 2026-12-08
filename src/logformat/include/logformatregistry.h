@@ -10,6 +10,7 @@
 #include "logformatdefinition.h"
 #include <QByteArray>
 #include <QMutex>
+#include <deque>
 #include <map>
 #include <memory>
 
@@ -25,6 +26,8 @@ public:
     static constexpr int MaxProfiles = 256;
     // Older revisions beyond this are dropped from the registry (holders keep theirs).
     static constexpr int MaxRetainedRevisions = 64;
+    // Encoded bytes of all older (not latest) revisions together; the oldest are dropped first.
+    static constexpr qint64 MaxHistoryBytes = 64LL * 1024 * 1024;
 
     // Publishes a definition after validateFormatDefinition. Without expectedRevision the id must be
     // new; with it the id must exist at exactly that latest revision (compare-and-swap), else
@@ -43,12 +46,20 @@ public:
     std::vector<std::shared_ptr<const LogFormatDefinition>> list() const;
 
 private:
+    struct Revision {
+        std::shared_ptr<const LogFormatDefinition> definition;
+        qint64 bytes = 0; // encoded size, for the history budget
+    };
     struct Profile {
-        std::map<quint64, std::shared_ptr<const LogFormatDefinition>> revisions; // never empty
+        std::map<quint64, Revision> revisions; // never empty
         QByteArray latestContent; // canonical JSON of the latest revision, revision left out
     };
+    void dropOldHistory(); // with mutex_ held
     mutable QMutex mutex_;
     std::map<QString, Profile> profiles_;
+    // Older revisions in the order they stopped being latest, and their total encoded bytes.
+    std::deque<std::pair<QString, quint64>> history_;
+    qint64 historyBytes_ = 0;
 };
 
 } // namespace cilogg::logformat

@@ -31,6 +31,7 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
         return { std::nullopt, checked.error };
     // Encoded before the lock: find, latest and list never wait for it.
     auto content = contentOf( definition );
+    const auto bytes = static_cast<qint64>( content.size() );
 
     QMutexLocker lock( &mutex_ );
     const auto existing = profiles_.find( definition.id );
@@ -44,7 +45,7 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
         auto published = std::make_shared<LogFormatDefinition>( definition );
         published->revision = 1;
         auto& profile = profiles_[ definition.id ];
-        profile.revisions.emplace( 1, std::move( published ) );
+        profile.revisions.emplace( 1, Revision{ std::move( published ), bytes } );
         profile.latestContent = std::move( content );
         return { ProfileRevision{ definition.id, 1 }, {} };
     }
@@ -62,13 +63,50 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
         return failure( "revision_limit", QStringLiteral( "revision" ),
                         QStringLiteral( "profile %1 has no further revision" ).arg( definition.id ) );
 
+    // The previous latest revision becomes history.
+    history_.emplace_back( definition.id, current );
+    historyBytes_ += profile.revisions.rbegin()->second.bytes;
     auto published = std::make_shared<LogFormatDefinition>( definition );
     published->revision = current + 1;
-    profile.revisions.emplace( current + 1, std::move( published ) );
+    profile.revisions.emplace( current + 1, Revision{ std::move( published ), bytes } );
     profile.latestContent = std::move( content );
-    while ( profile.revisions.size() > static_cast<std::size_t>( MaxRetainedRevisions ) )
+    while ( profile.revisions.size() > static_cast<std::size_t>( MaxRetainedRevisions ) ) {
+        historyBytes_ -= profile.revisions.begin()->second.bytes;
         profile.revisions.erase( profile.revisions.begin() );
+    }
+    // Every put adds one history entry, so the compaction below also runs here.
+    dropOldHistory();
     return { ProfileRevision{ definition.id, current + 1 }, {} };
+}
+
+void LogFormatRegistry::dropOldHistory()
+{
+    // Entries already dropped by the per-profile bound are skipped as they come up.
+    while ( historyBytes_ > MaxHistoryBytes && !history_.empty() ) {
+        const auto [ id, revision ] = history_.front();
+        history_.pop_front();
+        const auto profile = profiles_.find( id );
+        if ( profile == profiles_.end() )
+            continue;
+        auto& revisions = profile->second.revisions;
+        const auto found = revisions.find( revision );
+        if ( found == revisions.end() || found->first == revisions.rbegin()->first )
+            continue;
+        historyBytes_ -= found->second.bytes;
+        revisions.erase( found );
+    }
+    // Entries of revisions the per-profile bound dropped are only skipped above; compact them away
+    // so the list stays bounded by the revisions that can exist.
+    constexpr auto MaxHistoryEntries = static_cast<std::size_t>( MaxProfiles ) * MaxRetainedRevisions;
+    if ( history_.size() > 2 * MaxHistoryEntries ) {
+        std::deque<std::pair<QString, quint64>> kept;
+        for ( const auto& entry : history_ ) {
+            const auto profile = profiles_.find( entry.first );
+            if ( profile != profiles_.end() && profile->second.revisions.count( entry.second ) )
+                kept.push_back( entry );
+        }
+        history_.swap( kept );
+    }
 }
 
 DataResult<ProfileRevision> LogFormatRegistry::restore( const LogFormatDefinition& definition )
@@ -80,6 +118,7 @@ DataResult<ProfileRevision> LogFormatRegistry::restore( const LogFormatDefinitio
     if ( !checked.ok )
         return { std::nullopt, checked.error };
     auto content = contentOf( definition );
+    const auto bytes = static_cast<qint64>( content.size() );
 
     QMutexLocker lock( &mutex_ );
     if ( profiles_.count( definition.id ) )
@@ -90,7 +129,7 @@ DataResult<ProfileRevision> LogFormatRegistry::restore( const LogFormatDefinitio
                         QStringLiteral( "at most %1 profiles" ).arg( MaxProfiles ) );
     auto& profile = profiles_[ definition.id ];
     profile.revisions.emplace( definition.revision,
-                               std::make_shared<LogFormatDefinition>( definition ) );
+                               Revision{ std::make_shared<LogFormatDefinition>( definition ), bytes } );
     profile.latestContent = std::move( content );
     return { ProfileRevision{ definition.id, definition.revision }, {} };
 }
@@ -103,14 +142,15 @@ std::shared_ptr<const LogFormatDefinition> LogFormatRegistry::find( const QStrin
     if ( profile == profiles_.end() )
         return {};
     const auto found = profile->second.revisions.find( revision );
-    return found == profile->second.revisions.end() ? nullptr : found->second;
+    return found == profile->second.revisions.end() ? nullptr : found->second.definition;
 }
 
 std::shared_ptr<const LogFormatDefinition> LogFormatRegistry::latest( const QString& id ) const
 {
     QMutexLocker lock( &mutex_ );
     const auto profile = profiles_.find( id );
-    return profile == profiles_.end() ? nullptr : profile->second.revisions.rbegin()->second;
+    return profile == profiles_.end() ? nullptr
+                                      : profile->second.revisions.rbegin()->second.definition;
 }
 
 std::vector<std::shared_ptr<const LogFormatDefinition>> LogFormatRegistry::list() const
@@ -120,7 +160,7 @@ std::vector<std::shared_ptr<const LogFormatDefinition>> LogFormatRegistry::list(
         QMutexLocker lock( &mutex_ );
         result.reserve( profiles_.size() );
         for ( const auto& entry : profiles_ )
-            result.push_back( entry.second.revisions.rbegin()->second );
+            result.push_back( entry.second.revisions.rbegin()->second.definition );
     }
     std::stable_sort( result.begin(), result.end(), []( const auto& left, const auto& right ) {
         if ( left->name != right->name )

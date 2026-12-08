@@ -18,8 +18,9 @@ struct FormatCommandResult {
     QVariantMap payload;
 };
 
-// Called after put_format published a new revision, to store the profiles; its error is reported
-// in the payload ("persisted": false, "persistError"), the publication itself stands.
+// Called after every successful put_format (unchanged content included), to store the profiles;
+// its error is reported in the payload ("persisted": false, "persistError"), the publication itself
+// stands. Without it nothing is stored and "persisted" is false.
 using PersistFormats = std::function<cilogg::DataStatus()>;
 
 bool isFormatOperation( const QString& operation );

@@ -223,6 +223,11 @@ FormatCommandResult putFormat( LogFormatRegistry& registry, const QVariantMap& a
     const auto decoded = formatArgument( arguments );
     if ( !decoded.value )
         return fail( decoded.error );
+    // Builtin and plugin profiles come with the application or a plugin, never through put_format.
+    const auto source = decoded.value->provenance.source;
+    if ( source != ProfileSource::User && source != ProfileSource::Imported )
+        return fail( QStringLiteral( "invalid_member" ), QStringLiteral( "format.provenance.source" ),
+                     QStringLiteral( "put_format stores user or imported profiles" ) );
     std::optional<DataError> failure;
     judgeSamples( *decoded.value, failure );
     if ( failure )
@@ -230,9 +235,9 @@ FormatCommandResult putFormat( LogFormatRegistry& registry, const QVariantMap& a
     const auto published = registry.put( *decoded.value, expected );
     if ( !published.value ) {
         auto error = published.error;
-        // A conflict is about the request's expectedRevision; other registry paths name profile
-        // members, which the request carries under "format".
-        if ( error.code == QLatin1String( "revision_conflict" ) )
+        // Conflicts and the revision limit are about the request's expectedRevision; other registry
+        // paths name profile members, which the request carries under "format".
+        if ( error.code == QLatin1String( "revision_conflict" ) || error.code == QLatin1String( "revision_limit" ) )
             error.fieldId = QStringLiteral( "expectedRevision" );
         else
             error.fieldId = error.fieldId.isEmpty() ? QStringLiteral( "format" )
@@ -243,15 +248,16 @@ FormatCommandResult putFormat( LogFormatRegistry& registry, const QVariantMap& a
     QVariantMap payload{ { QStringLiteral( "id" ), published.value->id },
                          { QStringLiteral( "revision" ), QString::number( published.value->revision ) },
                          { QStringLiteral( "published" ), changed },
-                         { QStringLiteral( "persisted" ), true } };
-    if ( changed && persist ) {
+                         { QStringLiteral( "persisted" ), false } };
+    // Stored after every successful put, unchanged ones included, so a put repeated after a failed
+    // save writes the store and "persisted" always says what is on disk.
+    if ( persist ) {
         const auto stored = persist();
-        if ( !stored.ok ) {
-            payload.insert( QStringLiteral( "persisted" ), false );
+        payload.insert( QStringLiteral( "persisted" ), stored.ok );
+        if ( !stored.ok )
             payload.insert( QStringLiteral( "persistError" ), stored.error.message.isEmpty()
                                                                   ? stored.error.code
                                                                   : stored.error.message );
-        }
     }
     return { true, payload };
 }
