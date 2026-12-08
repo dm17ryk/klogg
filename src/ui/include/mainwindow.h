@@ -388,6 +388,7 @@ class MainWindow : public QMainWindow,
     void createAiAsk();
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
+    CommanderResult commanderFormats( const CommanderRequest& request );
     CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );

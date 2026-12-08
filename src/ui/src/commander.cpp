@@ -214,6 +214,10 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::GetAnalysisJob: return QStringLiteral( "get_analysis_job" );
     case CommanderAction::GetAnalysisResults: return QStringLiteral( "get_analysis_results" );
     case CommanderAction::DescribeDataset: return QStringLiteral( "describe_dataset" );
+    case CommanderAction::ListFormats: return QStringLiteral( "list_formats" );
+    case CommanderAction::GetFormat: return QStringLiteral( "get_format" );
+    case CommanderAction::ValidateFormat: return QStringLiteral( "validate_format" );
+    case CommanderAction::PutFormat: return QStringLiteral( "put_format" );
     case CommanderAction::CancelAnalysisJob: return QStringLiteral( "cancel_analysis_job" );
     case CommanderAction::ReleaseAnalysisJob: return QStringLiteral( "release_analysis_job" );
     case CommanderAction::ShowRegexLab: return QStringLiteral( "show_regex_lab" );
@@ -270,6 +274,10 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( normalized == "get_analysis_job" ) return CommanderAction::GetAnalysisJob;
     if ( normalized == "get_analysis_results" ) return CommanderAction::GetAnalysisResults;
     if ( normalized == "describe_dataset" ) return CommanderAction::DescribeDataset;
+    if ( normalized == "list_formats" ) return CommanderAction::ListFormats;
+    if ( normalized == "get_format" ) return CommanderAction::GetFormat;
+    if ( normalized == "validate_format" ) return CommanderAction::ValidateFormat;
+    if ( normalized == "put_format" ) return CommanderAction::PutFormat;
     if ( normalized == "cancel_analysis_job" ) return CommanderAction::CancelAnalysisJob;
     if ( normalized == "release_analysis_job" ) return CommanderAction::ReleaseAnalysisJob;
     if ( normalized == "get_plugins" ) { return CommanderAction::GetPlugins; }
@@ -559,6 +567,8 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::RegexEvaluate || action == CommanderAction::GetAnalysisJob
         || action == CommanderAction::GetAnalysisResults || action == CommanderAction::CancelAnalysisJob
         || action == CommanderAction::ReleaseAnalysisJob || action == CommanderAction::DescribeDataset
+        || action == CommanderAction::ListFormats || action == CommanderAction::GetFormat
+        || action == CommanderAction::ValidateFormat || action == CommanderAction::PutFormat
         || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
         || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
         || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory

@@ -33,6 +33,10 @@ public:
     DataResult<ProfileRevision> put( const LogFormatDefinition& definition,
                                      std::optional<quint64> expectedRevision );
 
+    // Republishes a stored definition at the revision it carries (at least 1), so revision numbers
+    // survive a restart. The id must not be registered yet (profile_exists otherwise).
+    DataResult<ProfileRevision> restore( const LogFormatDefinition& definition );
+
     std::shared_ptr<const LogFormatDefinition> find( const QString& id, quint64 revision ) const;
     std::shared_ptr<const LogFormatDefinition> latest( const QString& id ) const;
     // The latest revision of every profile, ordered by name, then id.

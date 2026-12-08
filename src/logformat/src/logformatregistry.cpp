@@ -5,6 +5,7 @@
 #include "formatprofilecodec.h"
 #include <QMutexLocker>
 #include <algorithm>
+#include <limits>
 
 namespace cilogg::logformat {
 namespace {
@@ -57,6 +58,9 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
                             .arg( current ) );
     if ( profile.latestContent == content )
         return { ProfileRevision{ definition.id, current }, {} };
+    if ( current == std::numeric_limits<quint64>::max() )
+        return failure( "revision_limit", QStringLiteral( "revision" ),
+                        QStringLiteral( "profile %1 has no further revision" ).arg( definition.id ) );
 
     auto published = std::make_shared<LogFormatDefinition>( definition );
     published->revision = current + 1;
@@ -65,6 +69,30 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
     while ( profile.revisions.size() > static_cast<std::size_t>( MaxRetainedRevisions ) )
         profile.revisions.erase( profile.revisions.begin() );
     return { ProfileRevision{ definition.id, current + 1 }, {} };
+}
+
+DataResult<ProfileRevision> LogFormatRegistry::restore( const LogFormatDefinition& definition )
+{
+    if ( definition.revision == 0 )
+        return failure( "invalid_member", QStringLiteral( "revision" ),
+                        QStringLiteral( "a stored profile carries its revision" ) );
+    const auto checked = validateFormatDefinition( definition );
+    if ( !checked.ok )
+        return { std::nullopt, checked.error };
+    auto content = contentOf( definition );
+
+    QMutexLocker lock( &mutex_ );
+    if ( profiles_.count( definition.id ) )
+        return failure( "profile_exists", QStringLiteral( "id" ),
+                        QStringLiteral( "profile %1 is already registered" ).arg( definition.id ) );
+    if ( profiles_.size() >= static_cast<std::size_t>( MaxProfiles ) )
+        return failure( "profile_limit", QStringLiteral( "id" ),
+                        QStringLiteral( "at most %1 profiles" ).arg( MaxProfiles ) );
+    auto& profile = profiles_[ definition.id ];
+    profile.revisions.emplace( definition.revision,
+                               std::make_shared<LogFormatDefinition>( definition ) );
+    profile.latestContent = std::move( content );
+    return { ProfileRevision{ definition.id, definition.revision }, {} };
 }
 
 std::shared_ptr<const LogFormatDefinition> LogFormatRegistry::find( const QString& id,

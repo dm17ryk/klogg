@@ -5,10 +5,14 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/formatprofilecodec.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/logformatregistry.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/formatrecognition.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/formatoperations.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/formatprofilestore.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatdefinition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilecodec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatregistry.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatrecognition.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/formatoperations.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilestore.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
