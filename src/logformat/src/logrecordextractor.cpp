@@ -376,12 +376,17 @@ ExtractedFragment extractFragment( const AnalysisLine& line, const ExtractionPro
     const auto& text = line.text;
     if ( text.size() > ExtractionProfile::MaxRecordChars ) {
         fragment.status = FragmentStatus::TooLong;
+        // Keep the envelope's direction so the reassembler interrupts the flow this record breaks.
+        if ( profile.envelope == EnvelopeKind::TimestampDirection )
+            parseEnvelope( text, EnvelopePrefixChars, fragment );
         return fragment;
     }
     // The analysis reader splits records at LF, so a CRLF record's text ends with its CR; the
-    // provenance says when that CR is the terminator's, not the payload's.
+    // provenance says when that CR is the terminator's, not the payload's. The terminator is the
+    // encoded LF, or CR LF, in the source encoding's code unit width (logdata.cpp), so it holds a
+    // CR byte exactly when it is CR LF, in UTF-8, UTF-16 and UTF-32 alike.
     int contentEnd = static_cast<int>( text.size() );
-    if ( line.provenance && line.provenance->terminatorBytes == QByteArrayLiteral( "\r\n" )
+    if ( line.provenance && line.provenance->terminatorBytes.contains( '\r' )
          && text.endsWith( QLatin1Char( '\r' ) ) )
         --contentEnd;
 

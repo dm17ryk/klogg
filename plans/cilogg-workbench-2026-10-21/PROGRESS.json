@@ -3007,7 +3007,7 @@
             "Fixtures are synthetic only; no pack files or captured panel payloads are added.",
             "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
           ],
-          "localVerification": "2026-12-08 Windows MSVC RelWithDebInfo cilogg_tests: [MD02],[logformat],[previewassembly],[F02] 54 cases pass; full cilogg_tests 904 cases / 593127 assertions pass"
+          "localVerification": "2026-12-08 Windows MSVC RelWithDebInfo cilogg_tests after the first review round's fixes: [MD02],[logformat],[previewassembly],[F02] 55 cases pass; full cilogg_tests 905 cases / 663422 assertions pass"
         }
       ]
     },

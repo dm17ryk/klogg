@@ -45,6 +45,10 @@ class MappedBytes {
     // `origins` has one entry per byte of `bytes`; a mismatched pair is refused (false).
     bool append( const QByteArray& bytes, const std::vector<ByteOrigin>& origins );
     void append( const MappedBytes& other );
+    // A copy of `count` bytes from `position`, both clamped to the bytes there are.
+    MappedBytes mid( int position, int count ) const;
+    // Removes the first `count` bytes (at most size()).
+    void removeFront( int count );
     // Removes the first `count` bytes (at most size()) and returns them.
     MappedBytes takeFront( int count );
     void clear();
@@ -152,8 +156,9 @@ class MessageReassembler {
     // Feeds one fragment for the device or channel `endpoint` (empty when unidentified).
     // A provisional record is refused: feed it again once it is complete. An unreadable record
     // (malformed, too long) is refused and interrupts its flow, which is now missing its bytes.
-    // A fragment of a newer source generation ends the flows of every older generation of the
-    // same source (source_rewritten); one of an older generation is refused (stale_generation).
+    // A fragment of a newer source generation, whatever its status, ends the flows of every older
+    // generation of the same source (source_rewritten); one older than the newest generation seen
+    // for its source is refused (stale_generation), even after that generation's flows are gone.
     FeedResult feed( const ExtractedFragment& fragment, const QString& endpoint = {} );
 
     // A gap in `flow` (missing records, a cancelled range): its whole frames are emitted, the rest
@@ -182,6 +187,8 @@ class MessageReassembler {
     // returns how many it published.
     int frame( Flows::iterator flow, int budget, std::vector<AssembledMessage>& out );
     void end( Flows::iterator flow, const QString& reason, std::vector<AssembledMessage>& out );
+    // Refuses a fragment of a stale generation; a newer generation ends its source's older flows.
+    bool admitGeneration( const ExtractedFragment& fragment, FeedResult& result );
     static void publish( const FlowKey& key, MessageStatus status, const QString& reason,
                          MappedBytes content, qint64 missing, std::vector<AssembledMessage>& out );
     Flows::iterator erase( Flows::iterator flow );
@@ -189,6 +196,8 @@ class MessageReassembler {
     std::shared_ptr<const MessageFramer> framer_;
     ReassemblyLimits limits_;
     Flows flows_;
+    // The newest generation seen per source; one entry per source the caller feeds.
+    std::map<QUuid, quint64> latestGeneration_;
     qint64 pendingBytes_ = 0;
 };
 

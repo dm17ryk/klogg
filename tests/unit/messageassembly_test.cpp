@@ -313,6 +313,34 @@ TEST_CASE( "DEC05 codecs map every byte to its UTF-16 units and file bytes",
         }
     }
 
+    SECTION( "a CR is the terminator's only when the encoded terminator is CR LF" )
+    {
+        const QByteArray payload = QByteArrayLiteral( "\x01\xAB" );
+        const auto withTerminator = [ & ]( const QByteArray& terminator, const char* encoding ) {
+            auto line = record( 3, hexText( payload ) + QLatin1Char( '\r' ) );
+            AnalysisLineProvenance provenance;
+            provenance.encoding = encoding;
+            provenance.terminatorBytes = terminator;
+            line.provenance = provenance;
+            return extractFragment( line, hexProfile() );
+        };
+        for ( const auto& [ terminator, encoding ] :
+              { std::pair{ QByteArray( "\r\n", 2 ), "UTF-8" },
+                std::pair{ QByteArray( "\r\0\n\0", 4 ), "UTF-16LE" },
+                std::pair{ QByteArray( "\0\r\0\n", 4 ), "UTF-16BE" },
+                std::pair{ QByteArray( "\r\0\0\0\n\0\0\0", 8 ), "UTF-32LE" } } ) {
+            CAPTURE( encoding );
+            const auto fragment = withTerminator( terminator, encoding );
+            REQUIRE( fragment.status == FragmentStatus::Payload );
+            CHECK( fragment.bytes == payload );
+            CHECK( fragment.payloadText.length == 4u );
+        }
+        // An LF terminator leaves the CR in the payload, where it is not hex.
+        const auto lfOnly = withTerminator( QByteArray( "\n\0", 2 ), "UTF-16LE" );
+        CHECK( lfOnly.status == FragmentStatus::Malformed );
+        CHECK( lfOnly.reason == QStringLiteral( "invalid_hex_digit" ) );
+    }
+
     SECTION( "file bytes stay unknown when the provenance does not prove them" )
     {
         const auto literal = envelopeProfile( PayloadCodec::Literal );
@@ -671,6 +699,51 @@ TEST_CASE( "MD02 assembly is bounded and never invents bytes or completeness",
                == 1u );
     }
 
+    SECTION( "a provisional tail that is malformed for now does not end the flow" )
+    {
+        const auto source = QUuid::createUuid();
+        auto assembler = reassembler();
+        assembler.feed( extractFragment( sourcedRecord( 0, hexText( frame.left( 40 ) ), source, 1 ),
+                                         hexProfile() ) );
+        // The writer has written one hex digit of the next record so far.
+        const auto partial = extractFragment(
+            sourcedRecord( 1, hexText( frame.mid( 40 ) ).left( static_cast<int>( PayloadStart ) + 1 ), source, 1, true ),
+            hexProfile() );
+        REQUIRE( partial.status == FragmentStatus::Malformed );
+        const auto early = assembler.feed( partial );
+        CHECK_FALSE( early.accepted );
+        CHECK( early.reason == QStringLiteral( "provisional_record" ) );
+        CHECK( early.messages.empty() );
+        CHECK( assembler.pendingBytes() == 40 );
+        const auto done = assembler.feed( extractFragment(
+            sourcedRecord( 1, hexText( frame.mid( 40 ) ), source, 1 ), hexProfile() ) );
+        REQUIRE( done.messages.size() == 1u );
+        CHECK( done.messages[ 0 ].status == MessageStatus::Complete );
+        CHECK( done.messages[ 0 ].content.bytes() == frame );
+    }
+
+    SECTION( "an oversized record interrupts the flow of its direction" )
+    {
+        auto assembler = reassembler();
+        feedHex( assembler, hexRecord( 0, frame.left( 40 ) ) );
+        feedHex( assembler, hexRecord( 1, frame.left( 40 ), true ) );
+        const auto huge = extractFragment(
+            record( 2, Prefix + QString( ExtractionProfile::MaxRecordChars, QLatin1Char( '0' ) ) ),
+            hexProfile() );
+        REQUIRE( huge.status == FragmentStatus::TooLong );
+        CHECK( huge.direction == FragmentDirection::Rx );
+        const auto bad = assembler.feed( huge );
+        CHECK_FALSE( bad.accepted );
+        REQUIRE( bad.messages.size() == 1u );
+        CHECK( bad.messages[ 0 ].flow.direction == FragmentDirection::Rx );
+        CHECK( bad.messages[ 0 ].status == MessageStatus::Incomplete );
+        CHECK( bad.messages[ 0 ].reason == QStringLiteral( "unreadable_record" ) );
+        // The TX flow is untouched and completes.
+        const auto tx = feedHex( assembler, hexRecord( 3, frame.mid( 40 ), true ) );
+        REQUIRE( tx.messages.size() == 1u );
+        CHECK( tx.messages[ 0 ].status == MessageStatus::Complete );
+    }
+
     SECTION( "a rewrite ends the older generation's flows" )
     {
         const auto source = QUuid::createUuid();
@@ -689,6 +762,17 @@ TEST_CASE( "MD02 assembly is bounded and never invents bytes or completeness",
         CHECK_FALSE( stale.accepted );
         CHECK( stale.reason == QStringLiteral( "stale_generation" ) );
         CHECK( assembler.pendingBytes() == 20 );
+        // Completing the newer generation's frame leaves no flow, and older records stay stale.
+        const auto done = assembler.feed( extractFragment(
+            sourcedRecord( 1, hexText( frame.mid( 20 ) ), source, 2 ), hexProfile() ) );
+        REQUIRE( done.messages.size() == 1u );
+        CHECK( done.messages[ 0 ].status == MessageStatus::Complete );
+        CHECK( assembler.flowCount() == 0 );
+        const auto late = assembler.feed( extractFragment(
+            sourcedRecord( 2, hexText( frame ), source, 1 ), hexProfile() ) );
+        CHECK_FALSE( late.accepted );
+        CHECK( late.reason == QStringLiteral( "stale_generation" ) );
+        CHECK( late.messages.empty() );
     }
 
     SECTION( "bytes that do not start a frame are reported, not dropped" )
@@ -813,4 +897,44 @@ TEST_CASE( "MD02 mapped bytes keep bytes and origins together", "[logformat][MD0
     CHECK( bytes.bytes() == QByteArrayLiteral( "c" ) );
     CHECK( bytes.takeFront( 10 ).size() == 1 );
     CHECK( bytes.isEmpty() );
+
+    REQUIRE( bytes.append( QByteArrayLiteral( "abc" ), { one, two, one } ) );
+    const auto middle = bytes.mid( 1, 5 );
+    CHECK( middle.bytes() == QByteArrayLiteral( "bc" ) );
+    CHECK( middle.lines() == std::vector<quint64>{ 2, 4 } );
+    CHECK( bytes.mid( 7, 1 ).isEmpty() );
+    bytes.removeFront( 2 );
+    CHECK( bytes.bytes() == QByteArrayLiteral( "c" ) );
+    REQUIRE( bytes.origins().size() == 1u );
+    CHECK( bytes.origins()[ 0 ].line == 4u );
+}
+
+TEST_CASE( "MD02 many frames in one record keep their bytes and origins",
+           "[logformat][MD02]" )
+{
+    // 2000 back-to-back frames: each is framed from a consumed offset, not by moving the rest.
+    QByteArray all;
+    for ( int i = 0; i < 2000; ++i )
+        all += syntheticFrame( 9 + i % 50, i );
+    auto assembler = reassembler();
+    std::vector<AssembledMessage> messages;
+    auto result = feedHex( assembler, hexRecord( 0, all ) );
+    messages = std::move( result.messages );
+    CHECK( result.reason == QStringLiteral( "message_count_limit" ) );
+    for ( auto& message : assembler.finish() )
+        messages.push_back( std::move( message ) );
+    REQUIRE( messages.size() == 2000u );
+    QByteArray joined;
+    quint64 unit = PayloadStart;
+    for ( const auto& message : messages ) {
+        CHECK( message.status == MessageStatus::Complete );
+        REQUIRE( message.content.origins().size() == static_cast<size_t>( message.content.size() ) );
+        for ( const auto& origin : message.content.origins() ) {
+            CHECK( origin.text.start == unit );
+            unit += 2;
+        }
+        joined += message.content.bytes();
+    }
+    CHECK( joined == all );
+    CHECK( assembler.pendingBytes() == 0 );
 }

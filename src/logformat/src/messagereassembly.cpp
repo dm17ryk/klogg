@@ -26,14 +26,27 @@ void MappedBytes::append( const MappedBytes& other )
     origins_.insert( origins_.end(), other.origins_.begin(), other.origins_.end() );
 }
 
-MappedBytes MappedBytes::takeFront( int count )
+MappedBytes MappedBytes::mid( int position, int count ) const
+{
+    position = std::max( 0, std::min( position, size() ) );
+    count = std::max( 0, std::min( count, size() - position ) );
+    MappedBytes part;
+    part.bytes_ = bytes_.mid( position, count );
+    part.origins_.assign( origins_.begin() + position, origins_.begin() + position + count );
+    return part;
+}
+
+void MappedBytes::removeFront( int count )
 {
     count = std::max( 0, std::min( count, size() ) );
-    MappedBytes front;
-    front.bytes_ = bytes_.left( count );
-    front.origins_.assign( origins_.begin(), origins_.begin() + count );
     bytes_.remove( 0, count );
     origins_.erase( origins_.begin(), origins_.begin() + count );
+}
+
+MappedBytes MappedBytes::takeFront( int count )
+{
+    auto front = mid( 0, count );
+    removeFront( front.size() );
     return front;
 }
 
@@ -140,19 +153,27 @@ int MessageReassembler::frame( Flows::iterator flow, int budget,
 {
     auto& pending = flow->second.pending;
     const auto& key = flow->first;
+    // Frames are copied out from a consumed offset and the pending bytes are compacted once at the
+    // end, so a record holding many frames costs linear, not quadratic, work.
+    int consumed = 0;
+    const auto left = [ & ] { return pending.size() - consumed; };
     const auto take = [ & ]( int count ) {
-        pendingBytes_ -= count;
+        auto part = pending.mid( consumed, count );
+        consumed += part.size();
+        pendingBytes_ -= part.size();
         flow->second.missingBytes = -1;
-        return pending.takeFront( count );
+        return part;
     };
     int emitted = 0;
-    while ( !pending.isEmpty() && ( budget < 0 || emitted < budget ) ) {
-        const auto verdict = framer_->frame( pending.bytes() );
+    while ( left() > 0 && ( budget < 0 || emitted < budget ) ) {
+        const auto view
+            = QByteArray::fromRawData( pending.bytes().constData() + consumed, left() );
+        const auto verdict = framer_->frame( view );
         switch ( verdict.kind ) {
         case FrameVerdict::Kind::Complete:
-            if ( verdict.bytes < 1 || verdict.bytes > pending.size() ) {
+            if ( verdict.bytes < 1 || verdict.bytes > left() ) {
                 publish( key, MessageStatus::Unframed, QStringLiteral( "framer_error" ),
-                         take( pending.size() ), -1, out );
+                         take( left() ), -1, out );
             }
             else if ( verdict.bytes > limits_.maxMessageBytes ) {
                 publish( key, MessageStatus::Limited, QStringLiteral( "message_limit" ),
@@ -167,26 +188,52 @@ int MessageReassembler::frame( Flows::iterator flow, int budget,
         case FrameVerdict::Kind::NeedMore:
             if ( verdict.bytes < 0 ) {
                 publish( key, MessageStatus::Unframed, QStringLiteral( "framer_error" ),
-                         take( pending.size() ), -1, out );
+                         take( left() ), -1, out );
                 ++emitted;
                 break;
             }
-            if ( pending.size() + verdict.bytes > limits_.maxMessageBytes ) {
+            if ( left() + verdict.bytes > limits_.maxMessageBytes ) {
                 publish( key, MessageStatus::Limited, QStringLiteral( "message_limit" ),
-                         take( pending.size() ), -1, out );
+                         take( left() ), -1, out );
                 ++emitted;
                 break;
             }
             flow->second.missingBytes = verdict.bytes;
+            pending.removeFront( consumed );
             return emitted;
         case FrameVerdict::Kind::NotFrame:
             publish( key, MessageStatus::Unframed, QStringLiteral( "not_a_frame" ),
-                     take( pending.size() ), -1, out );
+                     take( left() ), -1, out );
             ++emitted;
             break;
         }
     }
+    pending.removeFront( consumed );
     return emitted;
+}
+
+bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, FeedResult& result )
+{
+    auto latest = latestGeneration_.find( fragment.sourceId );
+    if ( latest != latestGeneration_.end() && fragment.generation < latest->second ) {
+        result.reason = QStringLiteral( "stale_generation" );
+        return false;
+    }
+    if ( latest != latestGeneration_.end() && fragment.generation == latest->second )
+        return true;
+    latestGeneration_[ fragment.sourceId ] = fragment.generation;
+    // A rewritten source starts over: its older generations' flows can never continue.
+    for ( auto flow = flows_.begin(); flow != flows_.end(); ) {
+        if ( flow->first.sourceId != fragment.sourceId
+             || flow->first.generation >= fragment.generation ) {
+            ++flow;
+            continue;
+        }
+        auto next = std::next( flow );
+        end( flow, QStringLiteral( "source_rewritten" ), result.messages );
+        flow = next;
+    }
+    return true;
 }
 
 void MessageReassembler::end( Flows::iterator flow, const QString& reason,
@@ -206,6 +253,14 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
     FeedResult result;
     const FlowKey key{ fragment.sourceId, fragment.generation, endpoint, fragment.direction,
                        fragment.profileRevision };
+    // A provisional record can still change, so nothing it says (not even that it is unreadable)
+    // may touch a flow.
+    if ( fragment.provisional ) {
+        result.reason = QStringLiteral( "provisional_record" );
+        return result;
+    }
+    if ( !admitGeneration( fragment, result ) )
+        return result;
     switch ( fragment.status ) {
     case FragmentStatus::Excluded:
         result.accepted = true;
@@ -224,28 +279,6 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
     }
     case FragmentStatus::Payload:
         break;
-    }
-    if ( fragment.provisional ) {
-        result.reason = QStringLiteral( "provisional_record" );
-        return result;
-    }
-    // A rewritten source starts over: its older generations' flows can never continue.
-    for ( auto flow = flows_.begin(); flow != flows_.end(); ) {
-        if ( flow->first.sourceId != fragment.sourceId ) {
-            ++flow;
-            continue;
-        }
-        if ( flow->first.generation > fragment.generation ) {
-            result.reason = QStringLiteral( "stale_generation" );
-            return result;
-        }
-        if ( flow->first.generation < fragment.generation ) {
-            auto next = std::next( flow );
-            end( flow, QStringLiteral( "source_rewritten" ), result.messages );
-            flow = next;
-            continue;
-        }
-        ++flow;
     }
     if ( fragment.bytes.isEmpty() ) {
         result.accepted = true;
