@@ -416,7 +416,13 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)",
                            { "thread-noexcept", "uncaught exception: fixture boom" },
                            { "overflow", "SIGSEGV" }, // the main thread has an alternate stack
                            // #328: and so does a thread started after the handlers are installed.
+                           // macOS reports a fault on a secondary thread's stack guard page as
+                           // SIGBUS (the main thread's as SIGSEGV).
+#ifdef Q_OS_MACOS
+                           { "thread-overflow", "SIGBUS" },
+#else
                            { "thread-overflow", "SIGSEGV" },
+#endif
                            { "abort", "SIGABRT" } };
 #endif
     for ( const auto& crashCase : cases ) {
