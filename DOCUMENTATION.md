@@ -175,12 +175,14 @@ never through a shell (unless the program is one), with its arguments as a list:
   the file): left out, the response's other steps (a send of `ERASE` that a backup program was
   meant to guard, say) would run on every match, and the next save would delete the step for
   good. A step without a program, or with a field this CILogg does not know or cannot read, is
-  kept as written too. Such a response runs **none of its steps**, earlier ones included, whatever
-  **Stop on failure** says and whatever its approval: it is logged once (`process_refused` in the
-  journal, with the step and the reason), as a response that is not allowed is. The Responses
-  window marks it "[cannot run: a process step is refused]" and its tooltip says why; Edit
-  Response shows the step and saves the response only once the step is fixed. Saving any other
-  response writes the kept step back exactly as the file had it.
+  kept as written too, and so is (#322) a step whose `kind` this CILogg does not know (a later
+  version's, or a typo): the warning names the kind. Such a response runs **none of its steps**,
+  earlier ones included, whatever **Stop on failure** says and whatever its approval: it is logged
+  once (`process_refused` in the journal, with the step and the reason), as a response that is not
+  allowed is. The Responses window marks it "[cannot run: a step is refused]" and its tooltip says
+  why; Edit Response shows the step and saves the response only once the step is fixed (a step
+  of an unknown kind cannot be edited there, only deleted). Saving any other response writes the
+  kept step back exactly as the file had it.
 - **What you type or send is checked strictly; a file is kept as it is.** Commander, CLI, Python
   and MCP `create_response` / `update_response`, **Apply** in **Edit as JSON…**, a pack
   response's form and the pack edit prompt read a process step with the same reader as the
