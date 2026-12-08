@@ -219,10 +219,11 @@ TEST_CASE( "ai search checks a proposal with CILogg's regex engine on the sent l
     check = checkProposal( proposal, sent );
     CHECK( check.sampleMatches == 5 );
 
-    // A boolean combination, as the search bar runs it.
+    // A boolean combination, as the search bar runs it. Negation is not(...):
+    // the boolean evaluator has no unary "!" (#341).
     proposal = {};
     proposal.boolean = true;
-    proposal.pattern = "\"socket\" & !\"peer\"";
+    proposal.pattern = "\"socket\" & not(\"peer\")";
     check = checkProposal( proposal, sent );
     CHECK( check.valid );
     CHECK( check.matchedLines == std::vector<quint64>{ 2 } );
@@ -341,6 +342,7 @@ TEST_CASE( "ai service stores a checked search proposal and never searches", "[a
     CHECK( entry->outputTokens == 23 );
     REQUIRE( fake->chatRequests().size() == 1 );
     CHECK( fake->chatRequests()[ 0 ].system.contains( "one CILogg search" ) );
+    CHECK( fake->chatRequests()[ 0 ].system.contains( "not(\"retry\")" ) );
 
     // An answer that is not a proposal fails with the reason, and keeps what the model wrote.
     answer.text = "Try searching for errors.";
