@@ -153,6 +153,27 @@ TEST_CASE( "Format definitions are validated with the offending path", "[data][F
     CHECK( code( bad ) == QStringLiteral( "profile_too_large@" ) );
     LogFormatRegistry registry;
     CHECK( registry.put( bad, std::nullopt ).error.code == QStringLiteral( "profile_too_large" ) );
+
+    // Just under the bound before publishing: the revision member that publishing adds must still
+    // fit, so the bound reserves room for the longest revision.
+    // 17 samples hold up to 17 * 64 Ki units; ASCII text encodes one byte per unit, so the profile
+    // is sized to exactly 4 bytes under the bound before publishing.
+    auto edge = jsonProfile();
+    edge.samples.assign( 17, { QString{}, true } );
+    auto budget = static_cast<int>( ProfileLimits::MaxProfileBytes - encodeFormatProfileJson( edge ).size() - 4 );
+    for ( auto& sample : edge.samples ) {
+        const auto units = std::min( budget, ProfileLimits::MaxSampleUnits );
+        sample.text = QString( units, QLatin1Char( 'x' ) );
+        budget -= units;
+    }
+    REQUIRE( budget == 0 );
+    CHECK( encodeFormatProfileJson( edge ).size() == ProfileLimits::MaxProfileBytes - 4 );
+    CHECK( code( edge ) == QStringLiteral( "profile_too_large@" ) );
+    // Anything accepted still decodes after publishing. (The first sample is a full 64 Ki units.)
+    edge.samples.erase( edge.samples.begin() );
+    REQUIRE( code( edge ).isEmpty() );
+    REQUIRE( registry.put( edge, std::nullopt ).value );
+    CHECK( decodeFormatProfile( encodeFormatProfileJson( *registry.latest( edge.id ) ) ).value );
 }
 
 TEST_CASE( "Format profile JSON round-trips and rejects unknown shapes", "[data][F02]" )
@@ -177,6 +198,14 @@ TEST_CASE( "Format profile JSON round-trips and rejects unknown shapes", "[data]
     };
     CHECK( reject( []( QJsonObject& wire ) { wire.insert( QStringLiteral( "colour" ), 1 ); } )
            == QStringLiteral( "unknown_member@colour" ) );
+    // An empty member name is a member too, and it does not hide the others.
+    CHECK( reject( []( QJsonObject& wire ) { wire.insert( QString{}, 1 ); } )
+           == QStringLiteral( "unknown_member@" ) );
+    CHECK( reject( []( QJsonObject& wire ) {
+               wire.insert( QStringLiteral( "roles" ),
+                            QJsonObject{ { QString{}, QStringLiteral( "x" ) }, { QStringLiteral( "body" ), QString{} } } );
+           } )
+           == QStringLiteral( "unknown_member@roles." ) );
     CHECK( reject( []( QJsonObject& wire ) {
                auto fields = wire.value( QStringLiteral( "fields" ) ).toArray();
                auto first = fields.at( 0 ).toObject();

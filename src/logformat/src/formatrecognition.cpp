@@ -186,8 +186,11 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
             coverage.stoppedBy = SampleStop::MaxLines;
             break;
         }
-        const auto bytes = utf8Length( line.text );
-        if ( coverage.decodedBytes + bytes > policy.maxDecodedBytes ) {
+        // Every UTF-16 unit is at least one UTF-8 byte, so a line longer than the remaining budget
+        // cannot fit and is not measured: the work per line stays within the budget.
+        const auto remaining = policy.maxDecodedBytes - coverage.decodedBytes;
+        const auto bytes = line.text.size() > remaining ? remaining + 1 : utf8Length( line.text );
+        if ( bytes > remaining ) {
             coverage.stoppedBy = SampleStop::MaxDecodedBytes;
             break;
         }

@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QUuid>
 #include <array>
+#include <limits>
 #include <utility>
 
 namespace cilogg::logformat {
@@ -263,9 +264,13 @@ cilogg::DataStatus validateFormatDefinition( const LogFormatDefinition& definiti
     if ( !boundedText( definition.provenance.origin, ProfileLimits::MaxOriginUnits, true ) )
         return failure( "invalid_origin", QStringLiteral( "provenance.origin" ) );
     // The member bounds alone allow more than one encoded profile may hold; the whole profile must
-    // fit, so whatever is accepted here also decodes again.
-    if ( encodeFormatProfileJson( definition ).size() > ProfileLimits::MaxProfileBytes )
-        return failure( "profile_too_large", {}, QStringLiteral( "a profile is at most 1 MiB" ) );
+    // fit, so whatever is accepted here also decodes again. It is measured with the longest
+    // revision a registry can assign, because publishing adds the revision member.
+    auto published = definition;
+    published.revision = std::numeric_limits<quint64>::max();
+    if ( encodeFormatProfileJson( published ).size() > ProfileLimits::MaxProfileBytes )
+        return failure( "profile_too_large", {},
+                        QStringLiteral( "a profile, with room for its revision, is at most 1 MiB" ) );
     return { true, {} };
 }
 

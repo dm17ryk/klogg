@@ -25,8 +25,10 @@ QString indexed( const QString& path, int index )
 {
     return QStringLiteral( "%1[%2]" ).arg( path ).arg( index );
 }
-// The first member of `object` not in `allowed`, or an empty string.
-QString unknownMember( const QJsonObject& object, std::initializer_list<const char*> allowed )
+// The first member of `object` not in `allowed`. An empty member name is a member too, so the
+// result is optional rather than an empty string.
+std::optional<QString> unknownMember( const QJsonObject& object,
+                                      std::initializer_list<const char*> allowed )
 {
     for ( auto it = object.begin(); it != object.end(); ++it ) {
         bool known = false;
@@ -35,7 +37,7 @@ QString unknownMember( const QJsonObject& object, std::initializer_list<const ch
         if ( !known )
             return it.key();
     }
-    return {};
+    return std::nullopt;
 }
 std::optional<FieldType> fieldTypeFromName( const QString& name )
 {
@@ -94,9 +96,9 @@ DataResult<std::vector<FieldDeclaration>> decodeFields( const QJsonValue& value 
             return failure<std::vector<FieldDeclaration>>( "invalid_member", path );
         const auto object = array.at( i ).toObject();
         const auto unknown = unknownMember( object, { "fieldId", "name", "path", "unit", "type" } );
-        if ( !unknown.isEmpty() )
+        if ( unknown )
             return failure<std::vector<FieldDeclaration>>( "unknown_member",
-                                                           path + QLatin1Char( '.' ) + unknown );
+                                                           path + QLatin1Char( '.' ) + *unknown );
         FieldDeclaration field;
         const auto fieldId = stringMember( object, "fieldId" );
         const auto name = stringMember( object, "name" );
@@ -145,9 +147,9 @@ DataResult<std::vector<SampleAssertion>> decodeSamples( const QJsonValue& value 
             return failure<std::vector<SampleAssertion>>( "invalid_member", path );
         const auto object = array.at( i ).toObject();
         const auto unknown = unknownMember( object, { "text", "matches" } );
-        if ( !unknown.isEmpty() )
+        if ( unknown )
             return failure<std::vector<SampleAssertion>>( "unknown_member",
-                                                          path + QLatin1Char( '.' ) + unknown );
+                                                          path + QLatin1Char( '.' ) + *unknown );
         const auto text = object.value( QStringLiteral( "text" ) );
         const auto matches = object.value( QStringLiteral( "matches" ) );
         if ( text.isUndefined() )
@@ -213,8 +215,8 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
         = unknownMember( wire, { "schemaVersion", "id", "revision", "name", "description", "parser",
                                  "fields", "roles", "multiline", "samples", "filenameHints",
                                  "provenance" } );
-    if ( !unknown.isEmpty() )
-        return failure<LogFormatDefinition>( "unknown_member", unknown );
+    if ( unknown )
+        return failure<LogFormatDefinition>( "unknown_member", *unknown );
 
     for ( const auto* required : { "id", "name", "parser" } )
         if ( !wire.contains( QLatin1String( required ) ) )
@@ -247,9 +249,9 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
         return failure<LogFormatDefinition>( "invalid_member", QStringLiteral( "parser" ) );
     const auto parserObject = parser.toObject();
     const auto parserUnknown = unknownMember( parserObject, { "kind", "options" } );
-    if ( !parserUnknown.isEmpty() )
+    if ( parserUnknown )
         return failure<LogFormatDefinition>( "unknown_member",
-                                             QStringLiteral( "parser." ) + parserUnknown );
+                                             QStringLiteral( "parser." ) + *parserUnknown );
     const auto kind = parserObject.value( QStringLiteral( "kind" ) );
     const auto parserKind = kind.isString() ? parserKindFromName( kind.toString() ) : std::nullopt;
     if ( !parserKind )
@@ -271,8 +273,8 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
             return failure<LogFormatDefinition>( "invalid_member", QStringLiteral( "roles" ) );
         const auto object = roles.toObject();
         const auto rolesUnknown = unknownMember( object, { "timestamp", "severity", "body" } );
-        if ( !rolesUnknown.isEmpty() )
-            return failure<LogFormatDefinition>( "unknown_member", QStringLiteral( "roles." ) + rolesUnknown );
+        if ( rolesUnknown )
+            return failure<LogFormatDefinition>( "unknown_member", QStringLiteral( "roles." ) + *rolesUnknown );
         const auto timestamp = stringMember( object, "timestamp" );
         const auto severity = stringMember( object, "severity" );
         const auto body = stringMember( object, "body" );
@@ -291,9 +293,9 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
             return failure<LogFormatDefinition>( "invalid_member", QStringLiteral( "multiline" ) );
         const auto object = multiline.toObject();
         const auto multilineUnknown = unknownMember( object, { "mode" } );
-        if ( !multilineUnknown.isEmpty() )
+        if ( multilineUnknown )
             return failure<LogFormatDefinition>( "unknown_member",
-                                                 QStringLiteral( "multiline." ) + multilineUnknown );
+                                                 QStringLiteral( "multiline." ) + *multilineUnknown );
         const auto mode = object.value( QStringLiteral( "mode" ) );
         const auto parsed = mode.isString() ? multilineModeFromName( mode.toString() ) : std::nullopt;
         if ( !parsed )
@@ -317,9 +319,9 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
             return failure<LogFormatDefinition>( "invalid_member", QStringLiteral( "provenance" ) );
         const auto object = provenance.toObject();
         const auto provenanceUnknown = unknownMember( object, { "source", "origin" } );
-        if ( !provenanceUnknown.isEmpty() )
+        if ( provenanceUnknown )
             return failure<LogFormatDefinition>( "unknown_member",
-                                                 QStringLiteral( "provenance." ) + provenanceUnknown );
+                                                 QStringLiteral( "provenance." ) + *provenanceUnknown );
         const auto source = object.value( QStringLiteral( "source" ) );
         const auto parsed = source.isString() ? profileSourceFromName( source.toString() ) : std::nullopt;
         if ( !parsed )
