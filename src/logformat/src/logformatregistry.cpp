@@ -12,14 +12,13 @@ DataResult<ProfileRevision> failure( const char* code, const QString& path, cons
 {
     return { std::nullopt, DataError{ QString::fromLatin1( code ), message, path, std::nullopt } };
 }
-// Equal content regardless of the revision number the definitions carry.
-bool sameContent( const LogFormatDefinition& left, const LogFormatDefinition& right )
+// The canonical JSON of a definition's content, regardless of the revision it carries. Every
+// stored value is validated, so its encoding is exact and two equal encodings mean equal content.
+QByteArray contentOf( const LogFormatDefinition& definition )
 {
-    auto a = left;
-    auto b = right;
-    a.revision = 0;
-    b.revision = 0;
-    return encodeFormatProfileJson( a ) == encodeFormatProfileJson( b );
+    auto unpublished = definition;
+    unpublished.revision = 0;
+    return encodeFormatProfileJson( unpublished );
 }
 } // namespace
 
@@ -29,6 +28,8 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
     const auto checked = validateFormatDefinition( definition );
     if ( !checked.ok )
         return { std::nullopt, checked.error };
+    // Encoded before the lock: find, latest and list never wait for it.
+    auto content = contentOf( definition );
 
     QMutexLocker lock( &mutex_ );
     const auto existing = profiles_.find( definition.id );
@@ -41,25 +42,28 @@ DataResult<ProfileRevision> LogFormatRegistry::put( const LogFormatDefinition& d
                             QStringLiteral( "at most %1 profiles" ).arg( MaxProfiles ) );
         auto published = std::make_shared<LogFormatDefinition>( definition );
         published->revision = 1;
-        profiles_[ definition.id ].emplace( 1, std::move( published ) );
+        auto& profile = profiles_[ definition.id ];
+        profile.revisions.emplace( 1, std::move( published ) );
+        profile.latestContent = std::move( content );
         return { ProfileRevision{ definition.id, 1 }, {} };
     }
 
-    auto& revisions = existing->second;
-    const auto current = revisions.rbegin()->first;
+    auto& profile = existing->second;
+    const auto current = profile.revisions.rbegin()->first;
     if ( !expectedRevision || *expectedRevision != current )
         return failure( "revision_conflict", QStringLiteral( "revision" ),
                         QStringLiteral( "profile %1 is at revision %2" )
                             .arg( definition.id )
                             .arg( current ) );
-    if ( sameContent( *revisions.rbegin()->second, definition ) )
+    if ( profile.latestContent == content )
         return { ProfileRevision{ definition.id, current }, {} };
 
     auto published = std::make_shared<LogFormatDefinition>( definition );
     published->revision = current + 1;
-    revisions.emplace( current + 1, std::move( published ) );
-    while ( revisions.size() > static_cast<std::size_t>( MaxRetainedRevisions ) )
-        revisions.erase( revisions.begin() );
+    profile.revisions.emplace( current + 1, std::move( published ) );
+    profile.latestContent = std::move( content );
+    while ( profile.revisions.size() > static_cast<std::size_t>( MaxRetainedRevisions ) )
+        profile.revisions.erase( profile.revisions.begin() );
     return { ProfileRevision{ definition.id, current + 1 }, {} };
 }
 
@@ -70,15 +74,15 @@ std::shared_ptr<const LogFormatDefinition> LogFormatRegistry::find( const QStrin
     const auto profile = profiles_.find( id );
     if ( profile == profiles_.end() )
         return {};
-    const auto found = profile->second.find( revision );
-    return found == profile->second.end() ? nullptr : found->second;
+    const auto found = profile->second.revisions.find( revision );
+    return found == profile->second.revisions.end() ? nullptr : found->second;
 }
 
 std::shared_ptr<const LogFormatDefinition> LogFormatRegistry::latest( const QString& id ) const
 {
     QMutexLocker lock( &mutex_ );
     const auto profile = profiles_.find( id );
-    return profile == profiles_.end() ? nullptr : profile->second.rbegin()->second;
+    return profile == profiles_.end() ? nullptr : profile->second.revisions.rbegin()->second;
 }
 
 std::vector<std::shared_ptr<const LogFormatDefinition>> LogFormatRegistry::list() const
@@ -87,8 +91,8 @@ std::vector<std::shared_ptr<const LogFormatDefinition>> LogFormatRegistry::list(
     {
         QMutexLocker lock( &mutex_ );
         result.reserve( profiles_.size() );
-        for ( const auto& [ id, revisions ] : profiles_ )
-            result.push_back( revisions.rbegin()->second );
+        for ( const auto& entry : profiles_ )
+            result.push_back( entry.second.revisions.rbegin()->second );
     }
     std::stable_sort( result.begin(), result.end(), []( const auto& left, const auto& right ) {
         if ( left->name != right->name )

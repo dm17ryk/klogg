@@ -8,6 +8,7 @@
 // caches keyed by it are invalidated by construction.
 
 #include "logformatdefinition.h"
+#include <QByteArray>
 #include <QMutex>
 #include <map>
 #include <memory>
@@ -38,9 +39,12 @@ public:
     std::vector<std::shared_ptr<const LogFormatDefinition>> list() const;
 
 private:
-    using Revisions = std::map<quint64, std::shared_ptr<const LogFormatDefinition>>;
+    struct Profile {
+        std::map<quint64, std::shared_ptr<const LogFormatDefinition>> revisions; // never empty
+        QByteArray latestContent; // canonical JSON of the latest revision, revision left out
+    };
     mutable QMutex mutex_;
-    std::map<QString, Revisions> profiles_;
+    std::map<QString, Profile> profiles_;
 };
 
 } // namespace cilogg::logformat

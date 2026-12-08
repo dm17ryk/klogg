@@ -55,7 +55,14 @@ TEST_CASE( "F02_manual_profile_survives_reopen_and_revisions: edits publish immu
     // The earlier revision is still there and was not changed by the edit.
     CHECK( frozen->description.isEmpty() );
     CHECK( registry.find( JsonId, 1 )->description.isEmpty() );
-    CHECK( registry.find( JsonId, 3 ) == nullptr );
+
+    // The same content decoded from JSON (a QVariantList requiredKeys instead of the QStringList
+    // the definition was built with) is unchanged, so it is not republished.
+    const auto decoded = decodeFormatProfile( encodeFormatProfileJson( *registry.latest( JsonId ) ) );
+    REQUIRE( decoded.value );
+    CHECK( decoded.value->parserOptions.value( QStringLiteral( "requiredKeys" ) ).userType()
+           == QMetaType::QVariantList );
+    CHECK( registry.put( *decoded.value, 2 ).value->revision == 2 );
 
     // Compare-and-swap: a stale or missing expected revision is a conflict.
     edited.description = QStringLiteral( "again" );
@@ -123,6 +130,29 @@ TEST_CASE( "Format definitions are validated with the offending path", "[data][F
     bad = jsonProfile();
     bad.name = QStringLiteral( "line\nbreak" );
     CHECK( code( bad ) == QStringLiteral( "invalid_name@name" ) );
+    // Hidden or reordering characters cannot spoof a visible name.
+    for ( const auto unit : { 0x85, 0x2028, 0x202e, 0x2066 } ) {
+        bad.name = QStringLiteral( "safe" ) + QChar( static_cast<ushort>( unit ) ) + QStringLiteral( "name" );
+        CHECK( code( bad ) == QStringLiteral( "invalid_name@name" ) );
+    }
+    bad = jsonProfile();
+    bad.samples[ 0 ].text = QStringLiteral( "tab\tis fine" );
+    CHECK( code( bad ).isEmpty() );
+    bad.samples[ 0 ].text = QString( QChar( static_cast<ushort>( 0xdc00 ) ) );
+    CHECK( code( bad ) == QStringLiteral( "invalid_sample@samples[0].text" ) );
+    // Kinds whose parsers do not exist yet take no options.
+    bad = jsonProfile();
+    bad.parser = ParserKind::Logfmt;
+    bad.parserOptions = { { QStringLiteral( "delimiter" ), QStringLiteral( " " ) } };
+    CHECK( code( bad ) == QStringLiteral( "invalid_parser_options@parser.options.delimiter" ) );
+    bad.parserOptions.clear();
+    CHECK( code( bad ).isEmpty() );
+    // Every member within its own bound, but more than one encoded profile may hold.
+    bad = jsonProfile();
+    bad.samples.assign( 20, { QString( 60000, QLatin1Char( 'x' ) ), true } );
+    CHECK( code( bad ) == QStringLiteral( "profile_too_large@" ) );
+    LogFormatRegistry registry;
+    CHECK( registry.put( bad, std::nullopt ).error.code == QStringLiteral( "profile_too_large" ) );
 }
 
 TEST_CASE( "Format profile JSON round-trips and rejects unknown shapes", "[data][F02]" )
@@ -165,6 +195,22 @@ TEST_CASE( "Format profile JSON round-trips and rejects unknown shapes", "[data]
            == QStringLiteral( "unsupported_parser_kind@parser.kind" ) );
     CHECK( reject( []( QJsonObject& wire ) { wire.remove( QStringLiteral( "schemaVersion" ) ); } )
            == QStringLiteral( "missing_member@schemaVersion" ) );
+    CHECK( reject( []( QJsonObject& wire ) { wire.insert( QStringLiteral( "schemaVersion" ), 1.5 ); } )
+           == QStringLiteral( "invalid_member@schemaVersion" ) );
+    CHECK( reject( []( QJsonObject& wire ) { wire.insert( QStringLiteral( "schemaVersion" ), 0 ); } )
+           == QStringLiteral( "invalid_member@schemaVersion" ) );
+    CHECK( reject( []( QJsonObject& wire ) { wire.insert( QStringLiteral( "revision" ), QStringLiteral( "0" ) ); } )
+           == QStringLiteral( "invalid_member@revision" ) );
+    CHECK( reject( []( QJsonObject& wire ) { wire.remove( QStringLiteral( "name" ) ); } )
+           == QStringLiteral( "missing_member@name" ) );
+    CHECK( reject( []( QJsonObject& wire ) {
+               auto fields = wire.value( QStringLiteral( "fields" ) ).toArray();
+               auto first = fields.at( 0 ).toObject();
+               first.remove( QStringLiteral( "type" ) );
+               fields.replace( 0, first );
+               wire.insert( QStringLiteral( "fields" ), fields );
+           } )
+           == QStringLiteral( "missing_member@fields[0].type" ) );
 
     // A future version is refused with the supported range, not read partially.
     auto future = encodeFormatProfile( definition );
@@ -187,6 +233,8 @@ TEST_CASE( "Filename hints are case-insensitive globs", "[data][F02]" )
     CHECK( matchesFilenameHint( u"app-2026.log", u"app-????.log" ) );
     CHECK( matchesFilenameHint( u"a.b.c", u"*.*.*" ) );
     CHECK( matchesFilenameHint( u"x", u"*" ) );
+    CHECK( matchesFilenameHint( u"*x.log", u"*.log" ) ); // a literal '*' in the name
+    CHECK( matchesFilenameHint( u"a*b", u"a*b" ) );
     CHECK_FALSE( matchesFilenameHint( u"app.json", u"*.jsonl" ) );
     CHECK_FALSE( matchesFilenameHint( u"app-12.log", u"app-????.log" ) );
     CHECK_FALSE( matchesFilenameHint( u"", u"?" ) );

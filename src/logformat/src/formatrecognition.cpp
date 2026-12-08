@@ -37,25 +37,40 @@ QString notEvaluatedReason( ParserKind kind )
     return QStringLiteral( "parser_unavailable" );
 }
 
-void record( CandidateScore& score, quint64 line, const QString* reason )
+constexpr auto ReportedLines = static_cast<std::size_t>( CandidateScore::MaxReportedLines );
+
+void recordMatch( CandidateScore& score, quint64 line )
 {
-    if ( reason ) {
-        ++score.failed;
-        if ( score.failedLines.size() < static_cast<std::size_t>( CandidateScore::MaxReportedLines ) ) {
-            score.failedLines.push_back( line );
-            score.failureReasons.push_back( *reason );
-        }
-    }
-    else {
-        ++score.matched;
-        if ( score.matchedLines.size() < static_cast<std::size_t>( CandidateScore::MaxReportedLines ) )
-            score.matchedLines.push_back( line );
+    ++score.matched;
+    if ( score.matchedLines.size() < ReportedLines )
+        score.matchedLines.push_back( line );
+}
+// The reason text is built only for the lines that are reported.
+template <typename Reason>
+void recordFailure( CandidateScore& score, quint64 line, const Reason& reason )
+{
+    ++score.failed;
+    if ( score.failedLines.size() < ReportedLines ) {
+        score.failedLines.push_back( line );
+        score.failureReasons.push_back( reason() );
     }
 }
 
-bool isBlank( const QString& text )
+// The judged part of a line: without a leading byte order mark and surrounding white space.
+QStringView judgedText( const QString& text )
 {
-    return std::all_of( text.cbegin(), text.cend(), []( QChar c ) { return c.isSpace(); } );
+    QStringView view( text );
+    if ( view.startsWith( QChar( 0xfeff ) ) )
+        view = view.mid( 1 );
+    return view.trimmed();
+}
+
+// The last component of a path: hints name files, never directories.
+QString baseName( const QString& fileName )
+{
+    const auto separator = std::max( fileName.lastIndexOf( QLatin1Char( '/' ) ),
+                                     fileName.lastIndexOf( QLatin1Char( '\\' ) ) );
+    return fileName.mid( separator + 1 );
 }
 } // namespace
 
@@ -66,9 +81,9 @@ cilogg::DataStatus validateRecognitionPolicy( const RecognitionPolicy& policy )
     if ( policy.maxDecodedBytes < 1 || policy.maxDecodedBytes > RecognitionPolicy::MaxDecodedBytesCeiling )
         return failure( "invalid_recognition_policy", "maxDecodedBytes" );
     if ( policy.minMatchBasisPoints < 1 || policy.minMatchBasisPoints > RecognitionPolicy::BasisPointsScale )
-        return failure( "invalid_recognition_policy", "minMatchFraction" );
+        return failure( "invalid_recognition_policy", "minMatchBasisPoints" );
     if ( policy.minWinnerMarginBasisPoints > RecognitionPolicy::BasisPointsScale )
-        return failure( "invalid_recognition_policy", "minWinnerMargin" );
+        return failure( "invalid_recognition_policy", "minWinnerMarginBasisPoints" );
     return { true, {} };
 }
 
@@ -143,14 +158,15 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
     }
 
     std::vector<JsonMatcher> matchers;
+    const auto hintedName = baseName( fileName );
     for ( const auto& definition : registry.list() ) {
         CandidateScore score;
         score.profile = { definition->id, definition->revision };
         score.name = definition->name;
-        if ( !fileName.isEmpty() )
+        if ( !hintedName.isEmpty() )
             score.filenameHintMatched
                 = std::any_of( definition->filenameHints.cbegin(), definition->filenameHints.cend(),
-                               [ & ]( const QString& glob ) { return matchesFilenameHint( fileName, glob ); } );
+                               [ & ]( const QString& glob ) { return matchesFilenameHint( hintedName, glob ); } );
         if ( definition->parser == ParserKind::Json ) {
             score.evaluated = true;
             matchers.push_back(
@@ -177,7 +193,8 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
         }
         coverage.decodedBytes += bytes;
         ++read;
-        if ( isBlank( line.text ) ) {
+        const auto judged = judgedText( line.text );
+        if ( judged.isEmpty() ) {
             ++coverage.blankLines;
             continue;
         }
@@ -186,31 +203,29 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
             continue;
         // One bounded parse per line, shared by every json candidate.
         QJsonObject object;
-        QString parseFailure;
-        if ( !line.text.trimmed().startsWith( QLatin1Char( '{' ) ) )
-            parseFailure = QStringLiteral( "not_json_object" );
+        const char* parseFailure = nullptr;
+        if ( !judged.startsWith( QLatin1Char( '{' ) ) )
+            parseFailure = "not_json_object";
         else {
             QJsonParseError error;
-            const auto document = QJsonDocument::fromJson( line.text.toUtf8(), &error );
+            const auto document = QJsonDocument::fromJson( judged.toUtf8(), &error );
             if ( error.error != QJsonParseError::NoError || !document.isObject() )
-                parseFailure = QStringLiteral( "invalid_json" );
+                parseFailure = "invalid_json";
             else
                 object = document.object();
         }
         for ( const auto& matcher : matchers ) {
             auto& score = report.candidates[ matcher.candidate ];
-            if ( !parseFailure.isEmpty() ) {
-                record( score, line.line, &parseFailure );
+            if ( parseFailure ) {
+                recordFailure( score, line.line, [ & ] { return QString::fromLatin1( parseFailure ); } );
                 continue;
             }
             const auto missing = std::find_if( matcher.requiredKeys.cbegin(), matcher.requiredKeys.cend(),
                                                [ & ]( const QString& key ) { return !object.contains( key ); } );
-            if ( missing != matcher.requiredKeys.cend() ) {
-                const auto reason = QStringLiteral( "missing_key:" ) + *missing;
-                record( score, line.line, &reason );
-            }
+            if ( missing != matcher.requiredKeys.cend() )
+                recordFailure( score, line.line, [ & ] { return QStringLiteral( "missing_key:" ) + *missing; } );
             else
-                record( score, line.line, nullptr );
+                recordMatch( score, line.line );
         }
     }
 
@@ -236,7 +251,10 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
 
     if ( considered == 0 ) {
         report.outcome = DetectionOutcome::EmptySample;
-        report.reason = QStringLiteral( "no_nonblank_lines" );
+        // A bound that stops before the first line is the cause, not a blank sample.
+        report.reason = read == 0 && coverage.stoppedBy == SampleStop::MaxDecodedBytes
+                            ? QStringLiteral( "first_line_exceeds_max_decoded_bytes" )
+                            : QStringLiteral( "no_nonblank_lines" );
         return report;
     }
     const auto evaluated = std::count_if( report.candidates.cbegin(), report.candidates.cend(),

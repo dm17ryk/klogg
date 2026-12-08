@@ -103,16 +103,19 @@ DataResult<std::vector<FieldDeclaration>> decodeFields( const QJsonValue& value 
         const auto fieldPath = stringMember( object, "path" );
         const auto unit = stringMember( object, "unit" );
         const auto type = stringMember( object, "type" );
-        if ( !object.contains( QStringLiteral( "fieldId" ) ) || !fieldId )
+        for ( const auto* required : { "fieldId", "name", "type" } )
+            if ( !object.contains( QLatin1String( required ) ) )
+                return failure<std::vector<FieldDeclaration>>( "missing_member", member( path, required ) );
+        if ( !fieldId )
             return failure<std::vector<FieldDeclaration>>( "invalid_member", member( path, "fieldId" ) );
-        if ( !object.contains( QStringLiteral( "name" ) ) || !name )
+        if ( !name )
             return failure<std::vector<FieldDeclaration>>( "invalid_member", member( path, "name" ) );
         if ( !fieldPath )
             return failure<std::vector<FieldDeclaration>>( "invalid_member", member( path, "path" ) );
         if ( !unit )
             return failure<std::vector<FieldDeclaration>>( "invalid_member", member( path, "unit" ) );
         const auto fieldType = type ? fieldTypeFromName( *type ) : std::nullopt;
-        if ( !object.contains( QStringLiteral( "type" ) ) || !fieldType )
+        if ( !fieldType )
             return failure<std::vector<FieldDeclaration>>( "unsupported_field_type",
                                                            member( path, "type" ) );
         field.fieldId = *fieldId;
@@ -147,6 +150,8 @@ DataResult<std::vector<SampleAssertion>> decodeSamples( const QJsonValue& value 
                                                           path + QLatin1Char( '.' ) + unknown );
         const auto text = object.value( QStringLiteral( "text" ) );
         const auto matches = object.value( QStringLiteral( "matches" ) );
+        if ( text.isUndefined() )
+            return failure<std::vector<SampleAssertion>>( "missing_member", member( path, "text" ) );
         if ( !text.isString() )
             return failure<std::vector<SampleAssertion>>( "invalid_member", member( path, "text" ) );
         if ( !matches.isUndefined() && !matches.isBool() )
@@ -211,21 +216,25 @@ DataResult<LogFormatDefinition> decodeFormatProfile( const QJsonObject& wire )
     if ( !unknown.isEmpty() )
         return failure<LogFormatDefinition>( "unknown_member", unknown );
 
+    for ( const auto* required : { "id", "name", "parser" } )
+        if ( !wire.contains( QLatin1String( required ) ) )
+            return failure<LogFormatDefinition>( "missing_member", QString::fromLatin1( required ) );
     LogFormatDefinition definition;
     const auto id = stringMember( wire, "id" );
-    if ( !wire.contains( QStringLiteral( "id" ) ) || !id )
+    if ( !id )
         return failure<LogFormatDefinition>( "invalid_profile_id", QStringLiteral( "id" ) );
     definition.id = *id;
     const auto revision = wire.value( QStringLiteral( "revision" ) );
     if ( !revision.isUndefined() ) {
+        // Revision 0 means "unpublished" and is never written, so it is not read either.
         const auto parsed = revision.isString() ? decimalRevision( revision.toString() ) : std::nullopt;
-        if ( !parsed )
+        if ( !parsed || *parsed == 0 )
             return failure<LogFormatDefinition>( "invalid_member", QStringLiteral( "revision" ),
-                                                 QStringLiteral( "a decimal string" ) );
+                                                 QStringLiteral( "a positive decimal string" ) );
         definition.revision = *parsed;
     }
     const auto name = stringMember( wire, "name" );
-    if ( !wire.contains( QStringLiteral( "name" ) ) || !name )
+    if ( !name )
         return failure<LogFormatDefinition>( "invalid_name", QStringLiteral( "name" ) );
     definition.name = *name;
     const auto description = stringMember( wire, "description" );

@@ -112,6 +112,24 @@ TEST_CASE( "F02_detection_is_bounded_and_explained", "[data][F02]" )
         CHECK( loser.failedLines.front() == 800 );
         CHECK( candidate( clear, ProfileA ).matchedLines.size()
                == static_cast<std::size_t>( CandidateScore::MaxReportedLines ) );
+
+        // The runner-up counts even when it is not eligible itself: 0.85 vs 0.78.
+        const auto nearMiss = recognize( sample( 780, 70, 150 ), policy, registry );
+        CHECK_FALSE( candidate( nearMiss, ProfileB ).eligible );
+        CHECK( candidate( nearMiss, ProfileA ).eligible );
+        CHECK( nearMiss.outcome == DetectionOutcome::Ambiguous );
+    }
+
+    SECTION( "a strong single winner has high confidence" )
+    {
+        LogFormatRegistry registry;
+        REQUIRE( registry.put( profile( ProfileA, QStringLiteral( "JSON" ), ParserKind::Json ), std::nullopt ).value );
+        REQUIRE( registry.put( profile( ProfileB, QStringLiteral( "Regex" ), ParserKind::Regex ), std::nullopt ).value );
+        const auto report = recognize( sample( 960, 0, 40 ), policy, registry );
+        CHECK( report.outcome == DetectionOutcome::Detected );
+        CHECK( report.confidence == QStringLiteral( "high" ) );
+        CHECK( report.candidates.front().profile.id == ProfileA ); // evaluated candidates first
+        CHECK_FALSE( report.candidates.back().evaluated );
     }
 
     SECTION( "maxDecodedBytes stops reads at or below 4 MiB and reports the coverage" )
@@ -135,6 +153,23 @@ TEST_CASE( "F02_detection_is_bounded_and_explained", "[data][F02]" )
         const auto lineBound = recognize( sample( 1200, 0, 0 ), policy, registry );
         CHECK( lineBound.coverage.stoppedBy == SampleStop::MaxLines );
         CHECK( lineBound.coverage.consideredLines == 1000 );
+
+        // Multibyte text is counted in UTF-8 bytes: a line of exactly the bound is read.
+        auto tight = bytesPolicy;
+        tight.maxDecodedBytes = utf8Length( u"{\"k\":\"€\U0001F600\"}" );
+        QVector<AnalysisLine> exact{ { 0, QStringLiteral( "{\"k\":\"€\U0001F600\"}" ), std::nullopt },
+                                     { 1, QStringLiteral( "{}" ), std::nullopt } };
+        const auto atBound = recognize( exact, tight, registry );
+        CHECK( atBound.coverage.decodedBytes == tight.maxDecodedBytes );
+        CHECK( atBound.coverage.consideredLines == 1 );
+        CHECK( atBound.coverage.stoppedBy == SampleStop::MaxDecodedBytes );
+
+        // A first line beyond the bound is named as the cause, not reported as a blank sample.
+        tight.maxDecodedBytes = 8;
+        const auto tooLong = recognize( exact, tight, registry );
+        CHECK( tooLong.outcome == DetectionOutcome::EmptySample );
+        CHECK( tooLong.reason == QStringLiteral( "first_line_exceeds_max_decoded_bytes" ) );
+        CHECK( tooLong.coverage.decodedBytes == 0 );
     }
 
     SECTION( "disabled detection reads nothing; blank lines are not judged" )
@@ -158,7 +193,15 @@ TEST_CASE( "F02_detection_is_bounded_and_explained", "[data][F02]" )
         CHECK( report.outcome == DetectionOutcome::Detected ); // 4 of 5 = 0.80
 
         QVector<AnalysisLine> blanks{ { 0, QStringLiteral( " " ), std::nullopt } };
-        CHECK( recognize( blanks, policy, registry ).outcome == DetectionOutcome::EmptySample );
+        const auto blank = recognize( blanks, policy, registry );
+        CHECK( blank.outcome == DetectionOutcome::EmptySample );
+        CHECK( blank.reason == QStringLiteral( "no_nonblank_lines" ) );
+
+        // A byte order mark before the first JSON line does not make it fail.
+        QVector<AnalysisLine> bom{ { 0, QStringLiteral( "﻿{\"a\":1}" ), std::nullopt } };
+        const auto withBom = recognize( bom, policy, registry );
+        CHECK( candidate( withBom, ProfileA ).matched == 1 );
+        CHECK( withBom.outcome == DetectionOutcome::Detected );
 
         auto invalid = policy;
         invalid.minMatchBasisPoints = 10001;
@@ -193,6 +236,14 @@ TEST_CASE( "F02_detection_is_bounded_and_explained", "[data][F02]" )
         CHECK( tie.outcome == DetectionOutcome::Ambiguous );
         CHECK( candidate( tie, ProfileA ).filenameHintMatched );
         CHECK_FALSE( candidate( tie, ProfileB ).filenameHintMatched );
+
+        // A path is reduced to its file name before the hints are compared.
+        LogFormatRegistry named;
+        auto exact = profile( ProfileA, QStringLiteral( "A" ), ParserKind::Json );
+        exact.filenameHints = { QStringLiteral( "app.jsonl" ) };
+        REQUIRE( named.put( exact, std::nullopt ).value );
+        for ( const auto& path : { QStringLiteral( "C:\\logs\\app.jsonl" ), QStringLiteral( "/var/log/app.jsonl" ) } )
+            CHECK( candidate( recognize( sample( 1, 0, 0 ), policy, named, path ), ProfileA ).filenameHintMatched );
     }
 }
 

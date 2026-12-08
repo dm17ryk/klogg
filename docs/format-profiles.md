@@ -36,15 +36,21 @@ member in a fixed shape, so a decode/encode round trip is stable.
   has published the profile.
 - Parser kinds: `plain_text`, `json`, `regex`, `logfmt`, `delimited`, `syslog`, `xml`. A `json`
   profile accepts only the option `requiredKeys`; a `regex` profile needs `pattern`, which is
-  stored but never compiled in the GUI process. The options of the other kinds belong to their F03
-  parsers.
+  stored but never compiled in the GUI process. The other kinds accept no options until their F03
+  parsers define them.
 - Field types are the F01 value tags except `missing`, `null` and `invalid`. Field IDs are stable
   identifiers (letters, digits, `_`, `.`, `-`), separate from the visible name. Roles name declared
   field IDs or are empty.
-- Bounds: 256 fields, 64 samples of 64 Ki units, 16 filename hints, 64 KiB of parser options.
+- Names, units, paths, hints and the origin may not contain control characters, line or paragraph
+  separators, or bidi embeddings, overrides and isolates. No stored text may hold an unpaired
+  surrogate, so every accepted profile encodes to the same bytes again.
+- Bounds: 256 fields, 64 samples of 64 Ki units, 16 filename hints, 64 KiB of parser options, and
+  1 MiB for the whole encoded profile, whether it was decoded or built in code.
 - Decoding is strict: an unknown member fails with its JSON path, for example
-  `unknown_member` at `fields[0].colour`. A newer `schemaVersion` fails with
-  `unsupported_schema_version` and the supported range; it is never read partially.
+  `unknown_member` at `fields[0].colour`, and a missing required member is `missing_member`. A
+  newer `schemaVersion` fails with `unsupported_schema_version` and the supported range; it is
+  never read partially. `revision` is positive when present. A member repeated in the same object
+  is not detected: Qt's JSON parser keeps the last one.
 
 ## Registry
 
@@ -73,8 +79,11 @@ registered profile and explains the result.
 | `minMatchBasisPoints` | 8000 (a fraction of 0.80) |
 | `minWinnerMarginBasisPoints` | 1000 (0.10) |
 
-- Blank lines are counted but not judged. A candidate's score is its matched nonblank lines over
-  all nonblank lines read; thresholds are compared in exact integer arithmetic.
+- Blank lines are counted but not judged; a leading byte order mark is ignored. A candidate's
+  score is its matched nonblank lines over all nonblank lines read; thresholds are compared in
+  exact integer arithmetic. When even the first line exceeds `maxDecodedBytes`, the outcome is
+  `empty_sample` with the reason `first_line_exceeds_max_decoded_bytes`.
+- `fileName` may be a path; only its last component is compared with the hints.
 - The best candidate wins only if it reaches the minimum match and leads the runner-up (eligible
   or not) by at least the margin. Otherwise the outcome is `no_match` or `ambiguous`, and the source
   stays plain text until the user selects a profile. A filename hint is reported per candidate but

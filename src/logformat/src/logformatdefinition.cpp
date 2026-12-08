@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "logformatdefinition.h"
 
+#include "formatprofilecodec.h"
 #include <QJsonDocument>
 #include <QSet>
 #include <QUuid>
@@ -34,17 +35,39 @@ QString indexed( const char* member, std::size_t index )
 {
     return QStringLiteral( "%1[%2]" ).arg( QLatin1String( member ) ).arg( index );
 }
-bool hasControl( QStringView text )
+// An unpaired surrogate cannot survive a UTF-8 round trip (it becomes U+FFFD), so stored text
+// must be well-formed UTF-16 to stay byte-stable through the codec.
+bool hasUnpairedSurrogate( QStringView text )
 {
-    for ( const auto unit : text )
-        if ( unit.unicode() < 0x20 || unit.unicode() == 0x7f )
+    for ( qsizetype i = 0; i < text.size(); ++i ) {
+        const auto unit = text[ i ].unicode();
+        if ( QChar::isHighSurrogate( unit ) ) {
+            if ( i + 1 >= text.size() || !QChar::isLowSurrogate( text[ i + 1 ].unicode() ) )
+                return true;
+            ++i;
+        }
+        else if ( QChar::isLowSurrogate( unit ) )
             return true;
+    }
     return false;
 }
-// Visible text: nonempty when required, bounded, no control characters.
+// Characters a visible name must not hide or reorder: C0/C1 controls, line and paragraph
+// separators, and bidi embeddings, overrides and isolates.
+bool hasInvisibleControl( QStringView text )
+{
+    for ( const auto unit : text ) {
+        const auto c = unit.unicode();
+        if ( c < 0x20 || ( c >= 0x7f && c <= 0x9f ) || c == 0x2028 || c == 0x2029
+             || ( c >= 0x202a && c <= 0x202e ) || ( c >= 0x2066 && c <= 0x2069 ) )
+            return true;
+    }
+    return false;
+}
+// Visible text: nonempty when required, bounded, well-formed, no hidden controls.
 bool boundedText( const QString& text, int maxUnits, bool allowEmpty )
 {
-    return ( allowEmpty || !text.isEmpty() ) && text.size() <= maxUnits && !hasControl( text );
+    return ( allowEmpty || !text.isEmpty() ) && text.size() <= maxUnits && !hasInvisibleControl( text )
+           && !hasUnpairedSurrogate( text );
 }
 bool validFieldId( const QString& id )
 {
@@ -123,7 +146,8 @@ cilogg::DataStatus checkParserOptions( const LogFormatDefinition& definition )
         // Stored, never compiled here: arbitrary patterns run only in the supervised worker.
         const auto pattern = options.value( QStringLiteral( "pattern" ) );
         if ( pattern.userType() != QMetaType::QString || pattern.toString().isEmpty()
-             || pattern.toString().size() > ProfileLimits::MaxPatternUnits )
+             || pattern.toString().size() > ProfileLimits::MaxPatternUnits
+             || hasUnpairedSurrogate( pattern.toString() ) )
             return failure( "invalid_parser_options", QStringLiteral( "parser.options.pattern" ),
                             QStringLiteral( "a regex profile needs a pattern of 1..65536 units" ) );
         return { true, {} };
@@ -132,8 +156,9 @@ cilogg::DataStatus checkParserOptions( const LogFormatDefinition& definition )
     case ParserKind::Delimited:
     case ParserKind::Syslog:
     case ParserKind::Xml:
-        // Their option sets belong to the F03 parsers; until then they are retained as given.
-        return { true, {} };
+        // Their option sets arrive with the F03 parsers; until then no option is accepted, so no
+        // unchecked value is stored and later read under a meaning it was not written for.
+        return onlyOptionKeys( options, {} );
     }
     return failure( "invalid_parser_options", QStringLiteral( "parser.kind" ) );
 }
@@ -221,8 +246,10 @@ cilogg::DataStatus validateFormatDefinition( const LogFormatDefinition& definiti
         return options;
     if ( definition.samples.size() > static_cast<std::size_t>( ProfileLimits::MaxSamples ) )
         return failure( "sample_limit", QStringLiteral( "samples" ) );
+    // Samples are log lines: tabs and other controls are allowed, malformed UTF-16 is not.
     for ( std::size_t i = 0; i < definition.samples.size(); ++i )
-        if ( definition.samples[ i ].text.size() > ProfileLimits::MaxSampleUnits )
+        if ( definition.samples[ i ].text.size() > ProfileLimits::MaxSampleUnits
+             || hasUnpairedSurrogate( definition.samples[ i ].text ) )
             return failure( "invalid_sample", indexed( "samples", i ) + QStringLiteral( ".text" ) );
     if ( definition.filenameHints.size() > ProfileLimits::MaxFilenameHints )
         return failure( "hint_limit", QStringLiteral( "filenameHints" ) );
@@ -235,6 +262,10 @@ cilogg::DataStatus validateFormatDefinition( const LogFormatDefinition& definiti
     }
     if ( !boundedText( definition.provenance.origin, ProfileLimits::MaxOriginUnits, true ) )
         return failure( "invalid_origin", QStringLiteral( "provenance.origin" ) );
+    // The member bounds alone allow more than one encoded profile may hold; the whole profile must
+    // fit, so whatever is accepted here also decodes again.
+    if ( encodeFormatProfileJson( definition ).size() > ProfileLimits::MaxProfileBytes )
+        return failure( "profile_too_large", {}, QStringLiteral( "a profile is at most 1 MiB" ) );
     return { true, {} };
 }
 
@@ -246,15 +277,16 @@ bool matchesFilenameHint( QStringView fileName, QStringView glob )
     qsizetype star = -1;
     qsizetype resume = 0;
     while ( name < fileName.size() ) {
-        if ( pattern < glob.size()
-             && ( glob[ pattern ] == QLatin1Char( '?' )
-                  || glob[ pattern ].toCaseFolded() == fileName[ name ].toCaseFolded() ) ) {
-            ++name;
-            ++pattern;
-        }
-        else if ( pattern < glob.size() && glob[ pattern ] == QLatin1Char( '*' ) ) {
+        // A '*' in the glob is always a wildcard, even where the file name has a literal '*'.
+        if ( pattern < glob.size() && glob[ pattern ] == QLatin1Char( '*' ) ) {
             star = pattern++;
             resume = name;
+        }
+        else if ( pattern < glob.size()
+                  && ( glob[ pattern ] == QLatin1Char( '?' )
+                       || glob[ pattern ].toCaseFolded() == fileName[ name ].toCaseFolded() ) ) {
+            ++name;
+            ++pattern;
         }
         else if ( star >= 0 ) {
             pattern = star + 1;
