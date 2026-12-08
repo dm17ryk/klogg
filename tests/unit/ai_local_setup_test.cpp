@@ -48,10 +48,14 @@ constexpr quint64 GiB = 1024ull * 1024ull * 1024ull;
 // The fields of a valid catalog model besides its id and name.
 #define ENTRY_A R"("kind":"chat","sizeGiB":1,"gpuGiB":0,"ramGiB":2,"get":{"ollama":"ollama pull a"})"
 
-// An HTTP server on 127.0.0.1 that answers by method and path ("GET /v1/models"); anything else
-// gets 404. It records every request.
+// An HTTP server on 127.0.0.1 (and, when asked, ::1 on the same port) that answers by method and
+// path ("GET /v1/models"); anything else gets 404. It records every request.
 class RoutedHttpServer {
 public:
+    // Ipv4AndIpv6: for a test that reaches the server as "localhost", which resolves to ::1 first
+    // on macOS. With only 127.0.0.1 bound, a connection to ::1 there is not always refused (the
+    // macOS CI runners accept it and stay silent), so the probe would wait out its timeout (#334).
+    enum class Bind { Ipv4, Ipv4AndIpv6 };
     struct Reply {
         int status = 200;
         QByteArray body;
@@ -63,18 +67,22 @@ public:
         QByteArray body;
     };
 
-    RoutedHttpServer()
+    explicit RoutedHttpServer( Bind bind = Bind::Ipv4 )
     {
-        REQUIRE( server_.listen( QHostAddress::LocalHost, 0 ) );
-        QObject::connect( &server_, &QTcpServer::newConnection, [ this ] {
-            while ( auto* socket = server_.nextPendingConnection() ) {
-                auto buffer = std::make_shared<QByteArray>();
-                QObject::connect( socket, &QTcpSocket::readyRead, socket, [ this, socket, buffer ] {
-                    buffer->append( socket->readAll() );
-                    handle( socket, *buffer );
-                } );
+        constexpr int PortAttempts = 20;
+        for ( int attempt = 0; attempt < PortAttempts; ++attempt ) {
+            REQUIRE( server_.listen( QHostAddress::LocalHost, 0 ) );
+            // Without ::1 on this host, localhost can only mean 127.0.0.1: nothing more to bind.
+            if ( bind == Bind::Ipv4 || !hasIpv6Loopback()
+                 || server6_.listen( QHostAddress::LocalHostIPv6, server_.serverPort() ) ) {
+                break;
             }
-        } );
+            server_.close(); // the port is taken on ::1: try another
+        }
+        REQUIRE( server_.isListening() );
+        REQUIRE( ( bind == Bind::Ipv4 || !hasIpv6Loopback() || server6_.isListening() ) );
+        serve( server_ );
+        serve( server6_ );
     }
 
     QUrl baseUrl() const
@@ -136,7 +144,27 @@ private:
         socket->disconnectFromHost();
     }
 
+    static bool hasIpv6Loopback()
+    {
+        QTcpServer probe;
+        return probe.listen( QHostAddress::LocalHostIPv6, 0 );
+    }
+
+    void serve( QTcpServer& server )
+    {
+        QObject::connect( &server, &QTcpServer::newConnection, [ this, &server ] {
+            while ( auto* socket = server.nextPendingConnection() ) {
+                auto buffer = std::make_shared<QByteArray>();
+                QObject::connect( socket, &QTcpSocket::readyRead, socket, [ this, socket, buffer ] {
+                    buffer->append( socket->readAll() );
+                    handle( socket, *buffer );
+                } );
+            }
+        } );
+    }
+
     QTcpServer server_;
+    QTcpServer server6_;
     std::map<QByteArray, Reply> routes_;
 };
 
@@ -386,7 +414,8 @@ TEST_CASE( "ai local setup never parses a reply over the size cap", "[ai][setup]
 TEST_CASE( "ai local setup lists a server reached as localhost and 127.0.0.1 once", "[ai][setup]" )
 {
     LocalServerDetector detector( ProbeTimeoutThatNeverFires );
-    RoutedHttpServer server; // listens on 127.0.0.1, which localhost also reaches
+    // On 127.0.0.1 and ::1 alike, so localhost reaches it whichever address it resolves to first.
+    RoutedHttpServer server( RoutedHttpServer::Bind::Ipv4AndIpv6 );
     server.route( "GET /v1/models", 200, R"({"data":[{"id":"some-model"}]})" );
     auto viaName = server.baseUrl();
     viaName.setHost( QStringLiteral( "localhost" ) );
