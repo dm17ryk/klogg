@@ -19,17 +19,119 @@
 #include <time.h>
 
 #include <cxxabi.h>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
+
+#if defined( __APPLE__ )
+#include <pthread/introspection.h>
+#endif
+
+// #328: Linux starts every thread through pthread_create below; sanitizers interpose it themselves.
+#if defined( __has_feature )
+#if __has_feature( address_sanitizer ) || __has_feature( thread_sanitizer )                       \
+    || __has_feature( memory_sanitizer )
+#define CILOGG_SANITIZED_THREADS 1
+#endif
+#endif
+#if defined( __SANITIZE_ADDRESS__ ) || defined( __SANITIZE_THREAD__ )
+#define CILOGG_SANITIZED_THREADS 1
+#endif
+// glibc only: its C++ declaration (noexcept) is the one the definition below matches.
+#if defined( __linux__ ) && defined( __GLIBC__ ) && !defined( CILOGG_SANITIZED_THREADS )
+#define CILOGG_HOOK_PTHREAD_CREATE 1
+#endif
 
 namespace cilogg::diagnostics::detail {
 namespace {
 
 char nativeFolder[ PathCapacity ] = {};
 char lastRecord[ PathCapacity ] = {};
-alignas( 16 ) char alternateStack[ 64 * 1024 ];
+constexpr size_t AlternateStackBytes = 64 * 1024;
+alignas( 16 ) char alternateStack[ AlternateStackBytes ];
+
+// #328: sigaltstack is per thread, so each thread started after install() gets its own alternate
+// stack, mapped below a guard page, and a stack overflow there still reaches the handler. The
+// pthread key's destructor gives it back when the thread ends.
+std::atomic_bool alternateStacksForNewThreads{ false };
+pthread_key_t alternateStackKey{};
+size_t threadStackBytes = AlternateStackBytes; // set by install(), before the flag
+size_t pageBytes = 4096;
+
+void releaseThreadAlternateStack( void* mapping )
+{
+    stack_t current{};
+    if ( sigaltstack( nullptr, &current ) == 0
+         && current.ss_sp == static_cast<char*>( mapping ) + pageBytes ) {
+        stack_t off{};
+        off.ss_flags = SS_DISABLE;
+        sigaltstack( &off, nullptr );
+    }
+    munmap( mapping, pageBytes + threadStackBytes );
+}
+
+[[maybe_unused]] void giveThreadAlternateStack()
+{
+    if ( !alternateStacksForNewThreads.load( std::memory_order_acquire ) ) {
+        return;
+    }
+    stack_t current{};
+    if ( sigaltstack( nullptr, &current ) == 0 && ( current.ss_flags & SS_DISABLE ) == 0 ) {
+        return; // the thread has one already
+    }
+    void* mapping = mmap( nullptr, pageBytes + threadStackBytes, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANON, -1, 0 );
+    if ( mapping == MAP_FAILED ) {
+        return;
+    }
+    // A handler that overruns its stack faults on the guard page, not in the next mapping.
+    mprotect( mapping, pageBytes, PROT_NONE );
+    stack_t stack{};
+    stack.ss_sp = static_cast<char*>( mapping ) + pageBytes;
+    stack.ss_size = threadStackBytes;
+    if ( sigaltstack( &stack, nullptr ) != 0
+         || pthread_setspecific( alternateStackKey, mapping ) != 0 ) {
+        stack_t off{};
+        off.ss_flags = SS_DISABLE;
+        sigaltstack( &off, nullptr );
+        munmap( mapping, pageBytes + threadStackBytes );
+    }
+}
+
+#if defined( __APPLE__ )
+// #328: on macOS a hook the system calls on each new thread, before its start routine.
+// Atomic: a thread may start while install() is still storing it.
+std::atomic<pthread_introspection_hook_t> previousThreadHook{ nullptr };
+
+void onThreadEvent( unsigned int event, pthread_t thread, void* address, size_t size )
+{
+    if ( event == PTHREAD_INTROSPECTION_THREAD_START ) {
+        giveThreadAlternateStack();
+    }
+    if ( const auto previous = previousThreadHook.load() ) {
+        previous( event, thread, address, size );
+    }
+}
+#endif
+
+#if defined( CILOGG_HOOK_PTHREAD_CREATE )
+struct ThreadStart {
+    void* ( *routine )( void* );
+    void* argument;
+};
+
+void* startWithAlternateStack( void* raw )
+{
+    const auto start = *static_cast<ThreadStart*>( raw );
+    std::free( raw );
+    giveThreadAlternateStack();
+    return start.routine( start.argument );
+}
+#endif
 std::atomic_bool crashDone{ false };
 constexpr int CrashWaitSteps = 300; // 100 ms each
 
@@ -173,6 +275,13 @@ QString demangledFrame( const char* raw )
     return frame;
 }
 
+// #328: the kill switch of the worker threads' alternate stacks, read once by install().
+bool threadAlternateStacksSwitchedOff()
+{
+    const char* value = std::getenv( "CILOGG_NO_THREAD_ALTSTACK" );
+    return value != nullptr && value[ 0 ] != '\0' && std::strcmp( value, "0" ) != 0;
+}
+
 } // namespace
 
 void installPlatformHandlers()
@@ -180,9 +289,31 @@ void installPlatformHandlers()
     stack_t stack{};
     stack.ss_sp = alternateStack;
     stack.ss_size = sizeof( alternateStack );
-    // A stack overflow of this thread (the main thread) still reaches the handler; worker threads
-    // have no alternate stack, so their stack overflow ends the process without a record.
+    // A stack overflow of this thread (the main thread) still reaches the handler.
     sigaltstack( &stack, nullptr );
+    // #328: so does one of a thread started from now on: a worker thread's (QThreadPool, the
+    // log-data and filter workers, std::thread) is the likelier one, with deep recursion in a regex
+    // or a parser. Threads started before this keep none. CILOGG_NO_THREAD_ALTSTACK (set, not
+    // empty or 0) turns this off: the pthread_create hook then only passes the call on.
+    if ( !alternateStacksForNewThreads.load() && !threadAlternateStacksSwitchedOff()
+         && pthread_key_create( &alternateStackKey, releaseThreadAlternateStack ) == 0 ) {
+        if ( const auto page = sysconf( _SC_PAGESIZE ); page > 0 ) {
+            pageBytes = static_cast<size_t>( page );
+        }
+        threadStackBytes = AlternateStackBytes;
+#if defined( _SC_MINSIGSTKSZ )
+        // A signal frame is larger on machines with wide vector registers (AVX-512, AMX).
+        if ( const auto minimum = sysconf( _SC_MINSIGSTKSZ );
+             minimum > 0 && static_cast<size_t>( minimum ) * 4 > threadStackBytes ) {
+            threadStackBytes = static_cast<size_t>( minimum ) * 4;
+        }
+#endif
+        threadStackBytes = ( threadStackBytes + pageBytes - 1 ) / pageBytes * pageBytes;
+#if defined( __APPLE__ )
+        previousThreadHook = pthread_introspection_hook_install( onThreadEvent );
+#endif
+        alternateStacksForNewThreads.store( true, std::memory_order_release );
+    }
     // backtrace() loads its unwinder on first use: do that now, not inside a crash.
     void* frames[ 1 ];
     backtrace( frames, 1 );
@@ -256,7 +387,12 @@ bool processAlive( long long pid )
 
 unsigned long overflowStackGuarantee()
 {
-    return 0; // the signal handlers run on an alternate stack instead
+    // The signal handlers run on the thread's alternate stack: its size, 0 when it has none.
+    stack_t current{};
+    if ( sigaltstack( nullptr, &current ) != 0 || ( current.ss_flags & SS_DISABLE ) != 0 ) {
+        return 0;
+    }
+    return static_cast<unsigned long>( current.ss_size );
 }
 
 void setNativeDumpHelper( const QString& )
@@ -264,5 +400,42 @@ void setNativeDumpHelper( const QString& )
 }
 
 } // namespace cilogg::diagnostics::detail
+
+#if defined( CILOGG_HOOK_PTHREAD_CREATE )
+// #328: Linux has no hook that runs on every new thread, so the executable defines pthread_create.
+// ELF symbol interposition makes this definition the one Qt (QThread, QThreadPool), libstdc++
+// (std::thread) and every other library call; it starts the thread through the real one
+// (RTLD_NEXT), on a trampoline that gives it its alternate stack first. Before install() it only
+// passes the call on. glibc declares pthread_create noexcept in C++.
+extern "C" int pthread_create( pthread_t* thread, const pthread_attr_t* attributes,
+                               void* ( *routine )( void* ), void* argument ) noexcept
+{
+    using Create = int ( * )( pthread_t*, const pthread_attr_t*, void* ( * )( void* ), void* );
+    static const Create real = [] {
+        Create found = nullptr;
+        void* symbol = dlsym( RTLD_NEXT, "pthread_create" );
+        std::memcpy( &found, &symbol, sizeof( found ) );
+        return found;
+    }();
+    if ( real == nullptr ) {
+        return EAGAIN;
+    }
+    using namespace cilogg::diagnostics::detail;
+    if ( !alternateStacksForNewThreads.load( std::memory_order_acquire ) ) {
+        return real( thread, attributes, routine, argument );
+    }
+    auto* start = static_cast<ThreadStart*>( std::malloc( sizeof( ThreadStart ) ) );
+    if ( start == nullptr ) {
+        return real( thread, attributes, routine, argument );
+    }
+    start->routine = routine;
+    start->argument = argument;
+    const auto result = real( thread, attributes, startWithAlternateStack, start );
+    if ( result != 0 ) {
+        std::free( start );
+    }
+    return result;
+}
+#endif
 
 #endif

@@ -43,7 +43,8 @@ public:
     static bool minidumpsSupported();
     // #315: the stack, in bytes, that the calling thread keeps for a stack overflow's handler. On
     // Windows install() sets it for the thread that installs the handlers and, #317, for every
-    // thread started after that; 0 on other platforms.
+    // thread started after that. On Linux and macOS (#328) it is the size of the thread's alternate
+    // signal stack, which install() gives the installing thread and every thread started after.
     static unsigned long overflowStackGuarantee();
 
     // Writes a minidump of this process now (all threads, no crash). False and *error where

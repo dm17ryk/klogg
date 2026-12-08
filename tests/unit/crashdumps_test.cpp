@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 #include <karchive.h>
 #include <kzip.h>
@@ -35,6 +36,23 @@
 using namespace cilogg::diagnostics;
 
 namespace {
+// #328: sanitizer builds start threads through the sanitizer's own pthread_create, so on Linux
+// worker threads get no alternate stack there (crashdumps_posix.cpp).
+#if defined( __has_feature )
+#if __has_feature( address_sanitizer ) || __has_feature( thread_sanitizer )                       \
+    || __has_feature( memory_sanitizer )
+#define R06B_SANITIZED_THREADS 1
+#endif
+#endif
+#if defined( __SANITIZE_ADDRESS__ ) || defined( __SANITIZE_THREAD__ )
+#define R06B_SANITIZED_THREADS 1
+#endif
+#if defined( __linux__ ) && defined( R06B_SANITIZED_THREADS )
+constexpr bool WorkerAlternateStacks = false;
+#else
+constexpr bool WorkerAlternateStacks = true;
+#endif
+
 #if defined( _MSC_VER )
 #define R06B_NOINLINE __declspec( noinline )
 #else
@@ -397,10 +415,22 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)",
                            { "noexcept", "std::terminate: uncaught exception: fixture boom" },
                            { "thread-noexcept", "uncaught exception: fixture boom" },
                            { "overflow", "SIGSEGV" }, // the main thread has an alternate stack
+                           // #328: and so does a thread started after the handlers are installed.
+                           // macOS reports a fault on a secondary thread's stack guard page as
+                           // SIGBUS (the main thread's as SIGSEGV).
+#ifdef Q_OS_MACOS
+                           { "thread-overflow", "SIGBUS" },
+#else
+                           { "thread-overflow", "SIGSEGV" },
+#endif
                            { "abort", "SIGABRT" } };
 #endif
     for ( const auto& crashCase : cases ) {
         INFO( crashCase.mode );
+        if ( QLatin1String( crashCase.mode ) == QLatin1String( "thread-overflow" )
+             && !WorkerAlternateStacks ) {
+            continue; // a sanitizer build (#328)
+        }
         QTemporaryDir dir;
         REQUIRE( dir.isValid() );
         const auto folder = dir.filePath( "crashes" );
@@ -448,6 +478,102 @@ TEST_CASE( "A real crash leaves a crash record (and on Windows a minidump)",
     }
 }
 
+TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diagnostics]" )
+{
+    // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
+    // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
+    // Installing the handlers keeps 64 KB for it on the installing thread and, #317, on every thread
+    // started after that (a worker thread's overflow is the likelier one). #328: on Linux and macOS
+    // that is the thread's alternate signal stack, which the handlers run on.
+    for ( const auto* mode : { "guarantee", "thread-guarantee" } ) {
+        INFO( mode );
+        if ( QLatin1String( mode ) == QLatin1String( "thread-guarantee" )
+             && !WorkerAlternateStacks ) {
+            continue; // a sanitizer build (#328)
+        }
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        QProcess process;
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                       { dir.filePath( "crashes" ), QString::fromLatin1( mode ) } );
+        REQUIRE( process.waitForFinished( 60000 ) );
+        REQUIRE( process.exitCode() == 0 );
+        const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+        INFO( output.toStdString() );
+        REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+        CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
+    }
+}
+
+#ifndef Q_OS_WIN
+TEST_CASE( "CILOGG_NO_THREAD_ALTSTACK gives worker threads no alternate stack", "[diagnostics]" )
+{
+    // #328: the kill switch. With it set, the pthread_create hook (Linux) and the thread hook
+    // (macOS) give a new thread nothing, and its signal handlers run on its own stack; the
+    // installing thread keeps its alternate stack.
+    if constexpr ( !WorkerAlternateStacks ) {
+        // ASan gives worker threads an alternate stack of its own, switch or not.
+        WARN( "skipped: a sanitizer build manages worker threads' alternate stacks itself" );
+        return;
+    }
+    for ( const auto& [ value, switchedOff ] :
+          { std::pair{ "1", true }, std::pair{ "0", false }, std::pair{ "", false } } ) {
+        INFO( "CILOGG_NO_THREAD_ALTSTACK=" << value );
+        for ( const auto* mode : { "guarantee", "thread-guarantee" } ) {
+            INFO( mode );
+            QTemporaryDir dir;
+            REQUIRE( dir.isValid() );
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert( QStringLiteral( "CILOGG_NO_THREAD_ALTSTACK" ),
+                                QString::fromLatin1( value ) );
+            QProcess process;
+            process.setProcessEnvironment( environment );
+            process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                           { dir.filePath( "crashes" ), QString::fromLatin1( mode ) } );
+            REQUIRE( process.waitForFinished( 60000 ) );
+            REQUIRE( process.exitCode() == 0 );
+            const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+            INFO( output.toStdString() );
+            REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
+            const auto guarantee = output.mid( 10 ).toULong();
+            if ( switchedOff && QLatin1String( mode ) == QLatin1String( "thread-guarantee" ) ) {
+                CHECK( guarantee == 0 );
+            }
+            else {
+                CHECK( guarantee >= 64 * 1024 );
+            }
+        }
+    }
+}
+#endif
+
+#ifdef Q_OS_LINUX
+TEST_CASE( "A thread that ends gives its alternate signal stack back", "[diagnostics]" )
+{
+    // #328: each thread started after install() maps an alternate stack (64 KB and a guard page);
+    // its end unmaps it. 500 threads, one after another, would hold 34 MB if they did not.
+    if constexpr ( !WorkerAlternateStacks ) {
+        WARN( "skipped: a sanitizer build gives worker threads no alternate stack" );
+        return;
+    }
+    QTemporaryDir dir;
+    REQUIRE( dir.isValid() );
+    QProcess process;
+    process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
+                   { dir.filePath( "crashes" ), QStringLiteral( "thread-release" ) } );
+    REQUIRE( process.waitForFinished( 60000 ) );
+    REQUIRE( process.exitCode() == 0 );
+    const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
+    INFO( output.toStdString() );
+    const auto sizes = QRegularExpression( "^vmsize=(\\d+) (\\d+)$" ).match( output );
+    REQUIRE( sizes.hasMatch() );
+    const auto before = sizes.captured( 1 ).toULongLong();
+    const auto after = sizes.captured( 2 ).toULongLong();
+    REQUIRE( before > 0 );
+    CHECK( after < before + 8 * 1024 ); // KiB: well under the 34 MB a leak would add
+}
+#endif
+
 #ifdef Q_OS_WIN
 namespace {
 quint32 readUInt32( const QByteArray& data, qint64 offset )
@@ -483,28 +609,6 @@ quint32 dumpExceptionCode( const QString& path )
     return 0;
 }
 } // namespace
-
-TEST_CASE( "The crash handlers keep stack for a stack overflow's record", "[diagnostics]" )
-{
-    // #315: on a Windows CI runner a stack overflow left no record: the handler ran out of the
-    // little stack the overflow leaves (less on AVX-512 machines) and the process ended at once.
-    // Installing the handlers keeps 64 KB for it on the installing thread and, #317, on every thread
-    // started after that (a worker thread's overflow is the likelier one).
-    for ( const auto* mode : { "guarantee", "thread-guarantee" } ) {
-        INFO( mode );
-        QTemporaryDir dir;
-        REQUIRE( dir.isValid() );
-        QProcess process;
-        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ),
-                       { dir.filePath( "crashes" ), QString::fromLatin1( mode ) } );
-        REQUIRE( process.waitForFinished( 60000 ) );
-        REQUIRE( process.exitCode() == 0 );
-        const auto output = QString::fromLatin1( process.readAllStandardOutput() ).trimmed();
-        INFO( output.toStdString() );
-        REQUIRE( output.startsWith( QLatin1String( "guarantee=" ) ) );
-        CHECK( output.mid( 10 ).toULong() >= 64 * 1024 );
-    }
-}
 
 // [crashdumps]: the crash-fixture tests that wait on real or stalled dumps run as a ctest entry of
 // their own (cilogg_tests_crashdumps), with their own time budget (#307).
@@ -646,6 +750,89 @@ TEST_CASE( "A snapshot dump that does not return in time still leaves the record
         while ( !dumpsLeft().isEmpty() && cleanup.elapsed() < 5000 )
             std::this_thread::sleep_for( std::chrono::milliseconds( 50 ) );
         CHECK( dumpsLeft().isEmpty() );
+    }
+}
+
+TEST_CASE( "An in-process dump attempt that never returns is ended from outside, with a dump",
+           "[diagnostics][crashdumps]" )
+{
+    // #310: an in-process attempt suspends the crashed process's other threads, its own bounded
+    // wait among them, so a hung one used to leave the process stuck and the record without a
+    // result. The watcher started before attempt 1 takes over after the bound: it dumps a snapshot
+    // from outside, ends the process and writes the result. The stall hook blocks the attempt with
+    // its dump file open, as a real hang does.
+    struct Case {
+        const char* failures; // forced failures before the attempt that hangs
+        int attempt;          // the attempt that hangs
+        const char* stall;    // "inprocess", or also a stage where the watcher itself then stalls
+    };
+    // The third: the watcher writes its dump, then stalls freeing the snapshot; its watchdog still
+    // publishes that dump (a written dump is kept, as attempt 3's "free" case keeps one).
+    for ( const auto& hang : { Case{ "0", 1, "inprocess" }, Case{ "1", 2, "inprocess" },
+                               Case{ "0", 1, "inprocess,free" } } ) {
+        INFO( "attempt " << hang.attempt << " hangs, stall " << hang.stall );
+        QTemporaryDir dir;
+        REQUIRE( dir.isValid() );
+        const auto folder = dir.filePath( "crashes" );
+        QProcess process;
+        process.setWorkingDirectory( dir.path() );
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", hang.failures );
+        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", hang.stall );
+        // The watcher's bound; its snapshot dump comes after it (a real one: give it time).
+        constexpr int BoundMs = 5000;
+        environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( BoundMs ) );
+        process.setProcessEnvironment( environment );
+        QElapsedTimer elapsed;
+        elapsed.start();
+        process.start( QString::fromUtf8( CRASH_FIXTURE_PATH ), { folder, "segv" } );
+        REQUIRE( process.waitForFinished( 120000 ) );
+        // Ended by the watcher, not after the crashed thread's 5 minutes (it is not suspended by
+        // the stall hook, but its wait would be by a real hang).
+        CHECK( elapsed.elapsed() < 90000 );
+        CHECK( elapsed.elapsed() >= BoundMs - 100 );
+        // The watcher ends the process as the crash would have.
+        CHECK( static_cast<uint>( process.exitCode() ) == 0xC0000005u );
+        const auto records
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.txt" ) }, QDir::Files );
+        REQUIRE( records.size() == 1 );
+        // The watcher moves its dump and writes the result just after the process ends.
+        const auto watcherBusy = [ &folder ] {
+            return !QDir( folder )
+                        .entryList( { QStringLiteral( "*.watch*" ) }, QDir::Files )
+                        .isEmpty();
+        };
+        QString text;
+        QElapsedTimer finishing;
+        finishing.start();
+        do {
+            text = readText( QDir( folder ).filePath( records.front() ) );
+            if ( text.contains( "dump result:" ) && !watcherBusy() )
+                break;
+            std::this_thread::sleep_for( std::chrono::milliseconds( 100 ) );
+        } while ( finishing.elapsed() < 15000 );
+        INFO( text.toStdString() );
+        // Said before each in-process attempt, so the record shows which one hung.
+        CHECK( text.contains( "dump attempt 1: started" ) );
+        CHECK( text.contains( "dump attempt 2: started" ) == ( hang.attempt == 2 ) );
+        CHECK( !text.contains( "dump snapshot: started" ) );
+        CHECK( text.contains( "dump watcher: took over" ) );
+        CHECK( text.contains( QStringLiteral( "dump result: written (attempt %1 of 3 did not return "
+                                              "within %2 ms; snapshot by the watcher)" )
+                                  .arg( hang.attempt )
+                                  .arg( BoundMs ) ) );
+        // The snapshot's dump, under the crash's name, with the crash's exception; nothing else left.
+        const auto files = QDir( folder ).entryList( QDir::Files );
+        INFO( files.join( QLatin1Char( ' ' ) ).toStdString() );
+        const auto dumps
+            = QDir( folder ).entryList( { QStringLiteral( "crash-*.dmp" ) }, QDir::Files );
+        REQUIRE( dumps.size() == 1 );
+        CHECK( QDir( folder )
+                   .entryList( { QStringLiteral( "*.watch*" ), QStringLiteral( "*.stage" ) },
+                               QDir::Files )
+                   .isEmpty() );
+        CHECK( isMinidump( QDir( folder ).filePath( dumps.front() ) ) );
+        CHECK( dumpExceptionCode( QDir( folder ).filePath( dumps.front() ) ) == 0xC0000005u );
     }
 }
 #endif
