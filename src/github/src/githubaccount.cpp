@@ -82,7 +82,8 @@ std::optional<RateLimit> RateLimit::fromHeaders( const QNetworkReply& reply, boo
         return std::nullopt;
     }
     if ( resetOk ) {
-        seen.reset = QDateTime::fromSecsSinceEpoch( reset, Qt::UTC );
+        // Qt::TimeSpec overloads are deprecated in newer Qt; toUTC() works with every version.
+        seen.reset = QDateTime::fromSecsSinceEpoch( reset ).toUTC();
     }
     seen.checkedAt = QDateTime::currentDateTimeUtc();
     seen.authenticated = authenticated;
@@ -179,13 +180,20 @@ void GitHubAccount::finishLoading( std::optional<QByteArray> stored )
     }
     // A sign-in or sign-out while the store was read wins over what it returned.
     if ( state_ == State::Loading ) {
+        bool expired = false;
         if ( stored && !stored->isEmpty() ) {
             const auto object = QJsonDocument::fromJson( *stored ).object();
-            token_ = object.value( QStringLiteral( "token" ) ).toString().toUtf8();
+            expired = object.value( QStringLiteral( "expired" ) ).toBool();
+            if ( !expired ) {
+                token_ = object.value( QStringLiteral( "token" ) ).toString().toUtf8();
+            }
             login_ = object.value( QStringLiteral( "login" ) ).toString();
         }
-        LOG_INFO << "GitHub sign-in loaded; signed-in=" << !token_.isEmpty();
-        setState( token_.isEmpty() ? State::SignedOut : State::SignedIn );
+        LOG_INFO << "GitHub sign-in loaded; signed-in=" << !token_.isEmpty()
+                 << ", expired=" << expired;
+        setState( expired && !login_.isEmpty() ? State::Expired
+                  : token_.isEmpty()           ? State::SignedOut
+                                               : State::SignedIn );
     }
     if ( stored ) {
         wipeBytes( *stored );
@@ -215,7 +223,7 @@ QByteArray GitHubAccount::authorization() const
 
 bool GitHubAccount::startSignIn( LoopbackFlow::BrowserOpener opener, int timeoutMs )
 {
-    if ( !canSignIn() || flow_ != nullptr ) {
+    if ( !canSignIn() || isSigningIn() ) {
         return false;
     }
     flow_ = new LoopbackFlow( app_, endpoints_, network_, this );
@@ -229,6 +237,10 @@ void GitHubAccount::cancelSignIn()
 {
     if ( flow_ != nullptr ) {
         flow_->cancel();
+    }
+    if ( confirming_ ) {
+        // The token was issued and GET /user is pending: its answer must not sign in.
+        ++generation_;
     }
 }
 
@@ -252,8 +264,10 @@ void GitHubAccount::confirmSignIn( QByteArray token )
     auto* reply = network_->get( apiRequest( endpoints_.apiUrl( QStringLiteral( "/user" ) ),
                                              bearer( token ) ) );
     const auto generation = ++generation_;
+    confirming_ = true;
     connect( reply, &QNetworkReply::finished, this, [ this, reply, token, generation ]() mutable {
         reply->deleteLater();
+        confirming_ = false;
         if ( generation != generation_ ) {
             // The user signed out (or signed in again) meanwhile: this token is not kept.
             LOG_INFO << "GitHub sign-in: superseded while it was confirmed";
@@ -382,7 +396,24 @@ void GitHubAccount::reportUnauthorized( const QByteArray& authorizationUsed )
         return;
     }
     LOG_WARNING << "GitHub refused the sign-in (401): GitHub sign-in expired";
+    // The refused token is dropped from memory and from the store, so a restart does not bring it
+    // back; the store keeps only the login and that the sign-in expired.
+    wipeBytes( token_ );
     setState( State::Expired );
+    auto expired = QJsonDocument( QJsonObject{ { QStringLiteral( "login" ), login_ },
+                                               { QStringLiteral( "expired" ), true } } )
+                       .toJson( QJsonDocument::Compact );
+    auto alive = alive_;
+    enqueueStore( [ this, alive, expired ]( std::function<void()> next ) {
+        store_->write( expired, [ alive, next ]( TokenStore::Status status ) {
+            if ( !status.error.isEmpty() ) {
+                LOG_WARNING << "GitHub sign-in expiry was not stored: " << status.error;
+            }
+            if ( *alive ) {
+                next();
+            }
+        } );
+    } );
     Q_EMIT signInExpired();
 }
 
@@ -426,7 +457,8 @@ void GitHubAccount::refreshRateLimit()
             seen.limit = core.value( QStringLiteral( "limit" ) ).toInt( -1 );
             seen.remaining = core.value( QStringLiteral( "remaining" ) ).toInt( -1 );
             seen.reset = QDateTime::fromSecsSinceEpoch(
-                static_cast<qint64>( core.value( QStringLiteral( "reset" ) ).toDouble() ), Qt::UTC );
+                             static_cast<qint64>( core.value( QStringLiteral( "reset" ) ).toDouble() ) )
+                             .toUTC();
             seen.checkedAt = QDateTime::currentDateTimeUtc();
             seen.authenticated = !used.isEmpty();
             rateLimit_ = seen;

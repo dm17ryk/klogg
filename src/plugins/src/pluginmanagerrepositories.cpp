@@ -17,6 +17,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
+#include <memory>
+#include <utility>
 
 namespace cilogg::plugins {
 namespace {
@@ -24,6 +26,8 @@ constexpr int MaxParallelCatalogs = 4;
 constexpr int DownloadTimeoutMs = 30000;
 constexpr int MaxRedirects = 5;
 constexpr int MaxTokenLength = 1024;
+// #339: how long a GitHub credential waits for the stored GitHub sign-in to be read.
+constexpr int GitHubAccountLoadWaitMs = 15000;
 constexpr qint64 MaxPackageDownloadBytes = 128LL * MaxMessageBytes;
 const QString SignInNeededText = QStringLiteral( "Sign-in needed." );
 // Store keys of removed repositories whose token is not deleted yet.
@@ -528,7 +532,16 @@ void PluginManager::acquireGitHubCredential( const RepositoryRecord& record,
                 } );
         };
         if ( self->gitHubAccount_ ) {
-            self->gitHubAccount_->whenLoaded( self, useSignIn );
+            // A credential store that never answers must not hold the job: after a while it goes
+            // on without the sign-in (Git Credential Manager or no token). Runs once either way.
+            auto ran = std::make_shared<bool>( false );
+            const auto once = [ ran, useSignIn ] {
+                if ( !std::exchange( *ran, true ) ) {
+                    useSignIn();
+                }
+            };
+            self->gitHubAccount_->whenLoaded( self, once );
+            QTimer::singleShot( GitHubAccountLoadWaitMs, self, once );
         }
         else {
             useSignIn();

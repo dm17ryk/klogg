@@ -563,6 +563,74 @@ TEST_CASE( "A sign-out while a sign-in is confirmed wins and the new token is re
            == QLatin1String( Token ) );
 }
 
+TEST_CASE( "Cancel while GitHub confirms the new token does not sign in", "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    const auto good = github.handler;
+    github.handler = [ good ]( const Seen& request ) {
+        auto answer = good( request );
+        if ( request.target == "/user" ) {
+            answer.delayMs = 500;
+        }
+        return answer;
+    };
+    auto store = std::make_unique<MemoryTokenStore>();
+    auto* kept = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/user" ).isEmpty(); } ) );
+    CHECK( account.isSigningIn() );
+    // A second sign-in cannot start while the first is confirmed.
+    CHECK_FALSE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    account.cancelSignIn();
+    REQUIRE( waitUntil( [ & ] { return finished.size() == 1; } ) );
+    CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK_FALSE( account.isSigningIn() );
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK_FALSE( kept->holds() );
+    REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+}
+
+TEST_CASE( "A sign-in GitHub refused stays expired after a restart", "[github][signin]" )
+{
+    auto store = std::make_unique<MemoryTokenStore>();
+    store->write( storedSignIn( Token, QString::fromLatin1( Login ) ), {} );
+    auto* kept = store.get();
+    GitHubAccount account( testApp(), nowhere(), std::move( store ) );
+    account.load();
+    REQUIRE( account.state() == GitHubAccount::State::SignedIn );
+    QSignalSpy expired( &account, &GitHubAccount::signInExpired );
+
+    // Another credential's 401 does not count.
+    account.reportUnauthorized( "Bearer some-other-token" );
+    CHECK( account.state() == GitHubAccount::State::SignedIn );
+    account.reportUnauthorized( account.authorization() );
+    CHECK( account.state() == GitHubAccount::State::Expired );
+    CHECK( expired.size() == 1 );
+
+    // The store no longer holds the refused token, only the login and the expiry.
+    std::optional<QByteArray> stored;
+    kept->read( [ & ]( std::optional<QByteArray> secret, TokenStore::Status ) { stored = secret; } );
+    REQUIRE( stored );
+    CHECK_FALSE( stored->contains( Token ) );
+
+    // At the next start the account is expired, not signed in with the refused token.
+    auto restartStore = std::make_unique<MemoryTokenStore>();
+    restartStore->write( *stored, {} );
+    GitHubAccount restarted( testApp(), nowhere(), std::move( restartStore ) );
+    restarted.load();
+    CHECK( restarted.state() == GitHubAccount::State::Expired );
+    CHECK( restarted.login() == QLatin1String( Login ) );
+    CHECK( restarted.authorization().isEmpty() );
+    CHECK( restarted.statusText().contains( QLatin1String( "expired" ) ) );
+}
+
 TEST_CASE( "A sign-out before the stored sign-in is read revokes it once it is read",
            "[github][signin]" )
 {

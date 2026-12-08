@@ -750,7 +750,7 @@ void VersionChecker::startRequest( const QUrl& url, RequestPurpose purpose, cons
     connect( activeReply_, &QNetworkReply::finished, this, &VersionChecker::handleReplyFinished );
     if ( !requestAuthorization_.isEmpty() ) {
         auto* reply = activeReply_;
-        connect( reply, &QNetworkReply::redirected, this, [ this, reply, origin = url ]( const QUrl& next ) {
+        connect( reply, &QNetworkReply::redirected, this, [ reply, origin = url ]( const QUrl& next ) {
             const auto target = origin.resolved( next );
             if ( target.scheme() == origin.scheme()
                  && target.host().compare( origin.host(), Qt::CaseInsensitive ) == 0

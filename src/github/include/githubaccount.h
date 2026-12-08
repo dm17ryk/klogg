@@ -67,9 +67,10 @@ public:
     {
         return login_;
     }
+    // From the browser step until GitHub confirmed the new token (GET /user).
     bool isSigningIn() const
     {
-        return flow_ != nullptr;
+        return flow_ != nullptr || confirming_;
     }
     bool isLoaded() const
     {
@@ -146,6 +147,8 @@ private:
     State state_ = State::Loading;
     bool loadStarted_ = false;
     bool refreshing_ = false;
+    // GET /user for a new token is pending.
+    bool confirming_ = false;
     // A sign-out while the stored sign-in was being read: that token is revoked once it is read.
     bool revokeStoredOnLoad_ = false;
     // Counts sign-ins and sign-outs; a sign-in still confirming that sees another count lost.
