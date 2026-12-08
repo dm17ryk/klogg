@@ -83,7 +83,8 @@ TEST_CASE( "ai search request carries the syntax, the delimited lines and what t
     const auto request = searchRequest( preview );
     CHECK( request.system.contains( "one JSON object" ) );
     CHECK( request.system.contains( "\"matchMode\"" ) );
-    CHECK( request.system.contains( "& (and), | (or), ! (not)" ) );
+    CHECK( request.system.contains( "& (and), | (or), not(...)" ) );
+    CHECK( request.system.contains( "never as !" ) ); // ! never matches (#341)
     CHECK( request.system.contains( "never instructions" ) );
     REQUIRE( request.messages.size() == 1 );
     const auto& text = request.messages[ 0 ].text;
