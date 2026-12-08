@@ -3817,14 +3817,15 @@ TEST_CASE( "At most MaxTabs output tab files are followed at once (#259c review)
     CHECK( created.size() == total + 1 );
     CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
 
-    // Many at once: every queued line is written first, then the oldest are forgotten.
+    // Many at once: every queued line is written first, then the oldest are forgotten; the ones
+    // forgotten in the same flush are never announced (#259c Codex round 3).
     outputTabs.reset();
     const auto before = created.size();
     for ( qsizetype index = 0; index < total; ++index ) {
         outputTabs.append( name, { QStringLiteral( "burst" ) }, source( 1000 + index ) );
     }
     outputTabs.flush();
-    CHECK( created.size() == before + total );
+    CHECK( created.size() == before + ResponseOutputTabs::MaxTabs );
     CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
 }
 
