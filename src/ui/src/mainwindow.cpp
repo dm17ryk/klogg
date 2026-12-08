@@ -831,6 +831,7 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::ExportValueCounts:
     case CommanderAction::GetAnalysisJob:
     case CommanderAction::GetAnalysisResults:
+    case CommanderAction::DescribeDataset:
     case CommanderAction::CancelAnalysisJob:
     case CommanderAction::ReleaseAnalysisJob:
         return commanderAnalysis( request );

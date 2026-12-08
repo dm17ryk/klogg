@@ -77,6 +77,7 @@ enum class CommanderAction {
     RegexEvaluate,
     GetAnalysisJob,
     GetAnalysisResults,
+    DescribeDataset,
     CancelAnalysisJob,
     ReleaseAnalysisJob,
     SetAutoResponsesEnabled,

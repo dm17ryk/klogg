@@ -4,7 +4,9 @@
 // R06b test fixture: installs CILogg's crash handlers with <folder> and crashes as <mode> asks:
 // segv; thread (segv on a worker thread); throw (an uncaught exception); thread-throw (the same on
 // a worker thread); noexcept (an exception out of a noexcept function); thread-noexcept (the same
-// on a worker thread); overflow (a stack overflow); abort. crashdumps_test.cpp checks the crash
+// on a worker thread); overflow (a stack overflow); thread-overflow (the same on a worker thread,
+// Windows); abort; guarantee and thread-guarantee print the overflow stack guarantee of the main or
+// a worker thread. crashdumps_test.cpp checks the crash
 // record (and minidump) it leaves. It is also the tests' minidump helper (runDumpHelper).
 
 #include "crashdumps.h"
@@ -85,6 +87,16 @@ int main( int argc, char** argv )
         std::fflush( stdout );
         return 0;
     }
+    // #317: the same on a thread started after the handlers are installed.
+    if ( mode == QLatin1String( "thread-guarantee" ) ) {
+        unsigned long guarantee = 0;
+        std::thread( [ &guarantee ] {
+            guarantee = cilogg::diagnostics::CrashDumps::overflowStackGuarantee();
+        } ).join();
+        std::printf( "guarantee=%lu\n", guarantee );
+        std::fflush( stdout );
+        return 0;
+    }
     if ( mode == QLatin1String( "segv" ) ) {
         *nullPointer = 1;
     }
@@ -105,6 +117,11 @@ int main( int argc, char** argv )
     }
     else if ( mode == QLatin1String( "overflow" ) ) {
         return recurse( 0 );
+    }
+    else if ( mode == QLatin1String( "thread-overflow" ) ) {
+        int result = 0;
+        std::thread( [ &result ] { result = recurse( 0 ); } ).join();
+        return result;
     }
     else if ( mode == QLatin1String( "abort" ) ) {
         std::abort();
