@@ -50,6 +50,8 @@
 #include "comportutils.h"
 #include "encodings.h"
 #include "fontutils.h"
+#include "githubaccount.h"
+#include "githubsigninui.h"
 #include "highlighteredit.h"
 #include "log.h"
 #include "mainwindow.h"
@@ -117,6 +119,22 @@ OptionsDialog::OptionsDialog( QWidget* parent )
         checkNowButton->setEnabled( false );
         manualVersionChecker_.forceCheck( channel );
     } );
+    // #339: Sign in with GitHub sits under "Check for updates now"; the manual check uses it too.
+    {
+        auto& gitHubAccount = cilogg::github::GitHubAccount::shared();
+        manualVersionChecker_.setGitHubAccount( &gitHubAccount );
+        auto* accountBox = new cilogg::githubui::AccountBox( gitHubAccount, this );
+        auto* updatesLayout = qobject_cast<QBoxLayout*>( checkNowButton->parentWidget()->layout() );
+        const auto index
+            = updatesLayout != nullptr ? updatesLayout->indexOf( horizontalLayout_check_now ) : -1;
+        if ( index >= 0 ) {
+            updatesLayout->insertWidget( index + 1, accountBox );
+        }
+        else {
+            LOG_WARNING << "Updates tab layout not found; the GitHub account box is not shown";
+            delete accountBox;
+        }
+    }
     connect( &manualVersionChecker_, &VersionChecker::checkFinished, this,
              [ this ]( bool updateAvailable, const QString& message ) {
                  checkNowButton->setEnabled( true );

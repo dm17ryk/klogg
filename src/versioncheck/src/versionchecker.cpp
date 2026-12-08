@@ -1,5 +1,6 @@
 #include "versionchecker.h"
 
+#include "githubaccount.h"
 #include "klogg_version.h"
 #include "log.h"
 #include "updatearguments.h"
@@ -11,6 +12,7 @@
 #include <filesystem>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -39,6 +41,8 @@
 namespace {
 constexpr auto ReleasesUrl = "https://api.github.com/repos/dm17ryk/klogg/releases?per_page=30";
 constexpr auto ManifestName = "cilogg-update-manifest.json";
+// #339: how long a release check waits for the stored GitHub sign-in to be read.
+constexpr int AccountLoadWaitMs = 15 * 1000;
 // The scheduled transaction, armed for the next clean exit (or ready for a manual install).
 constexpr auto PendingFileName = "pending-update.json";
 // The transaction handed to the helper at exit. The next start of this installation either
@@ -651,9 +655,21 @@ void VersionChecker::forceCheck( UpdateChannel channel )
     requestReleases( channel, true );
 }
 
+void VersionChecker::setGitHubAccount( cilogg::github::GitHubAccount* account )
+{
+    account_ = account;
+}
+
+bool VersionChecker::isLocalTestHost( const QUrl& url ) const
+{
+    return testTransport_
+           && ( url.host() == QLatin1String( "127.0.0.1" )
+                || url.host() == QLatin1String( "localhost" ) );
+}
+
 void VersionChecker::requestReleases( UpdateChannel channel, bool forced )
 {
-    if ( activeReply_ ) {
+    if ( activeReply_ || waitingForAccount_ ) {
         LOG_WARNING << "Update check ignored because another updater request is active";
         if ( forced )
             Q_EMIT checkFinished( false, tr( "An update check is already running." ) );
@@ -666,17 +682,42 @@ void VersionChecker::requestReleases( UpdateChannel channel, bool forced )
     backgroundCheck_ = !forced;
     setState( UpdateState::Checking, forced ? QStringLiteral( "manual check" )
                                             : QStringLiteral( "scheduled deadline reached" ) );
-    startRequest( releasesUrl_, RequestPurpose::Releases,
-                  VersionCheckerConfig::getSynced().etag() );
+    lastFailureRateLimited_ = false;
+    if ( account_ && !account_->isLoaded() ) {
+        // The stored sign-in is still being read (startup): the check waits for it, so it is not
+        // sent anonymously and counted against the shared 60 per hour.
+        // A credential store that never answers must not block every later check: after
+        // AccountLoadWaitMs the check goes on with whatever the account has (nothing yet).
+        waitingForAccount_ = true;
+        auto started = std::make_shared<bool>( false );
+        const auto go = [ this, started ] {
+            if ( std::exchange( *started, true ) || !waitingForAccount_ ) {
+                return;
+            }
+            waitingForAccount_ = false;
+            startReleasesRequest( true );
+        };
+        account_->whenLoaded( this, go );
+        QTimer::singleShot( AccountLoadWaitMs, this, go );
+        return;
+    }
+    startReleasesRequest( true );
 }
 
-void VersionChecker::startRequest( const QUrl& url, RequestPurpose purpose, const QByteArray& etag )
+void VersionChecker::startReleasesRequest( bool withSignIn )
+{
+    const auto authorization
+        = withSignIn && account_ ? account_->authorization() : QByteArray{};
+    startRequest( releasesUrl_, RequestPurpose::Releases, VersionCheckerConfig::getSynced().etag(),
+                  authorization );
+}
+
+void VersionChecker::startRequest( const QUrl& url, RequestPurpose purpose, const QByteArray& etag,
+                                   const QByteArray& authorization )
 {
     const bool trusted
         = url.scheme() == QLatin1String( "https" ) && trustedUpdateHost( url.host() );
-    const bool localTest = testTransport_
-                           && ( url.host() == QLatin1String( "127.0.0.1" )
-                                || url.host() == QLatin1String( "localhost" ) );
+    const bool localTest = isLocalTestHost( url );
     if ( !trusted && !localTest ) {
         fail( tr( "The updater refused an untrusted update URL." ) );
         return;
@@ -692,9 +733,35 @@ void VersionChecker::startRequest( const QUrl& url, RequestPurpose purpose, cons
 #endif
     if ( !etag.isEmpty() )
         request.setRawHeader( "If-None-Match", etag );
+    // The GitHub sign-in goes only to api.github.com (or the local test server), and never across
+    // a redirect that leaves it: Qt would copy the header to the next address.
+    const bool apiHost = url.host().compare( QLatin1String( "api.github.com" ), Qt::CaseInsensitive ) == 0
+                         && url.scheme() == QLatin1String( "https" );
+    requestAuthorization_.clear();
+    if ( !authorization.isEmpty() && purpose == RequestPurpose::Releases
+         && ( apiHost || localTest ) ) {
+        requestAuthorization_ = authorization;
+        request.setRawHeader( "Authorization", authorization );
+        request.setAttribute( QNetworkRequest::RedirectPolicyAttribute,
+                              QNetworkRequest::UserVerifiedRedirectPolicy );
+    }
     requestPurpose_ = purpose;
     activeReply_ = manager_->get( request );
     connect( activeReply_, &QNetworkReply::finished, this, &VersionChecker::handleReplyFinished );
+    if ( !requestAuthorization_.isEmpty() ) {
+        auto* reply = activeReply_;
+        connect( reply, &QNetworkReply::redirected, this, [ this, reply, origin = url ]( const QUrl& next ) {
+            const auto target = origin.resolved( next );
+            if ( target.scheme() == origin.scheme()
+                 && target.host().compare( origin.host(), Qt::CaseInsensitive ) == 0
+                 && target.port() == origin.port() ) {
+                Q_EMIT reply->redirectAllowed();
+                return;
+            }
+            LOG_WARNING << "Updater refused a signed-in redirect to another host: " << target.host();
+            reply->abort();
+        } );
+    }
     if ( purpose == RequestPurpose::Package ) {
         connect( activeReply_, &QNetworkReply::downloadProgress, this,
                  &VersionChecker::downloadProgress );
@@ -711,7 +778,8 @@ void VersionChecker::startRequest( const QUrl& url, RequestPurpose purpose, cons
     }
     LOG_INFO << "Updater HTTP request started; purpose=" << static_cast<int>( purpose )
              << ", host=" << url.host() << ", path=" << url.path()
-             << ", etag-present=" << !etag.isEmpty();
+             << ", etag-present=" << !etag.isEmpty()
+             << ", github-sign-in=" << !requestAuthorization_.isEmpty();
 }
 
 void VersionChecker::handleReplyFinished()
@@ -730,12 +798,24 @@ void VersionChecker::handleReplyFinished()
              << ", redirect-target-host=" << finalUrl.host();
     const bool trustedFinal
         = finalUrl.scheme() == QLatin1String( "https" ) && trustedUpdateHost( finalUrl.host() );
-    const bool localTestFinal = testTransport_
-                                && ( finalUrl.host() == QLatin1String( "127.0.0.1" )
-                                     || finalUrl.host() == QLatin1String( "localhost" ) );
+    const bool localTestFinal = isLocalTestHost( finalUrl );
     if ( !trustedFinal && !localTestFinal ) {
         reply->deleteLater();
         fail( tr( "The updater refused an unsafe redirect." ) );
+        return;
+    }
+    const auto authorizationUsed = std::exchange( requestAuthorization_, {} );
+    if ( purpose == RequestPurpose::Releases && account_ ) {
+        account_->noteRateLimit( *reply, !authorizationUsed.isEmpty() );
+    }
+    if ( purpose == RequestPurpose::Releases && status == 401 && !authorizationUsed.isEmpty() ) {
+        // "GitHub sign-in expired": the account says so; the check goes on without it.
+        LOG_WARNING << "GitHub refused the sign-in for the release list; retrying without it";
+        if ( account_ ) {
+            account_->reportUnauthorized( authorizationUsed );
+        }
+        reply->deleteLater();
+        startReleasesRequest( false );
         return;
     }
     if ( purpose == RequestPurpose::Package ) {
@@ -753,6 +833,7 @@ void VersionChecker::handleReplyFinished()
     }
     else {
         const bool rateLimited = status == 403 || status == 429;
+        lastFailureRateLimited_ = rateLimited;
         // No HTTP status means the server was not reached (DNS, proxy, VPN, TLS, timeout).
         const bool transient = !rateLimited && ( status == 0 || status == 408 || status >= 500 );
         const auto message

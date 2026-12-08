@@ -224,6 +224,8 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::AiHistory: return QStringLiteral( "ai_history" );
     case CommanderAction::AiCancel: return QStringLiteral( "ai_cancel" );
     case CommanderAction::AiDetectLocal: return QStringLiteral( "ai_detect_local" );
+    case CommanderAction::GetGitHubAccount: return QStringLiteral( "get_github_account" );
+    case CommanderAction::GitHubAccountSignOut: return QStringLiteral( "github_account_sign_out" );
     case CommanderAction::ListReports: return QStringLiteral( "list_reports" );
     case CommanderAction::CreateReport: return QStringLiteral( "create_report" );
     case CommanderAction::SplitPane:
@@ -296,6 +298,8 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
         if ( normalized == commanderActionToString( terminalAction ) )
             return terminalAction;
     }
+    if ( normalized == "get_github_account" ) { return CommanderAction::GetGitHubAccount; }
+    if ( normalized == "github_account_sign_out" ) { return CommanderAction::GitHubAccountSignOut; }
     if ( normalized == "list_reports" ) { return CommanderAction::ListReports; }
     if ( normalized == "create_report" ) { return CommanderAction::CreateReport; }
     if ( normalized == QStringLiteral( "open_file" ) ) {

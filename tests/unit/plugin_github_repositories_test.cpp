@@ -3,7 +3,9 @@
 // tests/helpers/fake_git.cpp.
 #include "../helpers/fake_git_environment.h"
 #include "../helpers/https_catalog_server.h"
+#include "githubaccount.h"
 #include "githubhost.h"
+#include "githubtokenstore.h"
 #include "plugincatalog.h"
 #include "pluginmanager.h"
 #include <QCoreApplication>
@@ -12,6 +14,8 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QSignalSpy>
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QThread>
@@ -436,7 +440,14 @@ TEST_CASE( "A GitHub personal access token comes from the GUI or the CLI and sta
     finishedJob( *fixture.manager,
                  fixture.manager->manage( "repository_sign_out", {}, { { "repository", id } }, "mcp" ) );
     CHECK_FALSE( fixture.tokens->contains( key ) );
-    CHECK( fixture.fetch( id, "mcp" ).value( "error" ).toString().contains( "Sign-in needed" ) );
+    // #339: without the repository's token (and without a GitHub sign-in) the catalog is read
+    // without a token; a private repository answers 404 to that, which needs a sign-in.
+    fixture.server.route( ContentsPath, { 404, R"({"message":"Not Found"})", "application/json" } );
+    CHECK( fixture.fetch( id, "mcp" ).value( "error" ).toString().contains( "no access" ) );
+    CHECK( fixture.repository( id ).value( "state" ) == "sign_in_required" );
+    CHECK_FALSE( requestsTo( fixture.server, ContentsPath ).last().headers.contains( "authorization" ) );
+    CHECK( git.calls().isEmpty() );
+    fixture.server.route( ContentsPath, { 200, catalogOf( {} ) } );
     finishedJob( *fixture.manager,
                  fixture.manager->manage( "repository_sign_in", {}, withToken, RequestOriginGui ) );
     REQUIRE( fixture.tokens->contains( key ) );
@@ -499,5 +510,133 @@ TEST_CASE( "Packages of a GitHub catalog get the credential only on api.github.c
     const auto moved = requestsTo( fixture.server, "/moved.zip" );
     REQUIRE( moved.size() == 1 );
     CHECK_FALSE( moved.at( 0 ).headers.contains( "authorization" ) );
+#endif
+}
+
+#ifdef CILOGG_TEST_HTTPS_SERVER
+namespace {
+constexpr auto SignInToken = "gho_signin_token_339";
+
+// #339: an account signed in with GitHub, read from its (memory) store like at start.
+std::unique_ptr<cilogg::github::GitHubAccount> signedInGitHubAccount()
+{
+    using namespace cilogg::github;
+    auto store = std::make_unique<MemoryTokenStore>();
+    store->write( QJsonDocument( QJsonObject{ { "token", QString::fromLatin1( SignInToken ) },
+                                              { "login", "octo" } } )
+                      .toJson( QJsonDocument::Compact ),
+                  {} );
+    // Its own requests (the revocation at sign-out) go nowhere: port 9 on this computer.
+    const Endpoints nowhere{ QUrl( "https://127.0.0.1:9/login/oauth/authorize" ),
+                             QUrl( "https://127.0.0.1:9/login/oauth/access_token" ),
+                             QUrl( "https://127.0.0.1:9" ) };
+    auto account = std::make_unique<GitHubAccount>( OAuthApp{ "test-client", "test-secret" },
+                                                    nowhere, std::move( store ) );
+    account->load();
+    REQUIRE( account->state() == GitHubAccount::State::SignedIn );
+    return account;
+}
+} // namespace
+#endif
+
+TEST_CASE( "GitHub repositories use the repository token, then the GitHub sign-in, then none",
+           "[plugins][github][https][signin]" )
+{
+#ifndef CILOGG_TEST_HTTPS_SERVER
+    WARN( "This Qt build has no TLS server" );
+    return;
+#else
+    GitHubFixture fixture;
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    FakeGit git( "fail" );
+    auto account = signedInGitHubAccount();
+    fixture.manager->setGitHubAccount( account.get() );
+    fixture.server.route( ContentsPath, { 200, catalogOf( {} ) } );
+    const auto id = fixture.add( { { "credential_source", "personal-access-token" } } );
+    const auto signInBearer = QByteArray( "Bearer " ) + SignInToken;
+
+    // No token of its own: the GitHub sign-in.
+    auto job = fixture.fetch( id, "mcp" );
+    INFO( serialized( job ).toStdString() );
+    REQUIRE( job.value( "state" ) == "completed" );
+    CHECK( requestsTo( fixture.server, ContentsPath ).last().headers.value( "authorization" )
+           == signInBearer );
+    CHECK( git.calls().isEmpty() );
+    CHECK_FALSE( serialized( fixture.manager->jobs() ).contains( SignInToken ) );
+    CHECK_FALSE( serialized( fixture.manager->repositories() ).contains( SignInToken ) );
+    CHECK_FALSE( fixture.settingsText().contains( SignInToken ) );
+
+    // The repository's own token wins over the sign-in.
+    const QVariantMap withToken{ { "repository", id },
+                                 { "method", "personal-access-token" },
+                                 { "token", "github_pat_repository" } };
+    finishedJob( *fixture.manager,
+                 fixture.manager->manage( "repository_sign_in", {}, withToken, RequestOriginCli ) );
+    REQUIRE( fixture.fetch( id, "mcp" ).value( "state" ) == "completed" );
+    CHECK( requestsTo( fixture.server, ContentsPath ).last().headers.value( "authorization" )
+           == "Bearer github_pat_repository" );
+    finishedJob( *fixture.manager,
+                 fixture.manager->manage( "repository_sign_out", {}, { { "repository", id } }, "mcp" ) );
+
+    // GitHub refuses the sign-in: it is expired, and the catalog is read once more without it.
+    fixture.server.handler = [ signInBearer ]( const testhttps::RecordedRequest& request )
+        -> std::optional<testhttps::Route> {
+        if ( request.headers.value( "authorization" ) == signInBearer ) {
+            return testhttps::Route{ 401, R"({"message":"Bad credentials"})", "application/json" };
+        }
+        return std::nullopt;
+    };
+    QSignalSpy expired( account.get(), &cilogg::github::GitHubAccount::signInExpired );
+    const auto before = requestsTo( fixture.server, ContentsPath ).size();
+    job = fixture.fetch( id, "mcp" );
+    INFO( serialized( job ).toStdString() );
+    CHECK( job.value( "state" ) == "completed" );
+    const auto retried = requestsTo( fixture.server, ContentsPath ).mid( before );
+    REQUIRE( retried.size() == 2 );
+    CHECK( retried.at( 0 ).headers.value( "authorization" ) == signInBearer );
+    CHECK_FALSE( retried.at( 1 ).headers.contains( "authorization" ) );
+    CHECK( expired.size() == 1 );
+    CHECK( account->state() == cilogg::github::GitHubAccount::State::Expired );
+
+    // From then on: no token at all.
+    REQUIRE( fixture.fetch( id, "mcp" ).value( "state" ) == "completed" );
+    CHECK_FALSE( requestsTo( fixture.server, ContentsPath ).last().headers.contains( "authorization" ) );
+    CHECK( git.calls().isEmpty() );
+#endif
+}
+
+TEST_CASE( "A GitHub sign-in comes before the Git credential manager",
+           "[plugins][github][https][signin]" )
+{
+#ifndef CILOGG_TEST_HTTPS_SERVER
+    WARN( "This Qt build has no TLS server" );
+    return;
+#else
+    GitHubFixture fixture;
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    FakeGit git( "bearer", "gcm-token" );
+    auto account = signedInGitHubAccount();
+    fixture.manager->setGitHubAccount( account.get() );
+    fixture.server.route( ContentsPath, { 200, catalogOf( {} ) } );
+    const auto id = fixture.add();
+
+    REQUIRE( fixture.fetch( id, "mcp" ).value( "state" ) == "completed" );
+    CHECK( requestsTo( fixture.server, ContentsPath ).last().headers.value( "authorization" )
+           == QByteArray( "Bearer " ) + SignInToken );
+    CHECK( git.calls().isEmpty() );
+
+    // Signed out: the Git credential manager as before #339.
+    account->signOut();
+    REQUIRE( fixture.fetch( id, "mcp" ).value( "state" ) == "completed" );
+    CHECK( requestsTo( fixture.server, ContentsPath ).last().headers.value( "authorization" )
+           == "Bearer gcm-token" );
+    CHECK( waitUntil( [ & ] { return !git.verbs().isEmpty(); } ) );
+    CHECK( git.verbs().first() == "fill" );
 #endif
 }

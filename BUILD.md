@@ -213,6 +213,11 @@ Other useful options:
 - `-DKLOGG_USE_MIMALLOC=OFF` to disable mimalloc where applicable
 - `-DKLOGG_USE_LTO=OFF` to disable link-time optimization
 - `-DKLOGG_GENERIC_CPU=ON` for more conservative CPU targeting
+- `-DCILOGG_GITHUB_OAUTH_CLIENT_ID=<id>` to use another GitHub OAuth App for Sign in with GitHub
+  (#339). Its client secret is read at configure time from the environment variable
+  `CILOGG_GITHUB_OAUTH_SECRET` (CI sets it from the Actions secret of the same name) and is never
+  committed, cached or printed. A build without it hides *Sign in with GitHub*; GitHub plugin
+  repositories still work with a personal access token or the Git Credential Manager.
 
 ## Linux and macOS Notes
 
