@@ -5,10 +5,15 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/formatprofilecodec.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/logformatregistry.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/formatrecognition.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/logrecordextractor.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/messagereassembly.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatdefinition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilecodec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatregistry.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatrecognition.cpp
+  # MD02a: envelope extraction, payload codecs and bounded message assembly.
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/logrecordextractor.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/messagereassembly.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -18,6 +23,7 @@ target_link_libraries(
   PUBLIC project_options
          project_warnings
          klogg_logdata
+         klogg_logging
          Qt${QT_VERSION_MAJOR}::Core
 )
 
