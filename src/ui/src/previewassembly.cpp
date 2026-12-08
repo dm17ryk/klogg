@@ -326,7 +326,8 @@ PreviewAssembly assemblePreviewMessage( const QStringList& lines, int targetInde
                         LOG_DEBUG << "Preview assembly excluded prefix flow=" << operation.flow
                                   << " rows=" << first << " declared_bytes=" << declared;
                     }
-                    const auto& chosen = candidates.constBegin().key();
+                    // By value: key() refers into the map through a temporary iterator.
+                    const QByteArray chosen = candidates.constBegin().key();
                     auto mapped = mappedRows( payload, payloadRows, payloadOffsets, first,
                                               candidateSeparators.value( chosen ),
                                               firstPhysicalLine );
