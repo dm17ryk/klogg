@@ -46,8 +46,9 @@ struct ParsedProposal {
 // never instructions) and the description of what to find.
 ChatRequest searchRequest( const AskPreview& preview );
 
-// One JSON object, alone or inside code fences or prose. Wrong types, an empty or multi-line
-// pattern, an unknown match mode, boolean with whole_line or an over-long pattern are refused.
+// One JSON object, alone or inside code fences or prose (a <think> part is skipped). Wrong types,
+// an empty or multi-line pattern, an unknown match mode, boolean with whole_line or an over-long
+// pattern are refused. Keys it does not know are ignored: models add some, and none of them runs.
 ParsedProposal parseSearchProposal( const QString& modelText );
 
 struct ProposalCheck {

@@ -375,7 +375,9 @@ void AiAskDock::showEntry( const QString& id )
     const bool isSearch = entry.value( "kind" ) == kind::Search;
     const auto proposal = entry.value( "proposal" ).toMap();
     shownTabId_ = entry.value( "tabId" ).toString();
+    // Without its tab a proposal would run on whichever tab is current: it is not offered.
     shownProposal_ = state == QLatin1String( "completed" ) && proposal.value( "valid" ).toBool()
+                             && !shownTabId_.isEmpty()
                          ? proposal
                          : QVariantMap{};
     for ( auto* button : { openLabButton_, runSearchButton_ } ) {
@@ -410,6 +412,11 @@ void AiAskDock::showEntry( const QString& id )
     else {
         html += tr( "No answer (%1): %2" )
                     .arg( state.toHtmlEscaped(), entry.value( "error" ).toString().toHtmlEscaped() );
+        // A search answer that is no proposal: what the model wrote instead.
+        const auto written = entry.value( "answer" ).toString();
+        if ( isSearch && !written.isEmpty() ) {
+            html += tr( "<p>The model wrote:</p><pre>%1</pre>" ).arg( written.toHtmlEscaped() );
+        }
     }
     answer_->setHtml( html );
 }

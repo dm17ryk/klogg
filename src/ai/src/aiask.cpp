@@ -302,7 +302,8 @@ QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText )
                      { QStringLiteral( "partialNote" ), preview.partialNote },
                      { QStringLiteral( "redactions" ), counts( preview.redactions ) },
                      { QStringLiteral( "redactionRules" ), preview.redactionRules },
-                     { QStringLiteral( "digest" ), preview.digest } };
+                     { QStringLiteral( "digest" ), preview.digest },
+                     { QStringLiteral( "kind" ), preview.kind } };
     if ( !preview.sentLines.empty() ) {
         map.insert( QStringLiteral( "firstLine" ),
                     static_cast<qulonglong>( preview.sentLines.front() ) );

@@ -35,7 +35,15 @@ CommanderResult aiFailure( const QString& reason, const QString& message,
 void MainWindow::createAiAsk()
 {
     aiAskDock_ = new AiAskDock(
-        this, [ this ]( const CommanderRequest& request ) { return executeDockRequest( request ); },
+        this,
+        [ this ]( const CommanderRequest& request ) {
+            // A search proposal runs as Regex Lab's Apply does: the tab keeps its context lines,
+            // match limit and refresh options.
+            if ( request.action == CommanderAction::Search ) {
+                return applyAnalysisSearch( request );
+            }
+            return executeDockRequest( request );
+        },
         [ this ]( const QString& entryId, quint64 line ) {
             return navigateToAiLine( entryId, line ).message;
         },

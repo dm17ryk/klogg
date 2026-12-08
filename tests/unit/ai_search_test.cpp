@@ -92,6 +92,15 @@ TEST_CASE( "ai search request carries the syntax, the delimited lines and what t
     CHECK( text.contains( "L6: 12:00:04 connect to <IP> ok\n>>>" ) );
     CHECK_FALSE( text.contains( "10.1.2.3" ) );
     CHECK( text.endsWith( "Find: a socket closes right after a failed send" ) );
+    CHECK_FALSE( text.contains( "(partial)" ) );
+
+    // A cut sample says so, as an ask does.
+    auto capped = preview;
+    capped.partial = true;
+    capped.scopeLimited = true;
+    const auto cut = searchRequest( capped ).messages[ 0 ].text;
+    CHECK( cut.contains( "(partial)" ) );
+    CHECK( cut.contains( "stopped at its match limit" ) );
 
     // The same lines previewed for an answer have another digest: neither is sent as the other.
     const auto ask = buildPreview( captureScope(), "a socket closes right after a failed send",
@@ -99,6 +108,8 @@ TEST_CASE( "ai search request carries the syntax, the delimited lines and what t
     CHECK( ask.kind == kind::Ask );
     CHECK( ask.text == preview.text );
     CHECK( ask.digest != preview.digest );
+    CHECK( previewToVariantMap( preview, false ).value( "kind" ) == "search" );
+    CHECK( previewToVariantMap( ask, false ).value( "kind" ) == "ask" );
 }
 
 TEST_CASE( "ai search parses one proposal object strictly", "[ai]" )
@@ -130,6 +141,17 @@ TEST_CASE( "ai search parses one proposal object strictly", "[ai]" )
     SECTION( "in prose without a fence" )
     {
         CHECK( parsed( "Sure! {\"pattern\":\"closed\",\"exclude\":true} Hope it helps." ).exclude );
+    }
+    SECTION( "after a reasoning model's thinking, and after other braces in prose" )
+    {
+        CHECK( parsed( "<think>Maybe {x}? Or {\"pattern\": \"draft\"}.</think>\n"
+                       "{\"pattern\": \"socket \\\\d+ closed\"}" )
+                   .pattern
+               == "socket \\d+ closed" );
+        // A brace in the prose before the object, and braces inside its strings.
+        CHECK( parsed( "Use {curly} care: {\"pattern\": \"a{2}\", \"explanation\": \"two a } {\"} ok" )
+                   .pattern
+               == "a{2}" );
     }
     SECTION( "an over-long explanation is cut" )
     {
@@ -340,6 +362,23 @@ TEST_CASE( "ai service stores a checked search proposal and never searches", "[a
     CHECK( entry->state == "completed" );
     CHECK_FALSE( entry->proposal.value( "valid" ).toBool() );
     CHECK_FALSE( entry->proposal.value( "validationError" ).toString().isEmpty() );
+
+    // The check runs off the GUI thread and the entry stays running and cancellable meanwhile; a
+    // cancel then wins over the check's late result, and the provider's numbers are kept.
+    fake->setSynchronous( true );
+    answer.text = R"({"pattern":"closed"})";
+    fake->queueChat( answer );
+    const auto checking = service.startSearch( preview, &error );
+    REQUIRE_FALSE( checking.isEmpty() );
+    REQUIRE( service.isRunning( checking ) );
+    CHECK( service.history().find( checking )->state == "running" );
+    CHECK( service.cancel( checking ) );
+    waitFor( [] { return false; }, 200 ); // let the check's result arrive
+    entry = service.history().find( checking );
+    CHECK( entry->state == "cancelled" );
+    CHECK( entry->proposal.isEmpty() );
+    CHECK( entry->inputTokens == 321 );
+    fake->setSynchronous( false );
 
     // A provider failure records no proposal; the time it took is still kept.
     ChatResult failure;

@@ -29,19 +29,58 @@ MatchMode matchModeFrom( const QString& id )
     return MatchMode::Contains;
 }
 
-// The text of the first JSON object in the answer: the whole answer, the body of a code fence, or
-// the span from the first "{" to the last "}" of prose around it.
-std::optional<QJsonObject> firstObject( const QString& text )
+std::optional<QJsonObject> parseObject( const QString& candidate )
 {
-    const auto parse = []( const QString& candidate ) -> std::optional<QJsonObject> {
-        QJsonParseError error;
-        const auto document = QJsonDocument::fromJson( candidate.trimmed().toUtf8(), &error );
-        if ( error.error != QJsonParseError::NoError || !document.isObject() ) {
-            return std::nullopt;
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson( candidate.trimmed().toUtf8(), &error );
+    if ( error.error != QJsonParseError::NoError || !document.isObject() ) {
+        return std::nullopt;
+    }
+    return document.object();
+}
+
+// The end of the balanced {...} starting at `start` (strings and escapes respected), or -1.
+qsizetype balancedEnd( const QString& text, qsizetype start )
+{
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for ( auto i = start; i < text.size(); ++i ) {
+        const auto c = text.at( i );
+        if ( inString ) {
+            if ( escaped ) {
+                escaped = false;
+            }
+            else if ( c == QLatin1Char( '\\' ) ) {
+                escaped = true;
+            }
+            else if ( c == QLatin1Char( '"' ) ) {
+                inString = false;
+            }
         }
-        return document.object();
-    };
-    if ( auto whole = parse( text ) ) {
+        else if ( c == QLatin1Char( '"' ) ) {
+            inString = true;
+        }
+        else if ( c == QLatin1Char( '{' ) ) {
+            ++depth;
+        }
+        else if ( c == QLatin1Char( '}' ) && --depth == 0 ) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The first JSON object in the answer: the whole answer, the body of a code fence, or the first
+// balanced {...} of prose around it that parses. A reasoning model's <think>...</think> part is
+// skipped first: it may hold drafts and braces that are not the answer.
+std::optional<QJsonObject> firstObject( const QString& answer )
+{
+    static const QRegularExpression thinking( QStringLiteral( "<think>.*?</think>" ),
+                                              QRegularExpression::DotMatchesEverythingOption );
+    auto text = answer;
+    text.remove( thinking );
+    if ( auto whole = parseObject( text ) ) {
         return whole;
     }
     static const QRegularExpression fence(
@@ -49,14 +88,19 @@ std::optional<QJsonObject> firstObject( const QString& text )
         QRegularExpression::DotMatchesEverythingOption );
     auto fences = fence.globalMatch( text );
     while ( fences.hasNext() ) {
-        if ( auto fenced = parse( fences.next().captured( 1 ) ) ) {
+        if ( auto fenced = parseObject( fences.next().captured( 1 ) ) ) {
             return fenced;
         }
     }
-    const auto first = text.indexOf( QLatin1Char( '{' ) );
-    const auto last = text.lastIndexOf( QLatin1Char( '}' ) );
-    if ( first >= 0 && last > first ) {
-        return parse( text.mid( first, last - first + 1 ) );
+    for ( auto start = text.indexOf( QLatin1Char( '{' ) ); start >= 0;
+          start = text.indexOf( QLatin1Char( '{' ), start + 1 ) ) {
+        const auto end = balancedEnd( text, start );
+        if ( end < 0 ) {
+            continue;
+        }
+        if ( auto object = parseObject( text.mid( start, end - start + 1 ) ) ) {
+            return object;
+        }
     }
     return std::nullopt;
 }
@@ -116,6 +160,13 @@ ChatRequest searchRequest( const AskPreview& preview )
                           .arg( preview.tabName, preview.scopeKind )
                           .arg( preview.sentLines.size() )
                           .arg( preview.totalLines );
+    if ( preview.partial ) {
+        context += QStringLiteral( " (partial)" );
+    }
+    if ( preview.scopeLimited ) {
+        context += QStringLiteral( "\nThe search behind these lines stopped at its match limit, so "
+                                   "matches later in the log are missing." );
+    }
     request.messages.push_back(
         { ChatMessage::Role::User,
           QStringLiteral( "%1\n\nSample log lines:\n<<<\n%2>>>\n\nFind: %3" )

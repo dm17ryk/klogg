@@ -378,8 +378,10 @@ short explanation. CILogg compiles the proposal with its own search engine and t
 lines that were sent, so the panel shows whether it is valid and which of those lines it
 matches. Nothing is searched until you choose: **Open in Regex Lab** puts it in the
 [Regex Lab](docs/regex-lab.md) draft for the same tab (run it there, check the results, then Apply),
-and **Search** runs it as the tab's search. An answer that is not a usable search is stored as
-failed, with the model's text.
+and **Search** runs it as the tab's search, keeping the tab's context lines, match limit and
+refresh options. A proposal that does not compile is shown with the engine's message and cannot
+be run; an answer that holds no proposal at all is stored as failed, and the panel shows what the
+model wrote.
 
 Every entry also records how long the provider took and the tokens it reported, so the speed of
 a local model can be compared run by run.

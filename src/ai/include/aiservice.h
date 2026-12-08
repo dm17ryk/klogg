@@ -100,6 +100,8 @@ private:
     void withProvider( ProviderDone done );
     QString start( const AskPreview& preview, const QString& kind, QString* error );
     void finish( const QString& id, const ChatResult& result );
+    // A search proposal's check, done off the GUI thread, is stored.
+    void finishCheck( const QString& id, QVariantMap proposal, const QVariantMap& check );
 
     struct Pending {
         QElapsedTimer sent;    // started when the request goes to the provider
