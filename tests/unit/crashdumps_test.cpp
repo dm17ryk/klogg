@@ -660,9 +660,13 @@ TEST_CASE( "An in-process dump attempt that never returns is ended from outside,
     struct Case {
         const char* failures; // forced failures before the attempt that hangs
         int attempt;          // the attempt that hangs
+        const char* stall;    // "inprocess", or also a stage where the watcher itself then stalls
     };
-    for ( const auto& hang : { Case{ "0", 1 }, Case{ "1", 2 } } ) {
-        INFO( "attempt " << hang.attempt << " hangs" );
+    // The third: the watcher writes its dump, then stalls freeing the snapshot; its watchdog still
+    // publishes that dump (a written dump is kept, as attempt 3's "free" case keeps one).
+    for ( const auto& hang : { Case{ "0", 1, "inprocess" }, Case{ "1", 2, "inprocess" },
+                               Case{ "0", 1, "inprocess,free" } } ) {
+        INFO( "attempt " << hang.attempt << " hangs, stall " << hang.stall );
         QTemporaryDir dir;
         REQUIRE( dir.isValid() );
         const auto folder = dir.filePath( "crashes" );
@@ -670,7 +674,7 @@ TEST_CASE( "An in-process dump attempt that never returns is ended from outside,
         process.setWorkingDirectory( dir.path() );
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert( "CILOGG_TEST_MINIDUMP_FAILURES", hang.failures );
-        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", "inprocess" );
+        environment.insert( "CILOGG_TEST_MINIDUMP_STALL", hang.stall );
         // The watcher's bound; its snapshot dump comes after it (a real one: give it time).
         constexpr int BoundMs = 5000;
         environment.insert( "CILOGG_TEST_MINIDUMP_ATTEMPT_MS", QString::number( BoundMs ) );
