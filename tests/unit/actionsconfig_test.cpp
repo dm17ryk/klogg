@@ -1648,6 +1648,66 @@ TEST_CASE( "A definition map refuses a process step's bad delay and a skip_if_ru
     }
 }
 
+TEST_CASE( "An action or inline step's delay_ms is read by one strict reader from a map and from "
+           "the actions file (#323)",
+           "[actionsconfig][responses][commander]" )
+{
+    // A map once read "500" as 500 and the actions file read it as 0, with no word from either:
+    // a response saved through Commander ran with another delay after a reload.
+    const QVariantMap actionStep{ { "action_id", 2 } };
+    const QVariantMap inlineStep{ { "kind", "inline" },
+                                  { "action", QVariantMap{ { "type", "string" },
+                                                           { "value", "GO" } } } };
+    for ( const auto& base : { actionStep, inlineStep } ) {
+        INFO( base.value( "kind", "action" ).toString().toStdString() );
+        for ( const auto& delay :
+              QVariantList{ QVariant( "500" ), QVariant( -1 ), QVariant( 1.5 ),
+                            QVariant( 3000000000.0 ), QVariant( true ), QVariant() } ) {
+            INFO( delay.toString().toStdString() );
+            auto step = base;
+            step.insert( "delay_ms", delay );
+            // A map (Commander, the CLI, Python, MCP, the JSON view) refuses it, naming the field.
+            QString error;
+            responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+            INFO( error.toStdString() );
+            CHECK( error.contains( "delay_ms" ) );
+            CHECK( error.contains( "step 1" ) );
+            // A file keeps the step, reads the delay as 0 and warns about it.
+            const auto parsed = ActionsConfigParser().parseJson( round7ActionsFile( step ) );
+            REQUIRE( parsed.errors.isEmpty() );
+            REQUIRE( parsed.responses.size() == 1 );
+            REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+            CHECK( parsed.responses.front().response.steps.front().delayMs == 0 );
+            CHECK( parsed.warnings.join( ' ' ).contains( "delay_ms" ) );
+        }
+        // A whole number from 0 reads the same from both.
+        for ( const auto& delay : QVariantList{ QVariant( 0 ), QVariant( 500 ), QVariant( 500.0 ) } ) {
+            INFO( delay.toString().toStdString() );
+            auto step = base;
+            step.insert( "delay_ms", delay );
+            QString error;
+            const auto fromMap
+                = responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+            INFO( error.toStdString() );
+            CHECK_FALSE( error.contains( "delay_ms" ) );
+            REQUIRE( fromMap.response.steps.size() == 1 );
+            const auto parsed = ActionsConfigParser().parseJson( round7ActionsFile( step ) );
+            REQUIRE( parsed.responses.size() == 1 );
+            REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+            CHECK( fromMap.response.steps.front().delayMs == delay.toInt() );
+            CHECK( parsed.responses.front().response.steps.front().delayMs == delay.toInt() );
+            CHECK_FALSE( parsed.warnings.join( ' ' ).contains( "delay_ms" ) );
+        }
+    }
+    // No delay at all is 0, with no word.
+    int delay = -1;
+    CHECK( readResponseStepDelay( QJsonValue( QJsonValue::Undefined ), &delay ) );
+    CHECK( delay == 0 );
+    CHECK_FALSE( readResponseStepDelay( QJsonValue( QJsonValue::Null ), &delay ) );
+    CHECK( readResponseStepDelay( QJsonValue( 2147483647.0 ), &delay ) );
+    CHECK( delay == 2147483647 );
+}
+
 TEST_CASE( "Every valid process step shape reads the same from a map and after a save and reload "
            "(#259b review round 7)",
            "[actionsconfig][responses][process]" )
