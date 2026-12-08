@@ -10,6 +10,8 @@
 #include "terminalscreenview.h"
 
 #include <QAction>
+#include <QCoreApplication>
+#include <QPointer>
 #include <QStatusBar>
 
 #include <QJsonDocument>
@@ -99,7 +101,15 @@ QVariantMap statePayload( const StreamSession& session, const QString& tabId )
                        { QStringLiteral( "tabId" ), tabId },
                        { QStringLiteral( "mode" ),
                          status.requested ? QStringLiteral( "inspect" ) : QStringLiteral( "log" ) },
-                       { QStringLiteral( "inputEnabled" ), false },
+                       // UT03a: typing goes to the device only while armed.
+                       { QStringLiteral( "inputEnabled" ),
+                         status.inputState == StreamSession::TerminalInputState::Armed },
+                       { QStringLiteral( "inputState" ),
+                         StreamSession::terminalInputStateName( status.inputState ) },
+                       { QStringLiteral( "inputPermitted" ), status.inputPermitted },
+                       { QStringLiteral( "lastInputRefusal" ), status.lastInputRefusal },
+                       { QStringLiteral( "discardedInputBytes" ),
+                         QString::number( status.discardedInputBytes ) },
                        { QStringLiteral( "repliesSuppressed" ), true },
                        { QStringLiteral( "connected" ), session.isConnectionOpen() },
                        { QStringLiteral( "endpointId" ), epoch.endpointId },
@@ -381,8 +391,99 @@ void MainWindow::createTerminalActions()
         }
         updateTerminalActions();
     } );
+
+    // UT03a. Both are GUI decisions: this dispatcher is the only caller that is not automated.
+    terminalInputAction_ = new QAction( QIcon( ":/images/tool-terminal-type.svg" ),
+                                        tr( "Type into device" ), this );
+    terminalInputAction_->setObjectName( QStringLiteral( "terminalInputArmed" ) );
+    terminalInputAction_->setCheckable( true );
+    terminalInputAction_->setToolTip(
+        tr( "Send what you type in the terminal screen to the device. While typing is on, "
+            "Actions, response steps and scripts cannot write to this port. Typed bytes are not "
+            "written to the capture file; the device may still echo them." ) );
+    terminalInputAction_->setStatusTip( terminalInputAction_->toolTip() );
+    connect( terminalInputAction_, &QAction::triggered, this, [ this ]( bool checked ) {
+        auto* session = streamSessionForCrawler( currentCrawlerWidget() );
+        if ( session != nullptr ) {
+            const auto result
+                = session->setTerminalInput( session->terminalEpoch(), checked, false );
+            // The session may be gone now: only the result is used.
+            if ( result.status != terminal::Status::Ok ) {
+                statusBar()->showMessage(
+                    tr( "Type into device was refused: %1." ).arg( reasonFor( result ) ), 5000 );
+            }
+        }
+        updateTerminalActions();
+    } );
+
+    terminalInputPermissionAction_ = new QAction( tr( "Allow automation to type" ), this );
+    terminalInputPermissionAction_->setObjectName( QStringLiteral( "terminalInputPermission" ) );
+    terminalInputPermissionAction_->setCheckable( true );
+    terminalInputPermissionAction_->setToolTip(
+        tr( "Let CLI, MCP and Python requests (scripts run from CILogg included) arm input and "
+            "type into this session's device until the terminal is closed or the connection "
+            "ends. It is never saved." ) );
+    terminalInputPermissionAction_->setStatusTip( terminalInputPermissionAction_->toolTip() );
+    connect( terminalInputPermissionAction_, &QAction::triggered, this, [ this ]( bool checked ) {
+        auto* session = streamSessionForCrawler( currentCrawlerWidget() );
+        if ( session != nullptr ) {
+            const auto result
+                = session->setTerminalInputPermission( session->terminalEpoch(), checked );
+            if ( result.status != terminal::Status::Ok ) {
+                statusBar()->showMessage( tr( "Allow automation to type was refused: %1." )
+                                              .arg( reasonFor( result ) ),
+                                          5000 );
+            }
+        }
+        updateTerminalActions();
+    } );
     updateTerminalActions();
 }
+
+namespace {
+// UT03a: typed input from the GUI viewport (never automated). Task 3 moves this onto the shared
+// Commander operations.
+CommanderResult terminalGuiInput( StreamSession* target, const QString& tabId,
+                                  const TerminalScreenView::Input& input )
+{
+    const auto tr = []( const char* text ) {
+        return QCoreApplication::translate( "MainWindow", text );
+    };
+    QPointer<StreamSession> session( target );
+    if ( session.isNull() ) {
+        return terminalFailure( CommanderResultCode::NotFound, QStringLiteral( "not_found" ),
+                                tr( "The terminal's session has ended." ) );
+    }
+    // Bound to the connection the view shows: a reconnect makes it stale, never redirected.
+    const terminal::Epoch epoch{ input.endpointId, input.connectionGeneration };
+    terminal::Result result;
+    switch ( input.kind ) {
+    case TerminalScreenView::Input::Kind::Key:
+        result = session->sendTerminalKey( epoch, input.key, input.shift, input.control,
+                                           input.alt, false );
+        break;
+    case TerminalScreenView::Input::Kind::Paste:
+        result = session->pasteTerminalText( epoch, input.text, input.confirmMultiline, false );
+        break;
+    case TerminalScreenView::Input::Kind::Text:
+        result = session->sendTerminalText( epoch, input.text, false );
+        break;
+    }
+    if ( result.status == terminal::Status::Ok ) {
+        return commanderSuccess( {}, {} );
+    }
+    // Ids, lengths and decisions only: typed text never reaches a log or a message.
+    LOG_DEBUG << "Terminal input refused: reason=" << reasonFor( result )
+              << " bytes=" << input.text.size();
+    const auto code = result.status == terminal::Status::ResourceLimit
+                          ? CommanderResultCode::ExecutionFailed
+                          : CommanderResultCode::InvalidRequest;
+    // Sending drives the writer, whose observers may have closed the session meanwhile.
+    return terminalFailure( code, reasonFor( result ),
+                            tr( "Typing was refused: %1." ).arg( reasonFor( result ) ),
+                            session ? statePayload( *session, tabId ) : QVariantMap{} );
+}
+} // namespace
 
 void MainWindow::updateTerminalActions()
 {
@@ -396,6 +497,10 @@ void MainWindow::updateTerminalActions()
         terminalInspectAction_->setChecked( false );
         terminalAutomationAction_->setEnabled( false );
         terminalAutomationAction_->setChecked( false );
+        terminalInputAction_->setEnabled( false );
+        terminalInputAction_->setChecked( false );
+        terminalInputPermissionAction_->setEnabled( false );
+        terminalInputPermissionAction_->setChecked( false );
         // The tab lost its session: nothing could switch back, so the log returns.
         if ( crawler != nullptr && crawler->terminalView() != nullptr ) {
             crawler->setTerminalView( nullptr );
@@ -407,6 +512,19 @@ void MainWindow::updateTerminalActions()
     terminalInspectAction_->setChecked( status.requested );
     terminalAutomationAction_->setEnabled( session->isConnectionOpen() );
     terminalAutomationAction_->setChecked( status.automationPermitted );
+    // Typing needs the screen attached to the open connection.
+    const auto lifecycle = status.attachment ? status.attachment->lifecycle
+                                             : terminal::Lifecycle::Detached;
+    const bool attached = session->isConnectionOpen()
+                          && ( lifecycle == terminal::Lifecycle::Attaching
+                               || lifecycle == terminal::Lifecycle::Attached );
+    terminalInputAction_->setEnabled( attached );
+    terminalInputAction_->setChecked( status.inputState
+                                          == StreamSession::TerminalInputState::Arming
+                                      || status.inputState
+                                             == StreamSession::TerminalInputState::Armed );
+    terminalInputPermissionAction_->setEnabled( attached );
+    terminalInputPermissionAction_->setChecked( status.inputPermitted );
     // A presentation changed by automation (or a reattach after a reconnect) needs its view.
     const bool wanted = status.requested || status.attachment.has_value();
     if ( crawler != nullptr && wanted != ( crawler->terminalView() != nullptr ) ) {
@@ -433,6 +551,16 @@ void MainWindow::updateTerminalPresentation( CrawlerWidget* crawler )
                          : terminalFailure( CommanderResultCode::NotFound,
                                             QStringLiteral( "not_found" ), tr( "Tab closed." ) );
         } );
+        view->setInputSender( [ this, owner ]( const TerminalScreenView::Input& input ) {
+            auto* current = owner ? streamSessionForCrawler( owner ) : nullptr;
+            if ( current == nullptr ) {
+                return terminalFailure( CommanderResultCode::NotFound,
+                                        QStringLiteral( "not_found" ), tr( "Tab closed." ) );
+            }
+            return terminalGuiInput( current, actionsTabIdForSession( current ), input );
+        } );
+        view->setInputAction( terminalInputAction_ );
+        view->setEndpointName( session->captureSettings().portName );
         // Bound to the view: the connection ends when the view or the session goes.
         connect( session, &StreamSession::terminalChanged, view, [ this, view ] {
             view->refresh();

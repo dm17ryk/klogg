@@ -2180,6 +2180,8 @@ void MainWindow::createMenus()
     if ( terminalInspectAction_ != nullptr ) {
         viewMenu->addAction( terminalInspectAction_ );
         viewMenu->addAction( terminalAutomationAction_ );
+        viewMenu->addAction( terminalInputAction_ );
+        viewMenu->addAction( terminalInputPermissionAction_ );
     }
     viewMenu->addSeparator();
     viewMenu->addAction( reloadAction );
