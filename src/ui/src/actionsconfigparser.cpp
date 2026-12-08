@@ -717,12 +717,22 @@ bool parseResponse( const QJsonObject& object,
                             = responseStepKindFromString( stepObj.value( "kind" ).toString(), &kindOk );
                     }
                     if ( !kindOk ) {
+                        // #322: kept as written, not dropped: dropping it would let the other
+                        // steps run without the one that may guard them, and the next save would
+                        // remove it for good. Its response runs none of its steps
+                        // (responseProcessRefusal) until it is fixed.
+                        step.kind = ResponseStepKind::Unknown;
+                        step.unknownSource = stepObj.toVariantMap();
                         if ( warnings ) {
                             warnings->push_back(
-                                QString( "Unknown kind in response step %1 for '%2'." )
+                                QString( "Unknown kind '%1' in response step %2 for '%3'. The step "
+                                         "is kept, and the response runs none of its steps until "
+                                         "it is fixed." )
+                                    .arg( step.unknownKindText() )
                                     .arg( stepIndex )
                                     .arg( out->name ) );
                         }
+                        out->response.steps.push_back( step );
                         continue;
                     }
                 }

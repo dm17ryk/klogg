@@ -166,6 +166,9 @@ void normalizeResponseAction( ResponseActionDefinition* responseAction )
         if ( !step.isProcess() ) {
             step.process = {};
         }
+        if ( !step.isUnknown() ) {
+            step.unknownSource.clear();
+        }
     }
 
     syncResponseActionId( responseAction );
@@ -1326,6 +1329,11 @@ QString responseProcessRefusal( const ResponseDefinition& response )
     const auto steps = effectiveResponseSteps( response.response );
     for ( qsizetype index = 0; index < steps.size(); ++index ) {
         const auto& step = steps.at( index );
+        // #322: a step of a kind this CILogg does not know may be the guard the others depend on.
+        if ( step.isUnknown() ) {
+            return QStringLiteral( "step %1: unknown kind '%2'" )
+                .arg( QString::number( index + 1 ), step.unknownKindText() );
+        }
         if ( !step.isProcess() ) {
             continue;
         }
@@ -1456,6 +1464,14 @@ bool validateResponseDefinition( const ResponseDefinition& response, QString* er
 
     const auto steps = effectiveResponseSteps( response.response );
     for ( const auto& step : steps ) {
+        // #322: a step of a kind this CILogg does not know is kept from the actions file, but an
+        // edit is not saved with it: delete it, or edit the response in a CILogg that knows it.
+        if ( step.isUnknown() ) {
+            setError( errorMessage,
+                      QStringLiteral( "Response step kind '%1' is unknown to this CILogg." )
+                          .arg( step.unknownKindText() ) );
+            return false;
+        }
         // A step that names a configuration pack's action no enabled pack has runs nothing
         // (E16c3); the actions manager says which.
         if ( step.runsAction() && step.actionId < 0 && step.packAction.isEmpty() ) {
@@ -1515,10 +1531,36 @@ QString responseStepKindToString( ResponseStepKind kind )
         return QStringLiteral( "inline" );
     case ResponseStepKind::Process:
         return QStringLiteral( "process" );
+    case ResponseStepKind::Unknown:
+        return QStringLiteral( "unknown" );
     case ResponseStepKind::Action:
         break;
     }
     return QStringLiteral( "action" );
+}
+
+QString ResponseActionStep::unknownKindText() const
+{
+    const auto value = unknownSource.value( QStringLiteral( "kind" ) );
+    // Not a string (a number, an object): shown as the JSON it was.
+    auto text = value.typeId() == QMetaType::QString
+                    ? value.toString()
+                    : QString::fromUtf8(
+                          QJsonDocument( QJsonArray{ QJsonValue::fromVariant( value ) } )
+                              .toJson( QJsonDocument::Compact ) )
+                          .mid( 1 )
+                          .chopped( 1 );
+    // The kind is the file's text: it goes into the load warning, the journal, the tooltip and
+    // the dialogs, so a long one is cut and a line break or a direction override shows escaped.
+    constexpr qsizetype ShownKindLength = 64;
+    if ( text.size() > ShownKindLength ) {
+        auto cut = ShownKindLength;
+        if ( text.at( cut - 1 ).isHighSurrogate() ) {
+            --cut;
+        }
+        text = text.left( cut ) + QStringLiteral( "..." );
+    }
+    return responseProcessShownPath( text );
 }
 
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
@@ -1574,7 +1616,8 @@ bool responseNeedsStepKinds( const ResponseDefinition& response )
     const auto steps = effectiveResponseSteps( response.response );
     for ( qsizetype index = 0; index < steps.size(); ++index ) {
         const auto& step = steps.at( index );
-        if ( step.isProcess() || ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) ) {
+        if ( step.isProcess() || step.isUnknown()
+             || ( step.isInline() && ( index != 0 || step.delayMs != 0 ) ) ) {
             return true;
         }
     }
@@ -1855,6 +1898,11 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
     }
     QVariantList steps;
     for ( const auto& step : allSteps ) {
+        // #322: a step of a kind this CILogg does not know is written back exactly as it was read.
+        if ( step.isUnknown() ) {
+            steps.push_back( step.unknownSource );
+            continue;
+        }
         QVariantMap stepMap;
         if ( withKinds ) {
             stepMap.insert( QStringLiteral( "kind" ), responseStepKindToString( step.kind ) );

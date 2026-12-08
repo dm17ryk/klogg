@@ -117,8 +117,9 @@ struct ResponseMatchDefinition {
 };
 
 // What a response step does (#259): send a saved action (by its id) or an inline sequence of its
-// own, or start a program (#259b).
-enum class ResponseStepKind { Action, Inline, Process };
+// own, or start a program (#259b). Unknown (#322): a step whose kind this CILogg does not know (a
+// later version's, or a typo) in the actions file; it is kept as written and refuses its response.
+enum class ResponseStepKind { Action, Inline, Process, Unknown };
 QString responseStepKindToString( ResponseStepKind kind );
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok = nullptr );
 
@@ -198,7 +199,8 @@ bool responseProcessProgramParsesOwnArguments( const QString& program );
 QString responseProcessStepRefusal( const ResponseProcessStep& process );
 struct ResponseDefinition;
 // #259b review round 6: why `response` may not run at all, or an empty string: the first of its
-// process steps the safety rules refuse ("step <n> (<program>): <reason>"). Such a response runs
+// process steps the safety rules refuse ("step <n> (<program>): <reason>"), or (#322) the first
+// step of a kind this CILogg does not know ("step <n>: unknown kind '<kind>'"). Such a response runs
 // none of its steps, earlier ones included: the step may be the guard the others depend on.
 QString responseProcessRefusal( const ResponseDefinition& response );
 // Keeps `source` (a process step's object, as read) on `process`, with the fields it was read as.
@@ -239,6 +241,8 @@ struct ResponseActionStep {
     ResponseStepKind kind = ResponseStepKind::Action;
     ActionSequence inlineAction{};
     ResponseProcessStep process{};
+    // #322: an Unknown step's object as the actions file held it, written back unchanged.
+    QVariantMap unknownSource{};
 
     bool isInline() const
     {
@@ -253,6 +257,12 @@ struct ResponseActionStep {
     {
         return kind == ResponseStepKind::Action;
     }
+    bool isUnknown() const
+    {
+        return kind == ResponseStepKind::Unknown;
+    }
+    // The kind an Unknown step's object names, as written (a string, or a JSON value).
+    QString unknownKindText() const;
 };
 
 enum class ResponseParameterBindingSource { Legacy, Literal, Capture, Expression };

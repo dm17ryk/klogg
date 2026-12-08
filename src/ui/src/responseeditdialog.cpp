@@ -1697,6 +1697,10 @@ void ResponseEditDialog::refreshStepTable()
                                            + step.process.arguments )
                                              .join( QLatin1Char( ' ' ) ) );
         }
+        else if ( step.isUnknown() ) {
+            // #322: kept from the actions file as written; the response runs none of its steps.
+            label = tr( "Unknown kind '%1' (cannot run; delete it)" ).arg( step.unknownKindText() );
+        }
         else {
             // A pack action no enabled pack has is shown by its name (E16c3).
             const bool listed = std::any_of(
@@ -1757,9 +1761,20 @@ void ResponseEditDialog::editSelectedStep()
     if ( row < 0 || row >= steps_.size() ) {
         return;
     }
+    const auto& current = steps_.at( row );
+    // #322: a step of a kind this CILogg does not know has nothing the editor can show; it is kept,
+    // or deleted, as it is.
+    if ( current.isUnknown() ) {
+        QMessageBox::information(
+            this, tr( "Edit Response" ),
+            tr( "This step has the kind '%1', which this CILogg does not know, so it cannot be "
+                "edited here and the response runs none of its steps. Delete the step, or edit the "
+                "response in a CILogg that knows this kind." )
+                .arg( current.unknownKindText() ) );
+        return;
+    }
     // A step that runs a configuration pack's action no enabled pack has: the editor lists no such
     // action, so it would run another one (E16c3). It is kept, or deleted, as it is.
-    const auto& current = steps_.at( row );
     const bool listed = std::any_of(
         actions_.cbegin(), actions_.cend(),
         [ &current ]( const ActionDefinition& action ) { return action.id == current.actionId; } );
