@@ -2841,8 +2841,11 @@ QByteArray savedStep( int id, int index )
     const auto loaded = ActionsRepository().load();
     for ( const auto& response : loaded.responses ) {
         if ( response.id == id && index < response.response.steps.size() ) {
+            // The step as read: a refused process step keeps its source, a step of an unknown
+            // kind all of its object.
+            const auto& step = response.response.steps.at( index );
             return QJsonDocument( QJsonObject::fromVariantMap(
-                                      response.response.steps.at( index ).process.source ) )
+                                      step.isUnknown() ? step.unknownSource : step.process.source ) )
                 .toJson( QJsonDocument::Compact );
         }
     }
@@ -3017,6 +3020,130 @@ TEST_CASE( "A refused process step is kept at load, keeps its response from runn
     const auto numberedResponse = responseDefinitionFromVariantMap( mapped, &mapError );
     CHECK( responseProcessRefusal( numberedResponse ).contains( "needs a program" ) );
     CHECK( firstStepOf( numberedResponse ).value( "program" ).toInt() == 5 );
+}
+
+TEST_CASE( "A response step of an unknown kind is kept at load, keeps its response from running, "
+           "and survives a save (#322)",
+           "[serial][session][actions][actionruntime][responses]" )
+{
+    // A later CILogg's step kind (or a typo) in front of a send: left out, the ERASE would run on
+    // every match, and the next save would delete the step for good. It is kept, as written, and
+    // its response runs nothing.
+    using cilogg::diagnostics::ActivityJournal;
+    ScopedActionsState restore;
+    auto& manager = ActionsManager::instance();
+    manager.setAutoResponsesEnabled( true );
+    const QJsonObject futureStep{ { "kind", "confirm" },
+                                  { "delay_ms", 5 },
+                                  { "prompt", "Really erase?" } };
+    const QJsonObject eraseStep{ { "kind", "inline" },
+                                 { "delay_ms", 0 },
+                                 { "action", QJsonObject{ { "type", "string" },
+                                                          { "value", "ERASE" } } } };
+    // A kind that is not text at all.
+    const QJsonObject numberKindStep{ { "kind", 7 } };
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    const auto path = folder.filePath( QStringLiteral( "unknown-kind.json" ) );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( actionsFile( { { 7620, QJsonArray{ futureStep, eraseStep } },
+                                   { 7621, QJsonArray{ eraseStep, numberKindStep } } } ) );
+    }
+    const auto imported = manager.importFromFile( path );
+    REQUIRE( imported.ok );
+    // The load warns, naming the kind.
+    const auto warnings = imported.warnings.join( '\n' );
+    CHECK( warnings.contains( "Unknown kind 'confirm' in response step 0" ) );
+    CHECK( warnings.contains( "Unknown kind '7' in response step 1" ) );
+
+    // Kept as written, in its place.
+    const auto* guarded = manager.findResponseById( 7620 );
+    REQUIRE( guarded != nullptr );
+    REQUIRE( guarded->response.steps.size() == 2 );
+    const auto& kept = guarded->response.steps.front();
+    CHECK( kept.isUnknown() );
+    CHECK( kept.unknownSource == futureStep.toVariantMap() );
+    CHECK( guarded->response.steps.back().isInline() );
+    CHECK( responseProcessRefusal( *guarded ) == QStringLiteral( "step 1: unknown kind 'confirm'" ) );
+    REQUIRE( manager.findResponseById( 7621 ) != nullptr );
+    CHECK( responseProcessRefusal( *manager.findResponseById( 7621 ) )
+           == QStringLiteral( "step 2: unknown kind '7'" ) );
+
+    // On a match nothing is sent, and the journal says it was refused.
+    StreamSession session( settingsFor( QStringLiteral( "TEST_UNKNOWN_STEP_KIND" ) ) );
+    StreamSessionTestAccess::openConnection( session );
+    ActivityJournal::clear();
+    for ( const int id : { 7620, 7621 } ) {
+        CAPTURE( id );
+        QString error;
+        CHECK_FALSE( executeResponseDefinition( &session, *manager.findResponseById( id ), {},
+                                                &error, QStringLiteral( "READY" ) ) );
+        CHECK( error.contains( "unknown kind" ) );
+    }
+    REQUIRE( waitForActionTimers() );
+    CHECK( journaledSends().isEmpty() );
+    CHECK( responseEntries( QStringLiteral( "process_refused" ) ).size() == 2 );
+
+    // The responses list says it cannot run.
+    {
+        ResponsesTableModel model;
+        model.refresh();
+        bool found = false;
+        for ( int row = 0; row < model.rowCount(); ++row ) {
+            if ( model.data( model.index( row, 0 ), ResponsesTableModel::ResponseIdRole ).toInt()
+                 != 7620 ) {
+                continue;
+            }
+            found = true;
+            CHECK( model.data( model.index( row, 2 ), Qt::DisplayRole )
+                       .toString()
+                       .contains( "[cannot run: a step is refused]" ) );
+            CHECK( model.data( model.index( row, 2 ), Qt::ToolTipRole )
+                       .toString()
+                       .contains( "unknown kind 'confirm'" ) );
+        }
+        CHECK( found );
+    }
+
+    // An edit is not saved with the step in it: delete it, or edit it in a CILogg that knows it.
+    QString why;
+    CHECK_FALSE( validateResponseDefinition( *guarded, &why ) );
+    CHECK( why.contains( "'confirm'" ) );
+
+    // Saving another response writes each kept step back as it was, and a load reads it the same.
+    const auto compact = []( const QJsonObject& object ) {
+        return QJsonDocument( object ).toJson( QJsonDocument::Compact );
+    };
+    auto other = testResponse( 7622 );
+    other.response.comment = QStringLiteral( "another response" );
+    QString error;
+    REQUIRE( manager.createResponse( other, &error ) );
+    CHECK( savedStep( 7620, 0 ) == compact( futureStep ) );
+    CHECK( savedStep( 7621, 1 ) == compact( numberKindStep ) );
+    manager.loadFromRepository();
+    REQUIRE( manager.findResponseById( 7620 ) != nullptr );
+    CHECK( manager.findResponseById( 7620 )->response.steps.size() == 2 );
+    CHECK( manager.findResponseById( 7620 )->response.steps.front().isUnknown() );
+    CHECK_FALSE( responseProcessRefusal( *manager.findResponseById( 7620 ) ).isEmpty() );
+
+    // Deleting the step is the way out: the edit then saves, and the response runs again.
+    auto fixed = *manager.findResponseById( 7620 );
+    fixed.response.steps.removeFirst();
+    REQUIRE( manager.updateResponse( 7620, fixed, &error ) );
+    REQUIRE( manager.findResponseById( 7620 ) != nullptr );
+    CHECK( responseProcessRefusal( *manager.findResponseById( 7620 ) ).isEmpty() );
+    CHECK( manager.findResponseById( 7620 )->response.steps.size() == 1 );
+    CHECK( manager.findResponseById( 7620 )->response.steps.front().isInline() );
+
+    // The kind is the file's text: a line break shows escaped, and a long kind is cut.
+    ResponseActionStep forged;
+    forged.kind = ResponseStepKind::Unknown;
+    forged.unknownSource = QVariantMap{ { "kind", QStringLiteral( "x\n[forged line]" ) } };
+    CHECK( forged.unknownKindText() == QStringLiteral( "\"x\\n[forged line]\"" ) );
+    forged.unknownSource = QVariantMap{ { "kind", QString( 200, QLatin1Char( 'k' ) ) } };
+    CHECK( forged.unknownKindText() == QString( 64, QLatin1Char( 'k' ) ) + QStringLiteral( "..." ) );
 }
 
 TEST_CASE( "The step's journal summary names the file its program resolved to (#259b review "
