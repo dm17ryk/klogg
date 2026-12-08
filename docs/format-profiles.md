@@ -1,0 +1,89 @@
+# Format profiles and format detection (F02)
+
+A format profile says how the lines of a source are parsed: its parser kind and options, its
+ordered fields, which fields carry the timestamp, severity and body, and sample lines it must or
+must not accept. One selected profile is meant to drive tables, charts, time lookup, exports and
+automation alike. This page describes the core that slice F02a adds in the `klogg_logformat`
+library (`src/logformat`). It has no public command or GUI yet; the commands, schema file, GUI
+dock and profile sources are later F02 slices.
+
+## Profile shape (schema version 1)
+
+`decodeFormatProfile` reads one JSON object of at most 1 MiB; `encodeFormatProfile` writes every
+member in a fixed shape, so a decode/encode round trip is stable.
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "6f1c2b4e-8a3d-4c5e-9f70-1a2b3c4d5e6f",
+  "revision": "3",
+  "name": "JSON lines",
+  "description": "",
+  "parser": { "kind": "json", "options": { "requiredKeys": ["ts"] } },
+  "fields": [
+    { "fieldId": "ts", "name": "Time", "path": "ts", "unit": "", "type": "string" },
+    { "fieldId": "msg", "name": "Message", "path": "msg", "unit": "", "type": "string" }
+  ],
+  "roles": { "timestamp": "ts", "severity": "", "body": "msg" },
+  "multiline": { "mode": "single_line" },
+  "samples": [ { "text": "{\"ts\":\"1\",\"msg\":\"x\"}", "matches": true } ],
+  "filenameHints": ["*.jsonl"],
+  "provenance": { "source": "user", "origin": "" }
+}
+```
+
+- `id` is a lowercase UUID without braces. `revision` is a decimal string, present once a registry
+  has published the profile.
+- Parser kinds: `plain_text`, `json`, `regex`, `logfmt`, `delimited`, `syslog`, `xml`. A `json`
+  profile accepts only the option `requiredKeys`; a `regex` profile needs `pattern`, which is
+  stored but never compiled in the GUI process. The options of the other kinds belong to their F03
+  parsers.
+- Field types are the F01 value tags except `missing`, `null` and `invalid`. Field IDs are stable
+  identifiers (letters, digits, `_`, `.`, `-`), separate from the visible name. Roles name declared
+  field IDs or are empty.
+- Bounds: 256 fields, 64 samples of 64 Ki units, 16 filename hints, 64 KiB of parser options.
+- Decoding is strict: an unknown member fails with its JSON path, for example
+  `unknown_member` at `fields[0].colour`. A newer `schemaVersion` fails with
+  `unsupported_schema_version` and the supported range; it is never read partially.
+
+## Registry
+
+`LogFormatRegistry::put(definition, expectedRevision)` validates a definition and publishes it as
+a new immutable revision.
+
+- Without `expectedRevision` the profile must be new (revision 1). With it, the profile must be at
+  exactly that latest revision; anything else is `revision_conflict`. A definition equal to the
+  latest revision is not republished.
+- `find(id, revision)` returns a shared, immutable definition. A caller that holds a revision, for
+  example a running job's frozen definition, keeps it unchanged however the profile is edited
+  later. Keys derived from `(id, revision)` change with every edit.
+- The registry keeps the newest 64 revisions of each profile and at most 256 profiles. `list()`
+  returns the latest revision of each, ordered by name, then id.
+
+## Detection
+
+`recognize(sample, policy, registry, fileName)` judges a sample of decoded lines against every
+registered profile and explains the result.
+
+| Policy member | Default |
+|---|---|
+| `enabled` | true; when false nothing is read |
+| `maxLines` | 1000 lines read (blank lines included) |
+| `maxDecodedBytes` | 4 MiB of UTF-8 text; reading stops before the line that would exceed it |
+| `minMatchBasisPoints` | 8000 (a fraction of 0.80) |
+| `minWinnerMarginBasisPoints` | 1000 (0.10) |
+
+- Blank lines are counted but not judged. A candidate's score is its matched nonblank lines over
+  all nonblank lines read; thresholds are compared in exact integer arithmetic.
+- The best candidate wins only if it reaches the minimum match and leads the runner-up (eligible
+  or not) by at least the margin. Otherwise the outcome is `no_match` or `ambiguous`, and the source
+  stays plain text until the user selects a profile. A filename hint is reported per candidate but
+  never selects one.
+- The report lists every candidate with matched and failed counts, its match fraction, the first
+  16 matched and failed line numbers with a reason per failed line (`not_json_object`,
+  `invalid_json`, `missing_key:<key>`), and the sample coverage (lines offered, read and blank,
+  bytes read, and whether `max_lines` or `max_decoded_bytes` stopped it). A detected winner has
+  confidence `high` (at least 0.95 and twice the margin) or `medium`.
+- This slice judges `json` profiles in-process, with one bounded parse per line. Regex profiles
+  are listed as `requires_supervised_worker` (F02c), `plain_text` profiles are never detected, and
+  the other kinds are `parser_unavailable` until their F03 parsers exist.
