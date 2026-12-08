@@ -505,12 +505,14 @@ TEST_CASE( "CILOGG_NO_THREAD_ALTSTACK gives worker threads no alternate stack", 
     // #328: the kill switch. With it set, the pthread_create hook (Linux) and the thread hook
     // (macOS) give a new thread nothing, and its signal handlers run on its own stack; the
     // installing thread keeps its alternate stack.
+    if constexpr ( !WorkerAlternateStacks ) {
+        // ASan gives worker threads an alternate stack of its own, switch or not.
+        WARN( "skipped: a sanitizer build manages worker threads' alternate stacks itself" );
+        return;
+    }
     for ( const auto& [ value, switchedOff ] :
           { std::pair{ "1", true }, std::pair{ "0", false }, std::pair{ "", false } } ) {
         INFO( "CILOGG_NO_THREAD_ALTSTACK=" << value );
-        if ( !switchedOff && !WorkerAlternateStacks ) {
-            continue; // a sanitizer build (#328) gives worker threads none either way
-        }
         for ( const auto* mode : { "guarantee", "thread-guarantee" } ) {
             INFO( mode );
             QTemporaryDir dir;
