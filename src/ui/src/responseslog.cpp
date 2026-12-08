@@ -297,7 +297,12 @@ void ResponseOutputTabs::flush()
 {
     flushTimer_.stop();
     // Announced once every file is written: a receiver may queue more lines.
-    QVector<std::pair<QString, QString>> createdFiles;
+    struct Created {
+        QString path;
+        QString source;
+        quint64 lastUse = 0;
+    };
+    QVector<Created> createdFiles;
     QStringList updatedFiles;
     QStringList retiredFiles;
     bool retry = false;
@@ -323,19 +328,34 @@ void ResponseOutputTabs::flush()
         }
         if ( !tab->announced ) {
             tab->announced = true;
-            createdFiles.append( { tab->filePath, tab->sourceFilePath } );
+            createdFiles.append( { tab->filePath, tab->sourceFilePath, tab->lastUse } );
         }
         updatedFiles.append( tab->filePath );
     }
-    retiredFiles.append( forgetOldTabs() );
+    // A file made in this flush and forgotten in it too (more than MaxTabs new tabs before one
+    // flush) is announced neither way: no view of it is open yet, and none should open.
+    for ( const auto& path : forgetOldTabs() ) {
+        const auto made = std::find_if( createdFiles.begin(), createdFiles.end(),
+                                        [ &path ]( const Created& file ) { return file.path == path; } );
+        if ( made != createdFiles.end() ) {
+            createdFiles.erase( made );
+        }
+        else {
+            retiredFiles.append( path );
+        }
+    }
+    // Opened in the order they were written to, so the view bound (which closes the one opened
+    // longest ago) closes the least recently used, as the tab bound does; not in hash order.
+    std::sort( createdFiles.begin(), createdFiles.end(),
+               []( const Created& left, const Created& right ) { return left.lastUse < right.lastUse; } );
     if ( retry ) {
         flushTimer_.start( RetryIntervalMs );
     }
     for ( const auto& path : std::as_const( retiredFiles ) ) {
         Q_EMIT tabFileRetired( path );
     }
-    for ( const auto& [ path, source ] : std::as_const( createdFiles ) ) {
-        Q_EMIT tabFileCreated( path, source );
+    for ( const auto& file : std::as_const( createdFiles ) ) {
+        Q_EMIT tabFileCreated( file.path, file.source );
     }
     for ( const auto& path : std::as_const( updatedFiles ) ) {
         Q_EMIT tabFileUpdated( path );

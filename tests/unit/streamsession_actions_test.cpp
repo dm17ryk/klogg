@@ -3909,6 +3909,65 @@ TEST_CASE( "A forgotten or deleted output tab file is retired, and the views ope
     CHECK( retiredFiles.size() == retiredBefore );
 }
 
+TEST_CASE( "More than MaxTabs new output tabs in one flush: the ones forgotten in it are never "
+           "announced, and the rest open oldest first (#259c Codex round 3)",
+           "[actionruntime][responses][process]" )
+{
+    QTemporaryDir folder;
+    REQUIRE( folder.isValid() );
+    ScopedOutputTabs tabs( folder.path() );
+    auto& outputTabs = ResponseOutputTabs::instance();
+    const qsizetype extra = 5;
+    const auto total = ResponseOutputTabs::MaxTabs + extra;
+    const auto source = [ &folder ]( qsizetype index ) {
+        return folder.filePath( QStringLiteral( "burst%1.log" ).arg( index ) );
+    };
+    const auto name = QStringLiteral( "Burst" );
+
+    ResponseOutputViews views;
+    QStringList createdFiles;
+    QStringList retiredFiles;
+    qsizetype closed = 0;
+    QObject context;
+    QObject::connect( &outputTabs, &ResponseOutputTabs::tabFileCreated, &context,
+                      [ & ]( const QString& path, const QString& ) {
+                          createdFiles.append( path );
+                          for ( const auto& oldest : views.opened( path ) ) {
+                              if ( views.retire( oldest, false )
+                                   == ResponseOutputViews::Retire::Close ) {
+                                  ++closed;
+                              }
+                          }
+                      } );
+    QObject::connect( &outputTabs, &ResponseOutputTabs::tabFileRetired, &context,
+                      [ & ]( const QString& path ) { retiredFiles.append( path ); } );
+
+    // All queued before one flush (a burst of responses within 100 ms).
+    for ( qsizetype index = 0; index < total; ++index ) {
+        outputTabs.append( name, { QStringLiteral( "line" ) }, source( index ) );
+    }
+    outputTabs.flush();
+
+    // The first `extra` were written to longest ago: forgotten in the same flush, so neither
+    // opened nor retired, and their tabs are gone.
+    CHECK( retiredFiles.isEmpty() );
+    CHECK( outputTabs.tabCount() == ResponseOutputTabs::MaxTabs );
+    for ( qsizetype index = 0; index < extra; ++index ) {
+        CHECK( outputTabs.filePath( name, source( index ) ).isEmpty() );
+    }
+    // The rest open in the order they were written, so the view bound closes none of them.
+    QStringList expected;
+    for ( qsizetype index = extra; index < total; ++index ) {
+        expected.append( outputTabs.filePath( name, source( index ) ) );
+    }
+    CHECK( createdFiles == expected );
+    CHECK( closed == 0 );
+    CHECK( views.count() == ResponseOutputViews::MaxViews );
+    for ( const auto& path : std::as_const( expected ) ) {
+        CHECK( views.contains( path ) );
+    }
+}
+
 TEST_CASE( "ResponseOutputViews closes the views CILogg opened, stops following a shown one and "
            "keeps the others (#259c review round 3)",
            "[actionruntime][responses][process]" )
