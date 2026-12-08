@@ -3124,6 +3124,23 @@ TEST_CASE( "A response step of an unknown kind is kept at load, keeps its respon
     CHECK( manager.findResponseById( 7620 )->response.steps.size() == 2 );
     CHECK( manager.findResponseById( 7620 )->response.steps.front().isUnknown() );
     CHECK_FALSE( responseProcessRefusal( *manager.findResponseById( 7620 ) ).isEmpty() );
+
+    // Deleting the step is the way out: the edit then saves, and the response runs again.
+    auto fixed = *manager.findResponseById( 7620 );
+    fixed.response.steps.removeFirst();
+    REQUIRE( manager.updateResponse( 7620, fixed, &error ) );
+    REQUIRE( manager.findResponseById( 7620 ) != nullptr );
+    CHECK( responseProcessRefusal( *manager.findResponseById( 7620 ) ).isEmpty() );
+    CHECK( manager.findResponseById( 7620 )->response.steps.size() == 1 );
+    CHECK( manager.findResponseById( 7620 )->response.steps.front().isInline() );
+
+    // The kind is the file's text: a line break shows escaped, and a long kind is cut.
+    ResponseActionStep forged;
+    forged.kind = ResponseStepKind::Unknown;
+    forged.unknownSource = QVariantMap{ { "kind", QStringLiteral( "x\n[forged line]" ) } };
+    CHECK( forged.unknownKindText() == QStringLiteral( "\"x\\n[forged line]\"" ) );
+    forged.unknownSource = QVariantMap{ { "kind", QString( 200, QLatin1Char( 'k' ) ) } };
+    CHECK( forged.unknownKindText() == QString( 64, QLatin1Char( 'k' ) ) + QStringLiteral( "..." ) );
 }
 
 TEST_CASE( "The step's journal summary names the file its program resolved to (#259b review "

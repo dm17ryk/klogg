@@ -1513,14 +1513,25 @@ QString responseStepKindToString( ResponseStepKind kind )
 QString ResponseActionStep::unknownKindText() const
 {
     const auto value = unknownSource.value( QStringLiteral( "kind" ) );
-    if ( value.typeId() == QMetaType::QString ) {
-        return value.toString();
-    }
     // Not a string (a number, an object): shown as the JSON it was.
-    return QString::fromUtf8( QJsonDocument( QJsonArray{ QJsonValue::fromVariant( value ) } )
-                                  .toJson( QJsonDocument::Compact ) )
-        .mid( 1 )
-        .chopped( 1 );
+    auto text = value.typeId() == QMetaType::QString
+                    ? value.toString()
+                    : QString::fromUtf8(
+                          QJsonDocument( QJsonArray{ QJsonValue::fromVariant( value ) } )
+                              .toJson( QJsonDocument::Compact ) )
+                          .mid( 1 )
+                          .chopped( 1 );
+    // The kind is the file's text: it goes into the load warning, the journal, the tooltip and
+    // the dialogs, so a long one is cut and a line break or a direction override shows escaped.
+    constexpr qsizetype ShownKindLength = 64;
+    if ( text.size() > ShownKindLength ) {
+        auto cut = ShownKindLength;
+        if ( text.at( cut - 1 ).isHighSurrogate() ) {
+            --cut;
+        }
+        text = text.left( cut ) + QStringLiteral( "..." );
+    }
+    return responseProcessShownPath( text );
 }
 
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
