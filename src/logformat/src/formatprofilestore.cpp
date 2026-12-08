@@ -99,6 +99,13 @@ LoadedFormats parseFormatStore( const QByteArray& bytes, const QString& origin )
                                 .arg( FormatStoreSchemaVersion ) );
     if ( !root.value( QStringLiteral( "profiles" ) ).isArray() )
         return fileProblem( QStringLiteral( "profiles is not a list" ) );
+    // Members this version does not know are not read, so the file is not fully understood: it is
+    // kept as a backup before a save replaces it. The profiles still load.
+    for ( auto it = root.begin(); it != root.end(); ++it )
+        if ( it.key() != QLatin1String( "schemaVersion" ) && it.key() != QLatin1String( "profiles" ) ) {
+            loaded.complete = false;
+            loaded.warnings << QStringLiteral( "%1: unknown member %2 is not read" ).arg( origin, it.key() );
+        }
     const auto profiles = root.value( QStringLiteral( "profiles" ) ).toArray();
     for ( int i = 0; i < profiles.size(); ++i ) {
         const auto entryProblem = [ &, i ]( const QString& problem ) {
@@ -201,6 +208,10 @@ QStringList FormatProfileStore::load( LogFormatRegistry& registry )
 cilogg::DataStatus FormatProfileStore::save( LogFormatRegistry& registry )
 {
     lastBackup_.clear();
+    // The lock file lives next to the store, so its directory must exist first.
+    if ( !QDir().mkpath( QFileInfo( path_ ).absolutePath() ) )
+        return failure( "store_write_failed",
+                        QStringLiteral( "cannot create the directory of %1" ).arg( QDir::toNativeSeparators( path_ ) ) );
     QLockFile lock( path_ + QStringLiteral( ".lock" ) );
     lock.setStaleLockTime( StaleLockMs );
     if ( !lock.tryLock( LockTimeoutMs ) )
@@ -218,8 +229,15 @@ cilogg::DataStatus FormatProfileStore::save( LogFormatRegistry& registry )
         keepOriginal_ = keepOriginal_ || !disk.complete;
         for ( const auto& stored : disk.profiles ) {
             if ( !registry.latest( stored.id ) ) {
-                if ( !registry.restore( stored ).value )
-                    keepOriginal_ = true;
+                // A profile the other process stored must survive this save; when it cannot be
+                // taken in (the registry is full, for example), nothing is written.
+                const auto restored = registry.restore( stored );
+                if ( !restored.value )
+                    return failure( "store_conflict",
+                                    QStringLiteral( "profile %1 stored by another CILogg cannot be taken in (%2); "
+                                                    "nothing was written to %3" )
+                                        .arg( stored.id, describe( restored.error ),
+                                              QDir::toNativeSeparators( path_ ) ) );
                 continue;
             }
             const auto known = registry.find( stored.id, stored.revision );

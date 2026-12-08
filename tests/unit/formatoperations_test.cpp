@@ -305,4 +305,52 @@ TEST_CASE( "The format store never loses what it did not write", "[data][F02]" )
         restoreFormatProfiles( reopened, loadFormatProfiles( path ) );
         CHECK( reopened.latest( Id )->description == QStringLiteral( "first" ) );
     }
+
+    SECTION( "a profile another instance stored and this one cannot take in stops the save" )
+    {
+        LogFormatRegistry first;
+        LogFormatRegistry full;
+        FormatProfileStore firstStore( path );
+        FormatProfileStore fullStore( path );
+        firstStore.load( first );
+        fullStore.load( full );
+        auto filler = *decodeFormatProfile( QJsonObject::fromVariantMap( profile() ) ).value;
+        for ( int i = 0; i < LogFormatRegistry::MaxProfiles; ++i ) {
+            filler.id = QStringLiteral( "00000000-0000-4000-8000-%1" ).arg( i, 12, 10, QLatin1Char( '0' ) );
+            REQUIRE( full.put( filler, std::nullopt ).value );
+        }
+        REQUIRE( put( first, firstStore, profile() ).payload.value( "persisted" ).toBool() );
+        const auto refused = fullStore.save( full );
+        CHECK_FALSE( refused.ok );
+        CHECK( refused.error.code == QStringLiteral( "store_conflict" ) );
+        // The other instance's profile is still the one on disk.
+        const auto stored = loadFormatProfiles( path );
+        REQUIRE( stored.profiles.size() == 1 );
+        CHECK( stored.profiles.front().id == Id );
+    }
+
+    SECTION( "unknown store members are kept as a backup; a missing directory is created" )
+    {
+        QFile extra( path );
+        REQUIRE( extra.open( QIODevice::WriteOnly ) );
+        const QByteArray original = R"({"schemaVersion":1,"profiles":[],"extra":{"data":"keep"}})";
+        extra.write( original );
+        extra.close();
+        LogFormatRegistry registry;
+        FormatProfileStore store( path );
+        const auto warnings = store.load( registry );
+        REQUIRE( warnings.size() == 1 );
+        CHECK( warnings.front().contains( QStringLiteral( "unknown member extra" ) ) );
+        REQUIRE( put( registry, store, profile() ).payload.value( "persisted" ).toBool() );
+        QFile backup( store.lastBackup() );
+        REQUIRE( backup.open( QIODevice::ReadOnly ) );
+        CHECK( backup.readAll() == original );
+
+        const auto nested = directory.filePath( QStringLiteral( "not/yet/there/format_profiles.json" ) );
+        LogFormatRegistry fresh;
+        FormatProfileStore created( nested );
+        CHECK( created.load( fresh ).isEmpty() );
+        REQUIRE( put( fresh, created, profile() ).payload.value( "persisted" ).toBool() );
+        CHECK( loadFormatProfiles( nested ).profiles.size() == 1 );
+    }
 }
