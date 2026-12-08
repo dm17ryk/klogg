@@ -261,7 +261,8 @@ never through a shell (unless the program is one), with its arguments as a list:
     to longest ago gets a new file on its next write), and a file that was deleted is made again
     on the next write. The tabs CILogg opened for them are bounded the same way: when CILogg stops
     following a file (past the 64, or because it was deleted), it closes the tab it opened of it,
-    unless that tab is the one its window shows, which stays open and stops following; a tab you
+    unless that tab is the one its pane shows (in any pane of the window, active or not), which
+    stays open and stops following; a tab you
     opened yourself is left as it is, and a file that is open already is shown in its tab, never
     opened twice. CILogg also never keeps more than 64 tabs it opened this way: opening one more
     closes (or stops following) the one it opened longest ago. Lines are written in

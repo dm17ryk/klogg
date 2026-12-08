@@ -4420,7 +4420,10 @@ void MainWindow::retireResponseOutputView( const QString& filePath )
         views.closed( filePath );
         return;
     }
-    const bool shown = index == owner->paneArea_->currentIndex();
+    // Shown means the current tab of its own pane, which need not be the active pane
+    // (LogPaneArea::currentIndex() covers only the active one).
+    const auto* pane = owner->paneArea_->paneForWidget( crawler );
+    const bool shown = pane != nullptr && pane->tabs()->currentWidget() == crawler;
     switch ( views.retire( filePath, shown ) ) {
     case ResponseOutputViews::Retire::Close:
         LOG_INFO << "Closing retired process output tab " << filePath.toStdString();
@@ -4429,7 +4432,9 @@ void MainWindow::retireResponseOutputView( const QString& filePath )
     case ResponseOutputViews::Retire::StopFollowing:
         LOG_INFO << "Retired process output tab " << filePath.toStdString()
                  << " is shown: it stays open and stops following";
-        owner->followAction->setChecked( false );
+        // On the crawler itself, not followAction, which acts on the active pane's tab. When
+        // that is this crawler, followModeChanged reaches the action through the signal mux.
+        Q_EMIT crawler->followSet( false );
         break;
     case ResponseOutputViews::Retire::Keep:
         break;
