@@ -404,6 +404,18 @@ CommanderResult executeUiAutomation( QWidget* owner, const CommanderRequest& req
                                      QStringLiteral( "A modal dialog blocks this action." ) );
         }
     }
+    // Keys go to the focus proxy chain's end, so that is the control they would operate.
+    const QObject* operated = object;
+    if ( widget != nullptr && !request.searchText.isEmpty() ) {
+        for ( auto* proxy = widget->focusProxy(); proxy != nullptr; proxy = proxy->focusProxy() ) {
+            operated = proxy;
+        }
+    }
+    if ( isUiUserOnly( object ) || isUiUserOnly( operated ) ) {
+        LOG_DEBUG << "UI mutation rejected: user-only control";
+        return commanderFailure( CommanderResultCode::ExecutionFailed,
+                                 QStringLiteral( "Only the user can operate this control." ) );
+    }
     if ( request.action == CommanderAction::SetUi ) {
         return setObject( entry, request.definitionPayload );
     }
@@ -483,6 +495,16 @@ CommanderResult executeUiAutomation( QWidget* owner, const CommanderRequest& req
     LOG_DEBUG << "UI activation queued: " << entry.path.toStdString();
     queueUiActivation( object, request.searchText, request.definitionPayload );
     return commanderSuccess( {}, { { "queued", true }, { "objectPath", entry.path } } );
+}
+
+bool isUiUserOnly( const QObject* object )
+{
+    for ( auto* current = object; current != nullptr; current = current->parent() ) {
+        if ( current->property( kUiUserOnlyProperty ).toBool() ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void queueUiActivation( QObject* object, const QString& keySequence, const QVariantMap& gesture )

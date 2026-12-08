@@ -4858,6 +4858,12 @@ CommanderResult MainWindow::commanderInvokeAction( const CommanderRequest& reque
         return commanderFailure( CommanderResultCode::ExecutionFailed,
                                  tr( "Action %1 is disabled." ).arg( request.objectName ) );
     }
+    if ( isUiUserOnly( action ) ) {
+        LOG_DEBUG << "Commander invoke_action refused: user-only action "
+                  << request.objectName.toStdString();
+        return commanderFailure( CommanderResultCode::ExecutionFailed,
+                                 tr( "Only the user can operate %1." ).arg( request.objectName ) );
+    }
 
     // Dialog actions may enter a modal event loop. Acknowledge the command first so
     // the caller can inspect and operate that dialog with subsequent UI commands.

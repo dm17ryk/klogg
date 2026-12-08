@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "terminalscreenview.h"
 
+#include "uiautomation.h"
+
 #include <QAction>
 #include <QClipboard>
 #include <QFontDatabase>
@@ -161,6 +163,9 @@ TerminalScreenView::TerminalScreenView( Executor executor, QWidget* parent )
     , executor_( std::move( executor ) )
 {
     setObjectName( QStringLiteral( "terminalScreenView" ) );
+    // Keys and clicks synthesized by generic UI automation would arrive here as the user's own
+    // typing; automation types only through the terminal input operations.
+    setProperty( kUiUserOnlyProperty, true );
     setAccessibleName( tr( "Terminal screen" ) );
     setToolTip( tr( "Terminal view of the bytes this serial session receives. Typing sends "
                     "nothing until you choose Type into device; replies to the device are "
@@ -484,16 +489,24 @@ void TerminalScreenView::pasteClipboard()
     const int lines = pastedLines( text );
     const bool multiline = lines > 1;
     if ( multiline ) {
+        // The question runs an event loop: automation may switch the session back to its log
+        // meanwhile, which deletes this view. Neither the view nor its confirmer may be used
+        // after that.
+        const QPointer<TerminalScreenView> self( this );
+        const auto confirm = pasteConfirmer_;
         const bool approved
-            = pasteConfirmer_
-                  ? pasteConfirmer_( lines )
-                  : QMessageBox::question(
-                        this, tr( "Paste several lines" ),
-                        tr( "Send these %1 lines to %2 as one paste? Each line end is sent as a "
-                            "carriage return, which the device may run as a command." )
-                            .arg( lines )
-                            .arg( endpointName_.isEmpty() ? tr( "the device" ) : endpointName_ ) )
-                        == QMessageBox::Yes;
+            = confirm ? confirm( lines )
+                      : QMessageBox::question(
+                            this, tr( "Paste several lines" ),
+                            tr( "Send these %1 lines to %2 as one paste? Each line end is sent as "
+                                "a carriage return, which the device may run as a command." )
+                                .arg( lines )
+                                .arg( endpointName_.isEmpty() ? tr( "the device" )
+                                                              : endpointName_ ) )
+                            == QMessageBox::Yes;
+        if ( self.isNull() ) {
+            return;
+        }
         if ( !approved ) {
             inputNotice_ = tr( "Paste not sent" );
             refresh();

@@ -7,7 +7,11 @@
 #include "crawlerwidget.h"
 #include "log.h"
 #include "streamsession.h"
+#include "uiautomation.h"
+#ifdef KLOGG_ENABLE_TERMINAL
+// The view needs the terminal model, which only a terminal build has.
 #include "terminalscreenview.h"
+#endif
 
 #include <QAction>
 #include <QCoreApplication>
@@ -396,6 +400,8 @@ void MainWindow::createTerminalActions()
     terminalInputAction_ = new QAction( QIcon( ":/images/tool-terminal-type.svg" ),
                                         tr( "Type into device" ), this );
     terminalInputAction_->setObjectName( QStringLiteral( "terminalInputArmed" ) );
+    // Automation arms input only through set_terminal_input, under the user's permission.
+    terminalInputAction_->setProperty( kUiUserOnlyProperty, true );
     terminalInputAction_->setCheckable( true );
     terminalInputAction_->setToolTip(
         tr( "Send what you type in the terminal screen to the device. While typing is on, "
@@ -418,6 +424,8 @@ void MainWindow::createTerminalActions()
 
     terminalInputPermissionAction_ = new QAction( tr( "Allow automation to type" ), this );
     terminalInputPermissionAction_->setObjectName( QStringLiteral( "terminalInputPermission" ) );
+    // Automation can never grant itself the right to type.
+    terminalInputPermissionAction_->setProperty( kUiUserOnlyProperty, true );
     terminalInputPermissionAction_->setCheckable( true );
     terminalInputPermissionAction_->setToolTip(
         tr( "Let CLI, MCP and Python requests (scripts run from CILogg included) arm input and "

@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPointer>
 #include <QScrollBar>
 #include <QToolButton>
 #include <QSignalSpy>
@@ -546,6 +547,45 @@ struct InputTerminalFixture : LiveTerminalFixture {
 };
 } // namespace
 
+TEST_CASE( "Generic UI automation cannot arm or type", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    const auto run = [ & ]( CommanderAction action, const QString& object,
+                            const QString& keys = {}, const QVariantMap& payload = {} ) {
+        CommanderRequest request;
+        request.action = action;
+        request.objectName = object;
+        request.searchText = keys;
+        request.definitionPayload = payload;
+        return fixture.window.executeCommanderRequest( request );
+    };
+    // The user's grants and the arm switch belong to the person at the desk.
+    CHECK_FALSE( run( CommanderAction::InvokeAction, QStringLiteral( "terminalInputArmed" ) ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::InvokeAction, QStringLiteral( "terminalInputPermission" ) ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalInputPermission" ) ).ok() );
+    CHECK_FALSE( run( CommanderAction::ActivateUi, QStringLiteral( "terminalInputArmedButton" ),
+                      {}, { { QStringLiteral( "event" ), QStringLiteral( "click" ) } } )
+                     .ok() );
+    CHECK_FALSE( run( CommanderAction::SetUi, QStringLiteral( "terminalInputArmed" ), {},
+                      { { QStringLiteral( "checked" ), true } } )
+                     .ok() );
+    QTest::qWait( 100 );
+    CHECK( fixture.inputState() == QStringLiteral( "disarmed" ) );
+    CHECK_FALSE( fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool() );
+
+    // Once the user arms the screen, synthetic keys still do not reach the device.
+    fixture.armInput();
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalScreenView" ), "Ctrl+C" ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalScreenView" ), "Return" ).ok() );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+    CHECK( fixture.inputState() == QStringLiteral( "armed" ) );
+}
+
 TEST_CASE( "Main viewport types to selected endpoint", "[ui][terminal][UT03a]" )
 {
     InputTerminalFixture fixture;
@@ -790,6 +830,27 @@ TEST_CASE( "Multiline paste requires approval", "[ui][terminal][UT03a]" )
     fixture.press( Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
     REQUIRE( fixture.sentBecomes( "one\rtwosingle\r" ) );
     CHECK( asked == 0 );
+
+    // Automation switches the tab back to its log while the question is open: the view is
+    // deleted under the question, and the approved paste is dropped without touching it.
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), true )
+                 .ok() );
+    QPointer<TerminalScreenView> watched( fixture.view() );
+    bool deletedDuringQuestion = false;
+    watched->setPasteConfirmer( [ & ]( int ) {
+        auto log = fixture.epoch();
+        log.mode = QStringLiteral( "log" );
+        REQUIRE( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
+        QCoreApplication::sendPostedEvents( nullptr, QEvent::DeferredDelete );
+        deletedDuringQuestion = watched.isNull();
+        return true;
+    } );
+    QApplication::clipboard()->setText( QStringLiteral( "three\nfour" ) );
+    fixture.press( Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
+    REQUIRE( waitUiState( [ & ] { return watched.isNull(); } ) );
+    CHECK( deletedDuringQuestion );
+    QTest::qWait( 100 );
+    CHECK( fixture.sent() == "one\rtwosingle\r" );
 }
 
 TEST_CASE( "A newline-free prompt is edited while logs arrive", "[ui][terminal][UT03a]" )

@@ -83,6 +83,60 @@ TEST_CASE( "UI commands inspect and edit dialogs through the normal Qt signals",
     REQUIRE( executeUiAutomation( &owner, request ).code == CommanderResultCode::NotFound );
 }
 
+TEST_CASE( "UI commands refuse user-only controls and their contents", "[ui][commander][UT03a]" )
+{
+    QWidget owner;
+    auto* layout = new QVBoxLayout( &owner );
+    auto* guarded = new QWidget( &owner );
+    guarded->setObjectName( "userOnlyPanel" );
+    guarded->setProperty( kUiUserOnlyProperty, true );
+    auto* guardedLayout = new QVBoxLayout( guarded );
+    auto* inner = new QPushButton( guarded );
+    inner->setObjectName( "userOnlyInner" );
+    guardedLayout->addWidget( inner );
+    auto* field = new QLineEdit( &owner );
+    field->setObjectName( "proxiedField" );
+    field->setFocusProxy( guarded );
+    auto* grant = new QAction( &owner );
+    grant->setObjectName( "userOnlyGrant" );
+    grant->setCheckable( true );
+    grant->setProperty( kUiUserOnlyProperty, true );
+    owner.addAction( grant );
+    layout->addWidget( guarded );
+    layout->addWidget( field );
+    owner.show();
+    QSignalSpy clicks( inner, &QPushButton::clicked );
+    QSignalSpy grants( grant, &QAction::triggered );
+
+    CommanderRequest request;
+    request.action = CommanderAction::ActivateUi;
+    for ( const auto* name : { "userOnlyPanel", "userOnlyInner", "userOnlyGrant" } ) {
+        request.objectName = name;
+        CHECK( executeUiAutomation( &owner, request ).code
+               == CommanderResultCode::ExecutionFailed );
+    }
+    // Keys sent to a control that hands its focus to a user-only one are refused as well.
+    request.objectName = "proxiedField";
+    request.searchText = "Return";
+    CHECK( executeUiAutomation( &owner, request ).code == CommanderResultCode::ExecutionFailed );
+    request.searchText.clear();
+    request.objectName = "userOnlyInner";
+    request.definitionPayload = { { "event", "click" } };
+    CHECK( executeUiAutomation( &owner, request ).code == CommanderResultCode::ExecutionFailed );
+    request.action = CommanderAction::SetUi;
+    request.objectName = "userOnlyGrant";
+    request.definitionPayload = { { "checked", true } };
+    CHECK( executeUiAutomation( &owner, request ).code == CommanderResultCode::ExecutionFailed );
+    // Inspection stays available.
+    request.action = CommanderAction::GetUi;
+    request.definitionPayload.clear();
+    CHECK( executeUiAutomation( &owner, request ).ok() );
+    QTest::qWait( 10 );
+    CHECK( clicks.count() == 0 );
+    CHECK( grants.count() == 0 );
+    CHECK_FALSE( grant->isChecked() );
+}
+
 TEST_CASE( "UI paths distinguish duplicate names and password inspection is redacted",
            "[ui][commander]" )
 {
