@@ -180,8 +180,11 @@ TEST_CASE( "ai search parses one proposal object strictly", "[ai]" )
         CHECK( refusal( R"({"pattern":"a","exclude":"false"})" ).contains( "exclude" ) );
         CHECK( refusal( R"({"pattern":"a","matchMode":"prefix"})" ).contains( "matchMode" ) );
         CHECK( refusal( R"({"pattern":"a","matchMode":3})" ).contains( "matchMode" ) );
-        CHECK( refusal( R"({"pattern":"\"a\"","boolean":true,"matchMode":"whole_line"})" )
-                   .contains( "whole_line" ) );
+        // Kept out of the CHECK macro: MSVC's preprocessor mis-tokenizes a raw
+        // string holding \" inside a macro argument (C2017).
+        const char* const booleanWholeLine
+            = R"({"pattern":"\"a\"","boolean":true,"matchMode":"whole_line"})";
+        CHECK( refusal( booleanWholeLine ).contains( "whole_line" ) );
         CHECK( refusal( R"({"pattern":"a","explanation":["x"]})" ).contains( "explanation" ) );
     }
 }
