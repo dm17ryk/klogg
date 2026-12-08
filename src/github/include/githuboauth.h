@@ -66,6 +66,8 @@ public:
     static constexpr int ExchangeTimeoutMs = 30 * 1000;
     // A browser request larger than this is not a callback.
     static constexpr int MaxRequestBytes = 16 * 1024;
+    // How long an answered browser connection may take to flush and close after the flow ends.
+    static constexpr int ResponseLingerMs = 10 * 1000;
 
     enum class Outcome {
         Succeeded,

@@ -345,6 +345,11 @@ void LoopbackFlow::respond( QTcpSocket* socket, int status, const QString& title
                    + "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
                      "Referrer-Policy: no-referrer\r\nContent-Length: "
                    + QByteArray::number( body.size() ) + "\r\nConnection: close\r\n\r\n" + body );
+    // The answer is flushed by the event loop, possibly after the flow has finished and been
+    // deleted: the socket leaves the server's (and so the flow's) ownership and deletes itself
+    // once it has closed, or after ResponseLingerMs at the latest.
+    socket->setParent( nullptr );
+    QTimer::singleShot( ResponseLingerMs, socket, &QObject::deleteLater );
     // Sends what was written, then closes; the socket deletes itself once disconnected.
     socket->disconnectFromHost();
 }
