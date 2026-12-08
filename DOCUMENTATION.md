@@ -121,8 +121,8 @@ In the actions JSON (`response.steps`, Commander, CLI `--json-file`, MCP and Pyt
 `{"kind": "action", "action_id": 3, "delay_ms": 100}` (no `kind` means `action`) or
 `{"kind": "inline", "action": {"type": "string", "value": "PING\r\n"}, "delay_ms": 250}`. A step's
 `delay_ms`, of any kind, is a whole number of milliseconds from 0: Commander, the CLI, MCP and
-Python refuse anything else (`"500"` as text, a fraction, a negative number), and the actions file
-warns about it and reads it as 0. The older
+Python refuse anything else (`"500"` as text, a fraction, a negative number, `null`), and the
+actions file warns about it and reads it as 0. Leave `delay_ms` out for no delay. The older
 `response.action` (one inline action, sent first) still loads, as the first inline step with no
 delay. A response whose only inline step is that first step is still written in the older form, in
 an actions file of `version` 4 that older CILogg reads; a file with any other inline step is written

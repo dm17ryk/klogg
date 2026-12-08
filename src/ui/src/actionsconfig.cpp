@@ -1910,7 +1910,16 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
             processStepToVariantMap( step.process, &fields );
             if ( !step.process.source.isEmpty() && fields == step.process.sourceFields ) {
                 auto kept = step.process.source;
-                if ( kept.value( QStringLiteral( "delay_ms" ), 0 ).toInt() != step.delayMs ) {
+                // #323: the kept delay is read as a load reads it, so an unchanged step (a bad
+                // delay, read as 0, included) is written back as it was, and a changed one is
+                // written as it is now.
+                int keptDelay = 0;
+                if ( kept.contains( QStringLiteral( "delay_ms" ) ) ) {
+                    readResponseStepDelay(
+                        QJsonValue::fromVariant( kept.value( QStringLiteral( "delay_ms" ) ) ),
+                        &keptDelay );
+                }
+                if ( keptDelay != step.delayMs ) {
                     kept.insert( QStringLiteral( "delay_ms" ), step.delayMs );
                 }
                 steps.push_back( kept );

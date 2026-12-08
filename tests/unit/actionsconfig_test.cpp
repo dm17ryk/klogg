@@ -1609,10 +1609,33 @@ TEST_CASE( "A definition map refuses a process step's bad delay and a skip_if_ru
         INFO( error.toStdString() );
         CHECK( error.contains( "delay_ms" ) );
         CHECK( error.contains( "step 1" ) );
-        // A file keeps the step, reads the delay as before and warns about it.
+        // A file keeps the step, reads the delay as 0 and warns about it (#323).
         QStringList warnings;
         fileDecodedStep( step, &warnings );
         CHECK( warnings.join( ' ' ).contains( "delay_ms" ) );
+        // A step kept as it was read (here for a property this CILogg does not know) is written
+        // back unchanged, its bad delay included (#323); once the delay is set, the new one is.
+        auto keptStep = step;
+        keptStep.insert( "future_option", 1 );
+        const auto parsed = ActionsConfigParser().parseJson( round7ActionsFile( keptStep ) );
+        REQUIRE( parsed.responses.size() == 1 );
+        REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+        CHECK( parsed.responses.front().response.steps.front().delayMs == 0 );
+        REQUIRE_FALSE( parsed.responses.front().response.steps.front().process.source.isEmpty() );
+        auto loaded = parsed.responses.front();
+        const auto written = [ &loaded ] {
+            return responseDefinitionToVariantMap( loaded )
+                .value( "response" )
+                .toMap()
+                .value( "steps" )
+                .toList()
+                .front()
+                .toMap()
+                .value( "delay_ms" );
+        };
+        CHECK( QJsonValue::fromVariant( written() ) == QJsonValue::fromVariant( delay ) );
+        loaded.response.steps.front().delayMs = 40;
+        CHECK( written().toInt() == 40 );
     }
     {
         auto step = base;
@@ -1699,7 +1722,36 @@ TEST_CASE( "An action or inline step's delay_ms is read by one strict reader fro
             CHECK_FALSE( parsed.warnings.join( ' ' ).contains( "delay_ms" ) );
         }
     }
+    // A step of an unknown kind keeps its delay as written, with no delay warning (#322).
+    {
+        const QVariantMap future{ { "kind", "confirm" }, { "delay_ms", "soon" } };
+        const auto parsed = ActionsConfigParser().parseJson( round7ActionsFile( future ) );
+        REQUIRE( parsed.responses.size() == 1 );
+        REQUIRE( parsed.responses.front().response.steps.size() == 1 );
+        CHECK( parsed.responses.front().response.steps.front().unknownSource.value( "delay_ms" )
+               == QVariant( "soon" ) );
+        CHECK_FALSE( parsed.warnings.join( ' ' ).contains( "Invalid delay_ms" ) );
+    }
+    // Every number type a caller may hand a map (Python ints arrive as qlonglong) reads the same.
+    for ( const auto& delay : QVariantList{ QVariant( qlonglong( 250 ) ), QVariant( uint( 250 ) ),
+                                            QVariant( 250.0f ) } ) {
+        auto step = actionStep;
+        step.insert( "delay_ms", delay );
+        QString error;
+        const auto fromMap = responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+        CHECK_FALSE( error.contains( "delay_ms" ) );
+        REQUIRE( fromMap.response.steps.size() == 1 );
+        CHECK( fromMap.response.steps.front().delayMs == 250 );
+    }
     // No delay at all is 0, with no word.
+    {
+        QString error;
+        const auto fromMap
+            = responseDefinitionFromVariantMap( round7ResponseMap( actionStep ), &error );
+        CHECK_FALSE( error.contains( "delay_ms" ) );
+        REQUIRE( fromMap.response.steps.size() == 1 );
+        CHECK( fromMap.response.steps.front().delayMs == 0 );
+    }
     int delay = -1;
     CHECK( readResponseStepDelay( QJsonValue( QJsonValue::Undefined ), &delay ) );
     CHECK( delay == 0 );
