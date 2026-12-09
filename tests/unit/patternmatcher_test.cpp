@@ -19,6 +19,7 @@
 
 #include <catch2/catch.hpp>
 
+#include "booleanparser.h"
 #include "hsregularexpression.h"
 #include "regularexpression.h"
 
@@ -46,8 +47,12 @@ SCENARIO( "Pattern matcher in boolean mode", "[patternmatcher]" )
     {
         RegularExpression expression( RegularExpressionPattern(
             "(\"not_match\" | \"match\") & !(\"pattern\")", false, false, true, false ) );
+        REQUIRE( expression.isValid() );
         const auto matcher = expression.createMatcher();
         REQUIRE_FALSE( matcher->hasMatch( matchLine ) );
+        // And it matches a line without the negated part (#341), so the check above is not
+        // passed by an expression that matches nothing.
+        REQUIRE( matcher->hasMatch( "\"This\" is matching text" ) );
     }
 
     WHEN( "Using pattern with escaped quotes" )
@@ -116,6 +121,69 @@ SCENARIO( "Boolean combinations still work with multi-pattern matching", "[patte
             REQUIRE_FALSE( matcher->hasMatch( lineNot ) );      // none
         }
     }
+}
+
+SCENARIO( "Boolean negation with ! or a bare not matches, combined with & and | (#341)",
+          "[patternmatcher]" )
+{
+    // exprtk has no ! and takes not only as not(x): "socket" & !"peer" compiled as a Hyperscan
+    // combination, reported itself valid, and matched no line at all.
+    struct Case {
+        const char* expression;
+        const char* line;
+        bool matches;
+    };
+    const Case cases[] = {
+        { R"("socket" & !"peer")", "socket 3 closed", true },
+        { R"("socket" & !"peer")", "socket 3 peer reset", false },
+        { R"("socket" & !"peer")", "nothing here", false },
+        { R"(!"peer" & "socket")", "socket 3 closed", true },
+        { R"("socket" and not "peer")", "socket 3 closed", true },
+        { R"("socket" and not "peer")", "socket 3 peer reset", false },
+        { R"("socket" & not("peer"))", "socket 3 closed", true },
+        { R"("socket" & not("peer"))", "socket 3 peer reset", false },
+        { R"("socket" & !("peer" | "reset"))", "socket 3 closed", true },
+        { R"("socket" & !("peer" | "reset"))", "socket 3 reset", false },
+        { R"(!"peer" | "reset")", "socket 3 closed", true },
+        { R"(!"peer" | "reset")", "peer reset", true },
+        { R"(!"peer" | "reset")", "peer gone", false },
+        { R"(!!"socket" & "closed")", "socket 3 closed", true },
+        { R"(!!"socket" & "closed")", "port 3 closed", false },
+        { R"(!"peer")", "socket 3 closed", true },
+        { R"(!"peer")", "peer gone", false },
+        { R"(("not_match" | "match") & !("pattern"))", R"("This" is matching pattern)", false },
+        { R"(("not_match" | "match") & !("pattern"))", R"("This" is matching text)", true },
+    };
+    for ( const auto& c : cases ) {
+        INFO( c.expression << " on " << c.line );
+        const RegularExpression expression(
+            RegularExpressionPattern( c.expression, false, false, true, false ) );
+        INFO( expression.errorString().toStdString() );
+        REQUIRE( expression.isValid() );
+        CHECK( expression.createMatcher()->hasMatch( c.line ) == c.matches );
+    }
+}
+
+SCENARIO( "A Boolean expression the evaluator cannot compile is invalid, even with a Hyperscan "
+          "combination (#341)",
+          "[patternmatcher]" )
+{
+    // A negation with nothing to negate: the search says so instead of matching no line.
+    const RegularExpression expression(
+        RegularExpressionPattern( R"("socket" & !)", false, false, true, false ) );
+    CHECK_FALSE( expression.isValid() );
+    CHECK_FALSE( expression.errorString().isEmpty() );
+}
+
+TEST_CASE( "Each negation is written as exprtk's not(...) (#341)", "[patternmatcher]" )
+{
+    CHECK( booleanExpressionForEvaluator( "p_0 & !p_1" ) == "p_0 & not(p_1)" );
+    CHECK( booleanExpressionForEvaluator( "not p_0 and p_1" ) == "not(p_0) and p_1" );
+    CHECK( booleanExpressionForEvaluator( "!(p_0 | p_1)&p_2" ) == "not((p_0 | p_1)) & p_2" );
+    CHECK( booleanExpressionForEvaluator( "not(p_0)" ) == "not((p_0))" );
+    CHECK( booleanExpressionForEvaluator( "!!p_0" ) == "not(not(p_0))" );
+    CHECK( booleanExpressionForEvaluator( "p_0 nand p_1" ) == "p_0 nand p_1" );
+    CHECK( booleanExpressionForEvaluator( "p_0 & !" ) == "p_0 & !" );
 }
 
 SCENARIO( "Pattern matcher splits top level alternation", "[patternmatcher]" )
