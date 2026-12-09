@@ -197,8 +197,31 @@ TEST_CASE( "xor, nand, nor and xnor reach the evaluator as and, or and not (#356
            == "not(((p_0 or p_1) and not((p_0 and p_1))))" );
     // exprtk's grouping: and binds tighter than xor.
     CHECK( booleanExpressionForEvaluator( "p_0 and p_1 xor p_2" )
-           == "(((p_0 and p_1) or p_2) and not(((p_0 and p_1) and p_2)))" );
+           == "(((p_0 and p_1) or p_2) and not((p_0 and p_1 and p_2)))" );
+    // A run of one operator stays flat, so a long chain does not nest once per term.
+    CHECK( booleanExpressionForEvaluator( "p_0 or p_1 | p_2 or p_3" )
+           == "(p_0 or p_1 or p_2 or p_3)" );
     CHECK( booleanExpressionForEvaluator( "p_0 xor" ) == "p_0 xor" );
+    // Nesting past the writer's limit is left as typed, for exprtk to accept or refuse.
+    const std::string deep = std::string( 150, '(' ) + "p_0" + std::string( 150, ')' );
+    CHECK( booleanExpressionWithAndOrNot( deep ).empty() );
+}
+
+SCENARIO( "A long flat or chain still compiles (#356)", "[patternmatcher]" )
+{
+    // One pair of parentheses per term would nest 200 deep, past exprtk's stack-depth limit.
+    QString search;
+    for ( int term = 0; term < 200; ++term ) {
+        const auto separator = term == 0 ? QString() : QStringLiteral( " or " );
+        search += QStringLiteral( "%1\"t%2x\"" ).arg( separator ).arg( term );
+    }
+    const RegularExpression expression(
+        RegularExpressionPattern( search, false, false, true, false ) );
+    INFO( expression.errorString().toStdString() );
+    REQUIRE( expression.isValid() );
+    const auto matcher = expression.createMatcher();
+    CHECK( matcher->hasMatch( "line with t199x" ) );
+    CHECK_FALSE( matcher->hasMatch( "line with t200x" ) );
 }
 
 SCENARIO( "Chained and mixed xor, nand, nor and xnor searches compile and match (#356)",
@@ -267,10 +290,12 @@ TEST_CASE( "Boolean operators become a Hyperscan combination with exprtk's group
     // exprtk binds and, & and nand tighter than or, |, nor, xor and xnor, left to right.
     CHECK( combinationOf( R"("a" and "b" or "c")" ) == "((0&1)|2)" );
     CHECK( combinationOf( R"("a" or "b" and "c")" ) == "(0|(1&2))" );
-    CHECK( combinationOf( R"("a" & "b" xor "c")" ) == "(((0&1)|2)&(!((0&1)&2)))" );
+    // A run of one operator stays flat (#356): (0&1)&2 is written 0&1&2.
+    CHECK( combinationOf( R"("a" & "b" xor "c")" ) == "(((0&1)|2)&(!(0&1&2)))" );
+    CHECK( combinationOf( R"("a" | "b" | "c" | "d")" ) == "(0|1|2|3)" );
     // A grouped xor chain.
     CHECK( combinationOf( R"(("a" xor "b") xor "c")" )
-           == "((((0|1)&(!(0&1)))|2)&(!(((0|1)&(!(0&1)))&2)))" );
+           == "((((0|1)&(!(0&1)))|2)&(!((0|1)&(!(0&1))&2)))" );
     CHECK( combinationOf( R"(!"a" & ("b" | not "c"))" ) == "((!0)&(1|(!2)))" );
     CHECK( combinationOf( R"(not("a") and "b")" ) == "((!0)&1)" );
     // Every negation sits in its own parentheses: Hyperscan misreads two ! in a row.
