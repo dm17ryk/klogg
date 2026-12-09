@@ -191,7 +191,8 @@ int MessageReassembler::frame( const FlowKey& key, Flow& flow, int budget,
                 ++emitted;
                 break;
             }
-            if ( left() + verdict.bytes > limits_.maxMessageBytes ) {
+            // Compared without adding, so no framer answer can overflow.
+            if ( verdict.bytes > limits_.maxMessageBytes - left() ) {
                 publish( key, MessageStatus::Limited, QStringLiteral( "message_limit" ),
                          take( left() ), -1, out );
                 ++emitted;
@@ -246,16 +247,13 @@ bool MessageReassembler::end( Flows::iterator flow, const QString& reason, int& 
     return drainClosing( budget, out );
 }
 
-bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, int& budget,
+void MessageReassembler::admitGeneration( const ExtractedFragment& fragment, int& budget,
                                           FeedResult& result )
 {
-    auto latest = latestGeneration_.find( fragment.sourceId );
-    if ( latest != latestGeneration_.end() && fragment.generation < latest->second ) {
-        result.reason = QStringLiteral( "stale_generation" );
-        return false;
-    }
-    if ( latest != latestGeneration_.end() && fragment.generation == latest->second )
-        return true;
+    // feed() has refused a stale generation already, before anything changed.
+    const auto latest = latestGeneration_.find( fragment.sourceId );
+    if ( latest != latestGeneration_.end() && fragment.generation <= latest->second )
+        return;
     latestGeneration_[ fragment.sourceId ] = fragment.generation;
     // A rewritten source starts over: its older generations' flows can never continue.
     for ( auto flow = flows_.begin(); flow != flows_.end(); ) {
@@ -268,7 +266,12 @@ bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, int
         end( flow, QStringLiteral( "source_rewritten" ), budget, result.messages );
         flow = next;
     }
-    return true;
+}
+
+bool MessageReassembler::isStale( const ExtractedFragment& fragment ) const
+{
+    const auto latest = latestGeneration_.find( fragment.sourceId );
+    return latest != latestGeneration_.end() && fragment.generation < latest->second;
 }
 
 FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QString& endpoint )
@@ -278,8 +281,21 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
                        fragment.profileRevision };
     // A provisional record can still change, so nothing it says (not even that it is unreadable)
     // may touch a flow.
+    // Refusals that change nothing come first, before any deferred message is let out.
     if ( fragment.provisional ) {
         result.reason = QStringLiteral( "provisional_record" );
+        return result;
+    }
+    if ( isStale( fragment ) ) {
+        result.reason = QStringLiteral( "stale_generation" );
+        result.deferred = !closing_.empty();
+        return result;
+    }
+    // Every payload byte must say where it came from, or the flow's offsets would drift.
+    if ( fragment.status == FragmentStatus::Payload
+         && static_cast<size_t>( fragment.bytes.size() ) != fragment.origins.size() ) {
+        result.reason = QStringLiteral( "unmapped_bytes" );
+        result.deferred = !closing_.empty();
         return result;
     }
     // One budget covers all framing this call does: frames left over from flows that ended in
@@ -292,8 +308,7 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
         return std::move( result );
     };
     drainClosing( budget, result.messages );
-    if ( !admitGeneration( fragment, budget, result ) )
-        return finishResult();
+    admitGeneration( fragment, budget, result );
     switch ( fragment.status ) {
     case FragmentStatus::Excluded:
         result.accepted = true;
@@ -318,6 +333,17 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
         return finishResult();
     }
     auto flow = flows_.find( key );
+    const qint64 added = fragment.bytes.size();
+    const qint64 flowPending = flow != flows_.end() ? flow->second.pending.size() : 0;
+    // Whether this fragment may push a pending limit over, which publishes one Limited message.
+    const bool mayCut = flowPending + added > limits_.maxPendingBytesPerFlow
+                        || pendingBytes_ + added > limits_.maxPendingBytesTotal;
+    if ( mayCut && budget == 0 ) {
+        // No message is left in this feed's budget for the cut: refused, to be fed again.
+        result.reason = QStringLiteral( "message_count_limit" );
+        result.deferred = true;
+        return finishResult();
+    }
     if ( flow == flows_.end() ) {
         if ( flowCount() >= limits_.maxFlows ) {
             result.reason = QStringLiteral( "flow_limit" );
@@ -326,25 +352,28 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
         flow = flows_.emplace( key, Flow{} ).first;
     }
     flow->second.pending.append( fragment.bytes, fragment.origins );
-    pendingBytes_ += fragment.bytes.size();
+    pendingBytes_ += added;
     result.accepted = true;
 
-    // While older flows still have frames to close, this flow waits: its frames come after theirs.
-    const int framed = closing_.empty() ? frame( key, flow->second, budget, result.messages ) : 0;
+    // While older flows still have frames to close, this flow waits: its frames come after theirs
+    // (closing flows are left only when the budget is spent). One message is kept for a cut.
+    const int framingBudget = mayCut ? budget - 1 : budget;
+    const int framed
+        = closing_.empty() ? frame( key, flow->second, framingBudget, result.messages ) : 0;
     auto& pending = flow->second.pending;
     if ( pending.size() > limits_.maxPendingBytesPerFlow
          || pendingBytes_ > limits_.maxPendingBytesTotal ) {
         const auto reason = pending.size() > limits_.maxPendingBytesPerFlow
                                 ? QStringLiteral( "pending_limit" )
                                 : QStringLiteral( "total_pending_limit" );
-        auto cut = pending;
-        publish( key, MessageStatus::Limited, reason, std::move( cut ), -1, result.messages );
-        erase( flow );
+        pendingBytes_ -= pending.size();
+        publish( key, MessageStatus::Limited, reason, std::move( pending ), -1, result.messages );
+        flows_.erase( flow );
         return finishResult();
     }
     if ( pending.isEmpty() )
         erase( flow );
-    else if ( !closing_.empty() || framed >= budget )
+    else if ( !closing_.empty() || framed >= framingBudget )
         result.deferred = true;
     return finishResult();
 }

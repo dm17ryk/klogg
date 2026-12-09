@@ -143,8 +143,11 @@ struct FeedResult {
     // nothing). A refused fragment's bytes are in no message.
     bool accepted = false;
     // Why it was refused (provisional_record, not_in_stream, unreadable_record, stale_generation,
-    // flow_limit), or,
-    // when accepted, excluded or message_count_limit (more frames wait for the next feed).
+    // unmapped_bytes: a payload whose origins do not match its bytes one to one, flow_limit, or
+    // message_count_limit: the budget was spent and the fragment could push a pending limit over,
+    // so it must be fed again), or, when accepted, excluded or message_count_limit (more frames
+    // wait for a later feed). Provisional, stale and unmapped fragments change nothing and publish
+    // nothing.
     QString reason;
     // Whether the per-feed message budget ran out with frames still to publish, accepted or not.
     // An ended flow's frames come out first on any later feed(); an open flow's on its next
@@ -159,8 +162,9 @@ class MessageReassembler {
     MessageReassembler( std::shared_ptr<const MessageFramer> framer, ReassemblyLimits limits );
 
     // Feeds one fragment for the device or channel `endpoint` (empty when unidentified). It
-    // publishes at most maxMessagesPerFeed messages in all, including the frames of flows it ends;
-    // the rest is deferred (FeedResult::deferred), oldest flow first.
+    // publishes at most maxMessagesPerFeed messages in all: the frames and incomplete rests of
+    // flows it ends, its own flow's frames, and a pending-limit cut; the rest is deferred
+    // (FeedResult::deferred), oldest flow first.
     // A provisional record is refused: feed it again once it is complete. An unreadable record
     // (malformed, too long) is refused and interrupts its flow, which is now missing its bytes.
     // A fragment of a newer source generation, whatever its status, ends the flows of every older
@@ -207,8 +211,10 @@ class MessageReassembler {
     // Ends `flow` with `reason`: it joins the closing flows, which drain within `budget`.
     bool end( Flows::iterator flow, const QString& reason, int& budget,
               std::vector<AssembledMessage>& out );
-    // Refuses a fragment of a stale generation; a newer generation ends its source's older flows.
-    bool admitGeneration( const ExtractedFragment& fragment, int& budget, FeedResult& result );
+    // Whether the fragment is older than the newest generation seen for its source.
+    bool isStale( const ExtractedFragment& fragment ) const;
+    // Records a newer generation and ends its source's older flows within `budget`.
+    void admitGeneration( const ExtractedFragment& fragment, int& budget, FeedResult& result );
     static void publish( const FlowKey& key, MessageStatus status, const QString& reason,
                          MappedBytes content, qint64 missing, std::vector<AssembledMessage>& out );
     Flows::iterator erase( Flows::iterator flow );

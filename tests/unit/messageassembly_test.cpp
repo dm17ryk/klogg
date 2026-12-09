@@ -9,6 +9,8 @@
 
 #include <catch2/catch.hpp>
 
+#include <limits>
+
 using namespace cilogg::logformat;
 
 namespace {
@@ -983,6 +985,129 @@ TEST_CASE( "MD02 assembly is bounded and never invents bytes or completeness",
         CHECK( rest[ 0 ].status == MessageStatus::Complete );
         CHECK( rest[ 0 ].flow.endpoint == QStringLiteral( "dev1" ) );
         CHECK( paced.pendingBytes() == 0 );
+    }
+
+    SECTION( "a pending-limit cut counts against the budget" )
+    {
+        ReassemblyLimits tight;
+        tight.maxMessagesPerFeed = 2;
+        tight.maxMessageBytes = 100;
+        tight.maxPendingBytesPerFlow = 100;
+        tight.maxPendingBytesTotal = 100;
+        auto paced = reassembler( tight );
+        const auto five = frame + frame + frame + frame + frame;
+        const auto cut = feedHex( paced, hexRecord( 0, five ) );
+        CHECK( cut.accepted );
+        // One frame, then the cut of the rest: two messages, never three.
+        REQUIRE( cut.messages.size() == 2u );
+        CHECK( cut.messages[ 0 ].status == MessageStatus::Complete );
+        CHECK( cut.messages[ 1 ].status == MessageStatus::Limited );
+        CHECK( cut.messages[ 1 ].reason == QStringLiteral( "pending_limit" ) );
+        CHECK( cut.messages[ 1 ].content.size() == 4 * 99 );
+        CHECK( paced.pendingBytes() == 0 );
+    }
+
+    SECTION( "a fragment that could need a cut waits when the budget is spent" )
+    {
+        ReassemblyLimits tight;
+        tight.maxMessagesPerFeed = 2;
+        tight.maxMessageBytes = 100;
+        tight.maxPendingBytesPerFlow = 100;
+        tight.maxPendingBytesTotal = 300;
+        auto paced = reassembler( tight );
+        // Four partial flows end in one rewrite: two messages now, two deferred.
+        const auto source = QUuid::createUuid();
+        const auto feedSourced = [ & ]( quint64 line, const QByteArray& bytes, quint64 generation,
+                                        const QString& endpoint ) {
+            return paced.feed(
+                extractFragment( sourcedRecord( line, hexText( bytes ), source, generation ),
+                                 hexProfile() ),
+                endpoint );
+        };
+        for ( const auto* endpoint : { "dev1", "dev2", "dev3", "dev4" } )
+            feedSourced( 0, frame.left( 40 ), 1, QString::fromLatin1( endpoint ) );
+        const auto rewritten = feedSourced( 1, frame.left( 10 ), 2, QStringLiteral( "dev1" ) );
+        CHECK( rewritten.messages.size() == 2u );
+        CHECK( rewritten.deferred );
+        // The budget is spent on the other two ended flows, and 101 bytes could need a cut:
+        // refused.
+        const auto big = frame + QByteArrayLiteral( "TE" );
+        const auto refused = feedSourced( 2, big, 2, QStringLiteral( "dev2" ) );
+        REQUIRE( refused.messages.size() == 2u );
+        CHECK( refused.messages[ 0 ].status == MessageStatus::Incomplete );
+        CHECK( refused.messages[ 1 ].status == MessageStatus::Incomplete );
+        CHECK_FALSE( refused.accepted );
+        CHECK( refused.reason == QStringLiteral( "message_count_limit" ) );
+        CHECK( refused.deferred );
+        // Fed again, it is taken: one frame, and its partial rest waits.
+        const auto again = feedSourced( 2, big, 2, QStringLiteral( "dev2" ) );
+        CHECK( again.accepted );
+        REQUIRE( again.messages.size() == 1u );
+        CHECK( again.messages[ 0 ].status == MessageStatus::Complete );
+        CHECK( paced.pendingBytes() == 10 + 2 );
+    }
+
+    SECTION( "a stale fragment lets out no deferred message" )
+    {
+        ReassemblyLimits tight;
+        tight.maxMessagesPerFeed = 1;
+        auto paced = reassembler( tight );
+        const auto source = QUuid::createUuid();
+        const auto feedSourced = [ & ]( quint64 line, const QByteArray& bytes, quint64 generation,
+                                        const QString& endpoint ) {
+            return paced.feed(
+                extractFragment( sourcedRecord( line, hexText( bytes ), source, generation ),
+                                 hexProfile() ),
+                endpoint );
+        };
+        for ( const auto* endpoint : { "dev1", "dev2", "dev3" } )
+            feedSourced( 0, frame.left( 40 ), 1, QString::fromLatin1( endpoint ) );
+        const auto rewritten = feedSourced( 1, frame.left( 10 ), 2, QStringLiteral( "dev1" ) );
+        REQUIRE( rewritten.messages.size() == 1u );
+        CHECK( rewritten.deferred );
+        const auto stale = feedSourced( 2, frame, 1, QStringLiteral( "dev2" ) );
+        CHECK_FALSE( stale.accepted );
+        CHECK( stale.reason == QStringLiteral( "stale_generation" ) );
+        CHECK( stale.messages.empty() );
+        CHECK( stale.deferred );
+        CHECK( paced.flowCount() == 3 );
+        // The deferred messages come out unchanged on the next real feed.
+        const auto next = feedSourced( 3, frame.mid( 10 ), 2, QStringLiteral( "dev1" ) );
+        REQUIRE( next.messages.size() == 1u );
+        CHECK( next.messages[ 0 ].reason == QStringLiteral( "source_rewritten" ) );
+    }
+
+    SECTION( "a payload whose origins do not match its bytes is refused and changes nothing" )
+    {
+        auto assembler = reassembler();
+        feedHex( assembler, hexRecord( 0, frame.left( 30 ) ) );
+        auto fragment = extractFragment( hexRecord( 1, frame.mid( 30 ) ), hexProfile() );
+        REQUIRE( fragment.status == FragmentStatus::Payload );
+        fragment.origins.pop_back();
+        const auto refused = assembler.feed( fragment );
+        CHECK_FALSE( refused.accepted );
+        CHECK( refused.reason == QStringLiteral( "unmapped_bytes" ) );
+        CHECK( refused.messages.empty() );
+        CHECK( assembler.pendingBytes() == 30 );
+        // The whole fragment still completes the frame.
+        const auto done = feedHex( assembler, hexRecord( 1, frame.mid( 30 ) ) );
+        REQUIRE( done.messages.size() == 1u );
+        CHECK( done.messages[ 0 ].status == MessageStatus::Complete );
+        CHECK( done.messages[ 0 ].content.origins().size() == static_cast<size_t>( frame.size() ) );
+    }
+
+    SECTION( "a framer asking for an enormous rest cannot overflow the message limit" )
+    {
+        MessageReassembler assembler(
+            std::make_shared<FixedVerdictFramer>(
+                FrameVerdict::needMore( std::numeric_limits<qint64>::max() ) ),
+            ReassemblyLimits{} );
+        const auto result = assembler.feed(
+            extractFragment( hexRecord( 0, QByteArrayLiteral( "abc" ) ), hexProfile() ) );
+        REQUIRE( result.messages.size() == 1u );
+        CHECK( result.messages[ 0 ].status == MessageStatus::Limited );
+        CHECK( result.messages[ 0 ].reason == QStringLiteral( "message_limit" ) );
+        CHECK( assembler.pendingBytes() == 0 );
     }
 
     SECTION( "limits are validated" )
