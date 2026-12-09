@@ -418,13 +418,13 @@ std::map<QString, QVariantList> PluginMenuRegistry::shortcutReport() const
 }
 
 PluginMenus::PluginMenus( QWidget* window, cp::PluginManager* manager, PluginViewHost* views,
-                          ActionRunner runAction, ContextProvider currentContext )
+                          ActionRunner runAction, ContextProvider contextProvider )
     : QObject( window )
     , window_( window )
     , manager_( manager )
     , views_( views )
     , runAction_( std::move( runAction ) )
-    , currentContext_( std::move( currentContext ) )
+    , currentContext_( std::move( contextProvider ) )
 {
     PluginMenuRegistry::instance().attach( manager );
 }

@@ -64,6 +64,8 @@ private:
     QMenu* dropDown( QWidget* parent, const QString& pluginId, const QString& menuId,
                      const QString& objectName );
     void removeToolbar( const QString& key );
+    // Keeps one toolbar's area and visibility (manager_->setKeptViewState).
+    void saveToolbar( const Toolbar& toolbar );
     void removeStatus( const QString& key );
     PluginTooltips* tooltips( const QString& pluginId );
 

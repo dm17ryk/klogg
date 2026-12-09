@@ -1939,8 +1939,8 @@ open, E17g1 decided as follows.
   (`menu/update` refuses them), and toolbar and item ids may not either. The `status` location
   belongs to the status items: a menu a plugin declares there still loads (an older host ignored
   the unknown location) but is never shown, triggered or given shortcuts.
-- **Items.** A toolbar item takes `text`, `icon` (at least one of them), `tooltip` (128
-  characters for text and tooltip), `enabled`, `visible`, `checkable`, `checked`, `group` and
+- **Items.** A toolbar item takes `text` (at most 128 characters), `icon` (at least one of the
+  two), `tooltip` (plain text, at most 4,096 characters as for menu entries), `enabled`, `visible`, `checkable`, `checked`, `group` and
   `shortcut`, and exactly one of `action` (with `arguments`), `view`, `event` and `menu`. `menu`
   names a menu of the plugin with location `toolbar` (the menu location reserved for this): the
   button opens it as a drop-down, rebuilt each time it opens, and has no check mark or shortcut.
@@ -1952,7 +1952,8 @@ open, E17g1 decided as follows.
   tooltip tone) and `visible`, and at most one of `action`, `view`, `event` and `menu`. An item
   without one is a label: clicking it does nothing, and `trigger_plugin_menu` refuses it. Items
   are auto-raise tool buttons (`pluginStatusItem_<plugin>_<item>`); `align: right` puts them with
-  the permanent widgets. They have no `enabled` and no check mark.
+  the permanent widgets. They have no check mark, and a declared `enabled` is ignored. An item
+  whose text is empty and whose icon cannot be shown shows its title instead of going blank.
 - **Run-time changes.** `toolbar/update` `{toolbar_id, items: [{id, set}]}` takes `text`
   (non-empty), `icon`, `tooltip`, `visible`, `enabled` and `checked` (checkable items only);
   `status/update` `{id, set}` takes `text`, `icon`, `tone`, `tooltip` and `visible`. Texts are

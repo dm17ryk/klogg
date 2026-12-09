@@ -199,8 +199,9 @@ void PluginWindowItems::buildToolbar( const cp::PluginManager::MenuSource& plugi
 {
     const auto toolbarId = definition.value( "toolbar_id" ).toString();
     const auto menuId = definition.value( "id" ).toString();
-    auto* bar = new QToolBar( PluginMenus::menuText( definition.value( "title" ).toString( plugin.name ) ),
-                              window_ );
+    const auto declaredTitle = definition.value( "title" ).toString();
+    auto* bar = new QToolBar(
+        PluginMenus::menuText( declaredTitle.isEmpty() ? plugin.name : declaredTitle ), window_ );
     bar->setObjectName( toolbarObjectName( plugin.id, toolbarId ) );
     bar->setMovable( true );
     bar->toggleViewAction()->setObjectName( bar->objectName() + QStringLiteral( "_toggle" ) );
@@ -331,8 +332,10 @@ void PluginWindowItems::applyState( const QString& pluginId )
             const auto image = icon( state );
             action->setText( PluginMenus::menuText( text.isEmpty() ? title : text ) );
             action->setIcon( image );
+            // Plugin text is never rich text (as in menus and views).
             action->setToolTip( usable( *plugin, state )
-                                    ? state.value( "tooltip" ).toString( title )
+                                    ? pluginview::plainToolTip(
+                                          state.value( "tooltip" ).toString( title ) )
                                     : tr( "This plugin needs a newer SDK" ) );
             action->setEnabled( state.value( "enabled" ).toBool( true ) && usable( *plugin, state ) );
             action->setVisible( state.value( "visible" ).toBool( true ) );
@@ -349,19 +352,29 @@ void PluginWindowItems::applyState( const QString& pluginId )
         }
         const auto state = registry.entryState( pluginId, status.definition.value( "id" ).toString(),
                                                 status.declared );
-        const auto text = state.value( "text" ).toString();
         const auto image = icon( state );
+        auto text = state.value( "text" ).toString();
+        if ( text.isEmpty() && image.isNull() ) {
+            // Never a blank button: an empty text whose icon cannot be shown shows the title.
+            text = state.value( "title" ).toString();
+        }
         status.button->setText( PluginMenus::menuText( text ) );
         status.button->setIcon( image );
-        status.button->setToolTip( state.value( "tooltip" ).toString() );
+        status.button->setToolTip( pluginview::plainToolTip( state.value( "tooltip" ).toString() ) );
         status.button->setAccessibleName( text.isEmpty() ? state.value( "title" ).toString() : text );
-        status.button->setEnabled( state.value( "enabled" ).toBool( true ) && usable( *plugin, state ) );
+        // Status items have no `enabled` (design 30); only a missing ui/command disables one.
+        status.button->setEnabled( usable( *plugin, state ) );
         status.button->setVisible( state.value( "visible" ).toBool( true ) );
-        const auto color = pluginview::toneColor( state.value( "tone" ).toString() );
-        status.button->setStyleSheet( color.isValid()
-                                          ? QStringLiteral( "QToolButton { color: %1; }" ).arg( color.name() )
-                                          : QString{} );
-        status.button->setProperty( "ciloggTone", state.value( "tone" ).toString() );
+        const auto tone = state.value( "tone" ).toString();
+        // Restyle only when the tone changes: a style sheet re-polishes the status bar.
+        if ( status.button->property( "ciloggTone" ).toString() != tone
+             || !status.button->property( "ciloggTone" ).isValid() ) {
+            const auto color = pluginview::toneColor( tone );
+            status.button->setStyleSheet(
+                color.isValid() ? QStringLiteral( "QToolButton { color: %1; }" ).arg( color.name() )
+                                : QString{} );
+            status.button->setProperty( "ciloggTone", tone );
+        }
         setButtonStyle( status.button, !text.isEmpty(), !image.isNull() );
     }
 }
@@ -395,6 +408,9 @@ void PluginWindowItems::removeToolbar( const QString& key )
         return;
     }
     if ( it->second.bar ) {
+        // Keep the user's placement for when the toolbar is built again (a plugin update,
+        // a restart, a hidden location shown again), not only when the window closes.
+        saveToolbar( it->second );
         if ( window_ ) {
             window_->removeToolBar( it->second.bar );
         }
@@ -424,14 +440,22 @@ void PluginWindowItems::saveToolbars()
         return;
     }
     for ( const auto& [ key, toolbar ] : toolbars_ ) {
-        if ( !toolbar.bar ) {
-            continue;
-        }
-        // isHidden(): hidden by the user, not because the window closes.
-        manager_->setKeptViewState( toolbar.pluginId, toolbar.definition.value( "id" ).toString(),
-                                    { { "area", static_cast<int>( window_->toolBarArea( toolbar.bar ) ) },
-                                      { "visible", !toolbar.bar->isHidden() } } );
+        saveToolbar( toolbar );
     }
+}
+
+void PluginWindowItems::saveToolbar( const Toolbar& toolbar )
+{
+    if ( !manager_ || !window_ || !toolbar.bar ) {
+        return;
+    }
+    // Hidden only when hidden explicitly (by the user or a kept state), not because the window
+    // was never shown or is closing.
+    const bool hidden = toolbar.bar->isHidden()
+                        && toolbar.bar->testAttribute( Qt::WA_WState_ExplicitShowHide );
+    manager_->setKeptViewState( toolbar.pluginId, toolbar.definition.value( "id" ).toString(),
+                                { { "area", static_cast<int>( window_->toolBarArea( toolbar.bar ) ) },
+                                  { "visible", !hidden } } );
 }
 
 void PluginWindowItems::resolveStatusTooltip( const QString& pluginId, const QString& itemId,
@@ -463,13 +487,14 @@ PluginTooltips* PluginWindowItems::tooltips( const QString& pluginId )
     const auto directory = plugin ? plugin->directory : QString{};
     PluginViewQueries queries;
     queries.resolveTooltip = [ owner = QPointer<PluginWindowItems>( this ), pluginId ](
-                                 const QJsonObject& params, int timeoutMs, bool,
+                                 const QJsonObject& params, int timeoutMs, bool hover,
                                  std::function<void( bool, const QJsonObject& )> done ) {
         if ( !owner || !owner->manager_ ) {
             return QString{};
         }
         // A status item's tooltip (design 13.2): the item, the window and its focused tab. One
-        // query per window at a time (design 18).
+        // hover query per window at a time (design 18); get_plugin_tooltip-style reads have their
+        // own key, so a hover never cancels them (design 5.2).
         QJsonObject full{ { "status_item_id", params.value( "element_id" ).toString() },
                           { "window_id", owner->windowId_ } };
         if ( owner->menus_ ) {
@@ -478,11 +503,13 @@ PluginTooltips* PluginWindowItems::tooltips( const QString& pluginId )
         }
         return owner->manager_->query(
             pluginId, QStringLiteral( "tooltip/resolve" ), full, timeoutMs,
-            QStringLiteral( "status-tooltip:" ) + owner->windowId_,
+            ( hover ? QStringLiteral( "status-tooltip:" ) : QStringLiteral( "status-tooltip-read:" ) )
+                + owner->windowId_,
             QStringLiteral( "status:" ) + owner->windowId_,
             [ answered = std::move( done ) ]( const cp::PluginQueries::Outcome& outcome ) {
-                using Status = cp::PluginQueries::Status;
-                answered( outcome.status == Status::Answered || outcome.status == Status::Nothing,
+                using QueryStatus = cp::PluginQueries::Status;
+                answered( outcome.status == QueryStatus::Answered
+                              || outcome.status == QueryStatus::Nothing,
                           outcome.result.toObject() );
             } );
     };

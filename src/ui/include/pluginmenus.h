@@ -160,7 +160,7 @@ public:
     using ContextProvider = std::function<PluginMenuContext( const QString& location )>;
 
     PluginMenus( QWidget* window, cilogg::plugins::PluginManager* manager, PluginViewHost* views,
-                 ActionRunner runAction, ContextProvider currentContext );
+                 ActionRunner runAction, ContextProvider contextProvider );
 
     // Adds this location's plugin entries to `menu`, before `before` (or at the end): one section
     // after a separator, plugins in name order, at most 8 top-level entries per plugin before

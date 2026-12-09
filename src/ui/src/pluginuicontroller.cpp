@@ -405,6 +405,10 @@ PluginUiController::PluginUiController( MainWindow* window, cilogg::plugins::Plu
     } );
 }
 PluginUiController::~PluginUiController() = default;
+PluginWindowItems* PluginUiController::windowItems() const
+{
+    return windowItems_;
+}
 void PluginUiController::closeFile( const QString& path )
 {
     if ( manager_ ) {

@@ -76,7 +76,9 @@ QJsonObject e17gManifest( const QString& executable )
           QJsonArray{ item( "board", { { "text", "No board" }, { "align", "right" },
                                        { "event", true }, { "tooltip", "Board" },
                                        { "tooltip_provider", true } } ),
-                      item( "count", { { "text", "0 lines" } } ) } } };
+                      item( "count", { { "text", "0 lines" } } ),
+                      // No text and an icon that cannot be shown: the button shows its title.
+                      item( "blank", { { "icon", "image:none" }, { "tooltip", "<b>not bold</b>" } } ) } } };
 }
 
 QList<QJsonObject> commands( const QString& folder )
@@ -220,6 +222,11 @@ TEST_CASE( "E17g status items show in the status bar and status/update changes t
     REQUIRE( board->text() == "No board" );
     REQUIRE( count->text() == "0 lines" );
     REQUIRE( board->toolTip() == "Board" );
+    // Never a blank button, and a tooltip is plain text, not rich text.
+    auto* blank = fixture.status( "blank" );
+    REQUIRE( blank );
+    REQUIRE( blank->text() == "<b>not bold</b>" );
+    REQUIRE( blank->toolTip() == Qt::convertFromPlainText( "<b>not bold</b>", Qt::WhiteSpaceNormal ) );
     // A click sends ui/command with origin "status"; the plugin answers with status/update.
     QTest::mouseClick( board, Qt::LeftButton );
     REQUIRE( waitFor( [ & ] { return board->text() == "Clicked"; } ) );
@@ -276,7 +283,7 @@ TEST_CASE( "E17g get_plugin_menus and trigger_plugin_menu reach toolbars and sta
     list.pluginArguments = { { "location", "status" } };
     result = fixture.run( list );
     REQUIRE( result.ok() );
-    REQUIRE( result.payload.value( "entries" ).toList().size() == 2 );
+    REQUIRE( result.payload.value( "entries" ).toList().size() == 3 );
 
     CommanderRequest trigger;
     trigger.action = CommanderAction::TriggerPluginMenu;
@@ -312,4 +319,14 @@ TEST_CASE( "E17g hidden locations remove toolbars and status items; the toolbar 
                  .ok() );
     REQUIRE( waitFor( [ & ] { return fixture.toolbar() != nullptr && fixture.status( "board" ) != nullptr; } ) );
     REQUIRE( fixture.window->toolBarArea( fixture.toolbar() ) == Qt::BottomToolBarArea );
+
+    // A toolbar removed without an earlier save keeps the place it had when it went away.
+    fixture.window->addToolBar( Qt::LeftToolBarArea, fixture.toolbar() );
+    REQUIRE( fixture.manager->manage( "menus", PluginId, { { "hidden_locations", QVariantList{ "toolbar" } } } )
+                 .ok() );
+    REQUIRE( waitFor( [ & ] { return fixture.toolbar() == nullptr; } ) );
+    REQUIRE( fixture.manager->manage( "menus", PluginId, { { "hidden_locations", QVariantList{} } } )
+                 .ok() );
+    REQUIRE( waitFor( [ & ] { return fixture.toolbar() != nullptr; } ) );
+    REQUIRE( fixture.window->toolBarArea( fixture.toolbar() ) == Qt::LeftToolBarArea );
 }

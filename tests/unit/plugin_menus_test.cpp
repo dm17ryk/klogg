@@ -552,10 +552,14 @@ TEST_CASE( "E17b plugin_manage menus hides locations", "[plugins][E17]" )
                  .ok() );
     REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "log", "tab" } );
     REQUIRE( fixture.manager->menuSources().front().hidden == QStringList{ "log", "tab" } );
-    // Only locations this host renders: `element` since E17d, `toolbar` not before E17g.
+    // Only locations this host renders: `element` since E17d, `toolbar` and `status` since E17g.
     REQUIRE_FALSE(
-        fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "toolbar" } } } )
+        fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "sidebar" } } } )
             .ok() );
+    REQUIRE( fixture.manager
+                 ->manage( "menus", id, { { "hidden_locations", QVariantList{ "toolbar", "status" } } } )
+                 .ok() );
+    REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "toolbar", "status" } );
     REQUIRE( fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "element" } } } )
                  .ok() );
     REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "element" } );
