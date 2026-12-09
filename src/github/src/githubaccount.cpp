@@ -346,7 +346,7 @@ void GitHubAccount::confirmSignIn( QByteArray token )
         const EndingGuard ending( ending_ );
         confirmReply_.clear();
         confirming_ = false;
-        auto token = std::exchange( confirmToken_, {} );
+        auto confirmed = std::exchange( confirmToken_, {} );
         const auto status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
         const auto login = QJsonDocument::fromJson( reply->read( MaxApiAnswerBytes ) )
                                .object()
@@ -357,7 +357,7 @@ void GitHubAccount::confirmSignIn( QByteArray token )
             LOG_WARNING << "GitHub sign-in: GET /user failed; status=" << status
                         << ", network-error=" << reply->error();
             // GitHub issued the token; it is not kept, so it is not left valid either.
-            revoke( std::move( token ) );
+            revoke( std::move( confirmed ) );
             Q_EMIT changed();
             Q_EMIT signInFinished(
                 false, tr( "GitHub did not accept the new sign-in (HTTP %1)." ).arg( status ), false );
@@ -366,7 +366,7 @@ void GitHubAccount::confirmSignIn( QByteArray token )
         if ( const auto seen = RateLimit::fromHeaders( *reply, true ) ) {
             rateLimit_ = *seen;
         }
-        completeSignIn( std::move( token ), login );
+        completeSignIn( std::move( confirmed ), login );
     } );
 }
 
