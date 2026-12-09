@@ -129,6 +129,58 @@ TEST_CASE( "Byte counts identify a unique continuation after an unrelated raw re
     CHECK( result.physicalLines.back() == static_cast<quint64>( rows.size() - 6 ) );
 }
 
+TEST_CASE( "The EHCI body keeps the row and UTF-16 units of every byte (MD02a)",
+           "[previewassembly][MD02]" )
+{
+    constexpr quint64 PayloadColumn = 31; // after "dd/MM/yyyy HH:mm:ss.zzz [RX] - "
+
+    SECTION( "a body split over two chunks" )
+    {
+        auto rows = firstChunk();
+        const auto secondRow = static_cast<quint64>( rows.size() );
+        chunk( rows, { Message.mid( 15 ) }, Message.size() - 15 );
+        const auto result = assemblePreviewMessage( rows, 5, 100 );
+        REQUIRE( result.state == "complete" );
+        REQUIRE( result.body.bytes() == Message.toUtf8() );
+        const auto& origins = result.body.origins();
+        REQUIRE( origins.size() == static_cast<size_t>( Message.size() ) );
+        for ( size_t i = 0; i < origins.size(); ++i ) {
+            CAPTURE( i );
+            const bool head = i < 15;
+            CHECK( origins[ i ].line == ( head ? 105u : 100u + secondRow ) );
+            CHECK( origins[ i ].text.start == PayloadColumn + ( head ? i : i - 15 ) );
+            CHECK( origins[ i ].text.length == 1u );
+        }
+        CHECK( result.body.lines() == std::vector<quint64>{ 105u, 100u + secondRow } );
+    }
+
+    SECTION( "a body of two rows joined by the line ending the byte count implies" )
+    {
+        const QString head = Message.left( 10 );
+        const QString tail = Message.mid( 10 );
+        const auto body = ( head + "\r\n" + tail ).toUtf8();
+        auto payload = headers( body.size(), Host );
+        const auto headerBytes = payload.join( "\r\n" ).toUtf8().size() + 2;
+        payload << head << tail;
+        QStringList rows;
+        chunk( rows, payload, headerBytes + body.size() );
+        const auto result = assemblePreviewMessage( rows, 5 );
+        REQUIRE( result.state == "complete" );
+        REQUIRE( result.body.bytes() == body );
+        const auto& origins = result.body.origins();
+        // The CR LF between the rows: an empty span at the end of the first row's text.
+        for ( size_t i = 10; i < 12; ++i ) {
+            CAPTURE( i );
+            CHECK( origins[ i ].line == 5u );
+            CHECK( origins[ i ].text.start == PayloadColumn + 10 );
+            CHECK( origins[ i ].text.length == 0u );
+        }
+        CHECK( origins[ 12 ].line == 6u );
+        CHECK( origins[ 12 ].text.start == PayloadColumn );
+        CHECK( origins[ 12 ].text.length == 1u );
+    }
+}
+
 TEST_CASE( "Equal-byte continuation candidates with different physical rows remain ambiguous",
            "[previewassembly]" )
 {
