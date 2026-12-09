@@ -61,6 +61,12 @@ class PythonCommandRouteTests(unittest.TestCase):
         self.assertEqual(
             _commander_request("cancel_analysis_job", {"analysis_json": {"jobId": "j"}}),
             {"analysisArguments": {"jobId": "j"}})
+        # F02b: the format commands carry their request as analysis JSON.
+        for action in ("list_formats", "get_format", "validate_format", "put_format"):
+            with self.subTest(action=action):
+                self.assertEqual(
+                    _commander_request(action, {"analysis_json": {"id": "x"}}),
+                    {"analysisArguments": {"id": "x"}})
         self.assertEqual(
             _commander_request("run_script", {"script_file": "s.py", "source": "tab:t2"}),
             {"scriptFilePath": os.path.abspath("s.py"), "source": "tab:t2"})

@@ -108,6 +108,57 @@ def typed_dataset_parity(cli, command, job: str, artifacts: Path) -> None:
     print("PASS: typed capture dataset describe/page parity through CLI and native MCP")
 
 
+def format_parity(cli, command, artifacts: Path) -> None:
+    """list/get/validate/put_format through the CLI and native MCP (F02b).
+
+    Each request gives the same canonical JSON through both transports, success or error, and the
+    revision a profile is published at through one transport is what the other one reads.
+    """
+    profile_id = str(uuid.uuid4())
+    profile = {
+        "schemaVersion": 1, "id": profile_id, "name": "Parity JSON lines",
+        "parser": {"kind": "json", "options": {"requiredKeys": ["ts"]}},
+        "fields": [{"fieldId": "ts", "name": "Time", "type": "string"}],
+        "roles": {"timestamp": "ts"},
+        "samples": [{"text": '{"ts":"1"}', "matches": True}, {"text": "plain", "matches": False}],
+    }
+
+    def both(action: str, request: dict, success=True) -> dict:
+        through_cli = cli(action, "--analysis-json", json.dumps(request, ensure_ascii=False), success=success)
+        through_mcp = command(action, {"analysis_json": request}, success=success)
+        assert canonical(through_cli) == canonical(through_mcp), (action, through_cli, through_mcp)
+        return through_cli
+
+    validated = both("validate_format", {"format": profile})
+    assert validated["valid"] and [s["result"] for s in validated["samples"]] == ["matched", "failed"], validated
+    created = cli("put_format", "--analysis-json", json.dumps({"format": profile}))
+    assert created == {"id": profile_id, "revision": "1", "published": True, "persisted": True}, created
+    # The same content through MCP publishes nothing new.
+    unchanged = command("put_format", {"analysis_json": {"format": profile, "expectedRevision": "1"}})
+    assert unchanged["revision"] == "1" and not unchanged["published"], unchanged
+    edited = dict(profile, description="edited through MCP")
+    second = command("put_format", {"analysis_json": {"format": edited, "expectedRevision": "1"}})
+    assert second["revision"] == "2" and second["published"], second
+
+    latest = both("get_format", {"id": profile_id})
+    assert latest["format"]["revision"] == "2" and latest["format"]["description"] == "edited through MCP", latest
+    first = both("get_format", {"id": profile_id, "revision": "1"})
+    assert first["format"]["revision"] == "1" and first["format"]["description"] == "", first
+    listed = both("list_formats", {})
+    assert any(f["id"] == profile_id and f["revision"] == "2" for f in listed["formats"]), listed
+    assert canonical(cli("list_formats")) == canonical(listed)
+
+    stale = both("put_format", {"format": dict(profile, description="stale"), "expectedRevision": "1"}, success=False)
+    assert stale["reason"] == "revision_conflict" and stale["fieldId"] == "expectedRevision", stale
+    unknown = both("put_format", {"format": dict(profile, colour=1)}, success=False)
+    assert unknown["reason"] == "unknown_member" and unknown["fieldId"] == "format.colour", unknown
+    missing = both("get_format", {"id": profile_id, "revision": "9"}, success=False)
+    assert missing["reason"] == "unknown_revision", missing
+    (artifacts / "formats.json").write_text(
+        json.dumps({"latest": latest, "first": first}, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("PASS: format profile list/get/validate/put parity through CLI and native MCP")
+
+
 def wait_for_commander(isolated: Path, environment: dict, host, deadline: float) -> None:
     """A slow readiness probe must not replace the existing absolute startup bound."""
     while True:
@@ -459,6 +510,7 @@ def run(executable: Path, artifacts: Path, auto_responses: bool = False,
             assert normalized(cli_rows) == normalized(mcp_rows), (cli_rows, mcp_rows)
             assert [row["lineNumber"] for row in cli_rows] == [1, 2, 3]
             typed_dataset_parity(cli, command, cli_job, artifacts)
+            format_parity(cli, command, artifacts)
             if auto_responses and (regex_lab or value_counts):
                 # Restoring nonexistent ports deliberately produces warnings. Acknowledge
                 # only those fixture dialogs; any other modal remains a test failure.

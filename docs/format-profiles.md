@@ -3,9 +3,66 @@
 A format profile says how the lines of a source are parsed: its parser kind and options, its
 ordered fields, which fields carry the timestamp, severity and body, and sample lines it must or
 must not accept. One selected profile is meant to drive tables, charts, time lookup, exports and
-automation alike. This page describes the core that slice F02a adds in the `klogg_logformat`
-library (`src/logformat`). It has no public command or GUI yet; the commands, schema file, GUI
-dock and profile sources are later F02 slices.
+automation alike. The `klogg_logformat` library (`src/logformat`) holds the profile codec, the
+registry and detection (slice F02a) and the profile commands with their store (F02b1). Choosing a
+profile for a source, the GUI dock and the builtin, plugin and imported sources are later slices.
+The formal schema is `schemas/cilogg-formats-v1.schema.json`; the codec stays the authority.
+
+## Commands
+
+`list_formats`, `get_format`, `validate_format` and `put_format` take their request as analysis JSON
+(`--analysis-json` / `--json-file` on the CLI, `analysis_json` in the native MCP and the Python
+client) and return the same payload through every transport.
+
+```console
+cilogg command --action list_formats
+cilogg command --action get_format --analysis-json "{\"id\":\"6f1c2b4e-8a3d-4c5e-9f70-1a2b3c4d5e6f\"}"
+cilogg command --action validate_format --json-file check.json
+cilogg command --action put_format --json-file profile.json
+```
+
+| Command | Request | Payload |
+|---|---|---|
+| `list_formats` | `{}` (or no JSON) | `{"formats": [{id, revision, name, description, parser, source}]}`, by name |
+| `get_format` | `{id, revision?}` | `{"format": profile}`, the latest revision unless one is named |
+| `validate_format` | `{format}` | `{"valid", "format"?, "error"?, "samples"}`; never stores anything |
+| `put_format` | `{format, expectedRevision?}` | `{"id", "revision", "published", "persisted", "persistError"?}` |
+
+- Revisions are decimal strings. Without `expectedRevision` `put_format` creates a profile; with it
+  the profile must be at exactly that revision, otherwise `revision_conflict` at `expectedRevision`.
+  Unchanged content is not republished (`"published": false`).
+- `validate_format` answers an invalid profile with `"valid": false` and the error (its path under
+  `format`), not with a failed request. It judges every sample line the way detection does:
+  `matched` or `failed` with a reason and whether the assertion `held`, or `not_evaluated` for
+  kinds detection does not judge in-process (regex, and parsers that do not exist yet). A sample
+  assertion that does not hold makes the profile invalid, and `put_format` refuses it with
+  `sample_assertion_failed`.
+- Failures use `{"reason", "fieldId"?, "message"?}`: `invalid_request` (unknown argument or a
+  malformed revision), `unknown_format`, `unknown_revision`, `revision_conflict`, and the codec's
+  codes with their path under `format`.
+
+## Store
+
+The user's profiles are stored in `format_profiles.json` next to the settings file as compact
+`{"schemaVersion": 1, "profiles": [profile...]}`: the latest revision of every user or imported
+profile, revision included, so a profile and its revision number survive a restart. `put_format`
+accepts only user and imported profiles; builtin and plugin profiles come with the application or a
+plugin. The store is read the first time a format command runs.
+
+- Every successful `put_format` writes the file atomically, unchanged content included, so
+  `"persisted"` always says what is on disk; a failed save leaves the publication and reports
+  `"persisted": false` with the reason.
+- Nothing is lost silently. An entry that does not decode is skipped with a logged warning; a file
+  that is not fully understood (unreadable, a newer store version, skipped entries, members this
+  version does not know) is copied to `format_profiles.json.<UTC time>.bak` before the first save
+  replaces it.
+- Saving creates the store's directory if needed and holds `format_profiles.json.lock`. If another
+  CILogg changed the file since this one read or wrote it, profiles it added are merged in first.
+  A profile both changed, or one it added that this registry cannot take in (for example because
+  it already holds 256 profiles), is `store_conflict`, and nothing is written.
+- The file is at most 64 MiB, well within what the JSON parser reads; a save that would exceed it
+  fails with `store_too_large`. The registry keeps older revisions within a shared 64 MiB budget,
+  dropping the oldest first.
 
 ## Profile shape (schema version 1)
 

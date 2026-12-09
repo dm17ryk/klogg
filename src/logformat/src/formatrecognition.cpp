@@ -57,12 +57,31 @@ void recordFailure( CandidateScore& score, quint64 line, const Reason& reason )
 }
 
 // The judged part of a line: without a leading byte order mark and surrounding white space.
-QStringView judgedText( const QString& text )
+QStringView judgedText( QStringView view )
 {
-    QStringView view( text );
     if ( view.startsWith( QChar( 0xfeff ) ) )
         view = view.mid( 1 );
     return view.trimmed();
+}
+
+// One bounded parse of a judged nonblank line as a JSON object: nullptr and the object, or the
+// failure reason.
+const char* parseJsonObject( QStringView judged, QJsonObject& object )
+{
+    if ( !judged.startsWith( QLatin1Char( '{' ) ) )
+        return "not_json_object";
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson( judged.toUtf8(), &error );
+    if ( error.error != QJsonParseError::NoError || !document.isObject() )
+        return "invalid_json";
+    object = document.object();
+    return nullptr;
+}
+
+QStringList::const_iterator firstMissingKey( const QStringList& requiredKeys, const QJsonObject& object )
+{
+    return std::find_if( requiredKeys.cbegin(), requiredKeys.cend(),
+                         [ & ]( const QString& key ) { return !object.contains( key ); } );
 }
 
 // The last component of a path: hints name files, never directories.
@@ -117,6 +136,18 @@ QString sampleStopName( SampleStop stop )
         return QStringLiteral( "max_decoded_bytes" );
     }
     return {};
+}
+
+QString judgeJsonLine( QStringView line, const QStringList& requiredKeys )
+{
+    const auto judged = judgedText( line );
+    if ( judged.isEmpty() )
+        return QStringLiteral( "blank_line" );
+    QJsonObject object;
+    if ( const auto* failure = parseJsonObject( judged, object ) )
+        return QString::fromLatin1( failure );
+    const auto missing = firstMissingKey( requiredKeys, object );
+    return missing == requiredKeys.cend() ? QString{} : QStringLiteral( "missing_key:" ) + *missing;
 }
 
 qint64 utf8Length( QStringView text )
@@ -206,25 +237,14 @@ DetectionReport recognize( const QVector<AnalysisLine>& sample, const Recognitio
             continue;
         // One bounded parse per line, shared by every json candidate.
         QJsonObject object;
-        const char* parseFailure = nullptr;
-        if ( !judged.startsWith( QLatin1Char( '{' ) ) )
-            parseFailure = "not_json_object";
-        else {
-            QJsonParseError error;
-            const auto document = QJsonDocument::fromJson( judged.toUtf8(), &error );
-            if ( error.error != QJsonParseError::NoError || !document.isObject() )
-                parseFailure = "invalid_json";
-            else
-                object = document.object();
-        }
+        const char* parseFailure = parseJsonObject( judged, object );
         for ( const auto& matcher : matchers ) {
             auto& score = report.candidates[ matcher.candidate ];
             if ( parseFailure ) {
                 recordFailure( score, line.line, [ & ] { return QString::fromLatin1( parseFailure ); } );
                 continue;
             }
-            const auto missing = std::find_if( matcher.requiredKeys.cbegin(), matcher.requiredKeys.cend(),
-                                               [ & ]( const QString& key ) { return !object.contains( key ); } );
+            const auto missing = firstMissingKey( matcher.requiredKeys, object );
             if ( missing != matcher.requiredKeys.cend() )
                 recordFailure( score, line.line, [ & ] { return QStringLiteral( "missing_key:" ) + *missing; } );
             else
