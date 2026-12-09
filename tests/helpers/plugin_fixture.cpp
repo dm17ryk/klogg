@@ -589,6 +589,14 @@ int main( int argc, char** argv )
             }
         }
     } );
+    // E17g2: sends the plugin-to-host notifications a test names ({frames: [{method, params}]}).
+    plugin.action( "send", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& args ) {
+        for ( const auto& value : args.value( "frames" ).toArray() ) {
+            const auto frame = value.toObject();
+            plugin.notify( frame.value( "method" ).toString(), frame.value( "params" ).toObject() );
+        }
+        return QJsonObject{};
+    } );
     plugin.action( "env", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& ) {
         return QJsonObject{ { "executable", qEnvironmentVariable( "CILOGG_EXECUTABLE" ) },
                             { "instance", qEnvironmentVariable( "CILOGG_INSTANCE_ID" ) },

@@ -75,13 +75,16 @@ class FakeHostTests(unittest.TestCase):
                                                    "field_kinds", "validation", "rich_tables",
                                                    "element_menus", "tree", "file_tree", "layout",
                                                    "text_view", "images", "charts",
-                                                   "view_dialogs"])
+                                                   "view_dialogs", "notifications", "clipboard",
+                                                   "message_extras", "file_dialogs"])
         self.assertEqual(params["host_feature_versions"],
                          {"views": 2, "view_edit": 1, "queries": 1, "tooltips": 1, "icons": 1,
                           "menus": 1, "shortcuts": 1, "choices": 1, "toggles": 1,
                           "field_kinds": 1, "validation": 1, "rich_tables": 1,
                           "element_menus": 1, "tree": 1, "file_tree": 1, "layout": 1,
-                          "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1})
+                          "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1,
+                          "notifications": 1, "clipboard": 1, "message_extras": 1,
+                          "file_dialogs": 1})
         self.assertEqual(params["host_limits"]["max_table_cells"], 50000)
         self.assertEqual(params["host_version"], self.testing.HOST_VERSION)
         self.assertEqual(params["configuration"], {"prefix": "x"})

@@ -8,23 +8,32 @@
 #include "pluginmanager.h"
 #include "pluginmenus.h"
 #include "plugintablemodel.h"
+#include "pluginwindownotices.h"
 #include <QAbstractButton>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QVBoxLayout>
+#include <QJsonArray>
+#include <algorithm>
 #include <cmath>
 #include <utility>
+#include <vector>
 
 namespace {
 constexpr int DefaultRenderIntervalMs = 100; // at most 10 renders per second
@@ -67,6 +76,105 @@ QString safeName( QString text )
 {
     static const QRegularExpression unsafe( "[^A-Za-z0-9._-]" );
     return text.replace( unsafe, "_" );
+}
+
+// E17g2 (docs/plugin-sdk-advanced.md section 13.4): a message box's input, under its text.
+// QMessageBox has no place for one, so the items below the text label move down one row of the
+// box's grid. Call it after the other setters: QMessageBox rebuilds its grid in setCheckBox,
+// setDetailedText and setInformativeText. The box must be Qt's own dialog.
+QWidget* addMessageInput( QMessageBox* box, const QString& name, const QJsonObject& spec )
+{
+    constexpr int InputMinimumWidth = 280;
+    box->setOption( QMessageBox::Option::DontUseNativeDialog );
+    const auto kind = spec.value( "kind" ).toString();
+    const auto value = spec.value( "value" ).toString();
+    const auto placeholder = spec.value( "placeholder" ).toString();
+    QWidget* input = nullptr;
+    if ( kind == "choice" ) {
+        auto* combo = new QComboBox( box );
+        for ( const auto& choice : spec.value( "choices" ).toArray() ) {
+            combo->addItem( choice.toString() );
+        }
+        combo->setCurrentIndex( std::max( 0, combo->findText( value ) ) );
+        input = combo;
+    }
+    else if ( kind == "multiline" ) {
+        auto* edit = new QPlainTextEdit( box );
+        edit->setPlainText( value );
+        edit->setPlaceholderText( placeholder );
+        edit->setTabChangesFocus( true );
+        input = edit;
+    }
+    else {
+        auto* edit = new QLineEdit( value, box );
+        edit->setPlaceholderText( placeholder );
+        if ( kind == "secret" ) {
+            edit->setEchoMode( QLineEdit::Password );
+        }
+        input = edit;
+    }
+    input->setObjectName( name + "_input" );
+    input->setMinimumWidth( InputMinimumWidth );
+    input->setAccessibleName( placeholder.isEmpty() ? box->text().left( 256 ) : placeholder );
+    auto* grid = qobject_cast<QGridLayout*>( box->layout() );
+    auto* label = box->findChild<QLabel*>( QStringLiteral( "qt_msgbox_label" ) );
+    const auto index = grid && label ? grid->indexOf( label ) : -1;
+    if ( index < 0 ) {
+        LOG_WARNING << "Plugin message input has no place under the text; added at the end";
+        if ( grid ) {
+            grid->addWidget( input, grid->rowCount(), 0, 1, grid->columnCount() );
+        }
+        return input;
+    }
+    int row = 0;
+    int column = 0;
+    int rowSpan = 0;
+    int columnSpan = 0;
+    grid->getItemPosition( index, &row, &column, &rowSpan, &columnSpan );
+    struct Placed {
+        QLayoutItem* item;
+        int row;
+        int column;
+        int rowSpan;
+        int columnSpan;
+    };
+    std::vector<Placed> below;
+    for ( int i = grid->count() - 1; i >= 0; --i ) {
+        int itemRow = 0;
+        int itemColumn = 0;
+        int itemRowSpan = 0;
+        int itemColumnSpan = 0;
+        grid->getItemPosition( i, &itemRow, &itemColumn, &itemRowSpan, &itemColumnSpan );
+        if ( itemRow > row ) {
+            below.push_back( { grid->takeAt( i ), itemRow, itemColumn, itemRowSpan,
+                               itemColumnSpan } );
+        }
+    }
+    for ( const auto& placed : below ) {
+        grid->addItem( placed.item, placed.row + 1, placed.column, placed.rowSpan,
+                       placed.columnSpan, placed.item->alignment() );
+    }
+    grid->addWidget( input, row + 1, column, 1, columnSpan );
+    return input;
+}
+
+// E17g2: `checked` and `value` of a message box's extras, for its result.
+QJsonObject messageExtras( const QCheckBox* checkbox, const QWidget* input )
+{
+    QJsonObject extra;
+    if ( checkbox ) {
+        extra.insert( "checked", checkbox->isChecked() );
+    }
+    if ( const auto* line = qobject_cast<const QLineEdit*>( input ) ) {
+        extra.insert( "value", line->text() );
+    }
+    else if ( const auto* combo = qobject_cast<const QComboBox*>( input ) ) {
+        extra.insert( "value", combo->currentText() );
+    }
+    else if ( const auto* text = qobject_cast<const QPlainTextEdit*>( input ) ) {
+        extra.insert( "value", text->toPlainText() );
+    }
+    return extra;
 }
 
 // E17f: a dialog view whose Esc and title bar close button go through the host, which presses
@@ -209,6 +317,8 @@ struct PluginViewHost::Message {
     QString pluginId;
     QString messageId;
     QPointer<QMessageBox> box;
+    QPointer<QCheckBox> checkbox; // E17g2 extras
+    QPointer<QWidget> input;
     QMap<QAbstractButton*, QString> names;
     QPointer<QAbstractButton> defaultButton;
     QString defaultName;
@@ -236,6 +346,7 @@ PluginViewHost::PluginViewHost( QMainWindow* window, QString windowId, ContextPr
     if ( !manager_ ) {
         return;
     }
+    notices_ = new PluginWindowNotices( window, manager_ );
     connect( manager_, &cilogg::plugins::PluginManager::viewRequest, this,
              &PluginViewHost::handleRequest );
     connect( manager_, &cilogg::plugins::PluginManager::pluginStopped, this,
@@ -1140,6 +1251,13 @@ void PluginViewHost::handleRequest( const QString& pluginId, const QString& meth
             finishMessage( key, "closed", false );
         }
     }
+    else if ( ( method == "ui/notify" || method == "ui/close_notification"
+                || method == "ui/clipboard" || method == "ui/file_dialog" )
+              && windowId == windowId_ ) {
+        if ( notices_ ) {
+            notices_->handle( pluginId, method, params );
+        }
+    }
     else if ( method == "tooltip/invalidate" && forThisWindow ) {
         const auto it = open_.find( keyOf( pluginId, params.value( "view_id" ).toString() ) );
         if ( it != open_.end() && it->second->view ) {
@@ -1374,6 +1492,24 @@ void PluginViewHost::showMessage( const QString& pluginId, const QJsonObject& pa
             message->defaultText = button->text();
         }
     }
+    // E17g2 extras (docs/plugin-sdk-advanced.md section 13.4); the input comes last.
+    const auto details = params.value( "details" ).toString();
+    if ( !details.isEmpty() ) {
+        box->setDetailedText( details );
+    }
+    if ( params.value( "checkbox" ).isObject() ) {
+        const auto spec = params.value( "checkbox" ).toObject();
+        auto* checkbox = new QCheckBox( spec.value( "text" ).toString(), box );
+        checkbox->setObjectName( name + "_checkbox" );
+        checkbox->setChecked( spec.value( "checked" ).toBool() );
+        checkbox->installEventFilter( this );
+        box->setCheckBox( checkbox );
+        message->checkbox = checkbox;
+    }
+    if ( params.value( "input" ).isObject() ) {
+        message->input = addMessageInput( box, name, params.value( "input" ).toObject() );
+        message->input->installEventFilter( this );
+    }
     box->setWindowModality( params.value( "modal" ).toBool( true ) ? Qt::WindowModal
                                                                    : Qt::NonModal );
     box->installEventFilter( this );
@@ -1444,7 +1580,8 @@ void PluginViewHost::finishMessage( const QString& key, const QString& button, b
     message->finished = true;
     message->timer.stop();
     if ( manager_ ) {
-        manager_->finishMessage( message->pluginId, message->messageId, button, timedOut );
+        manager_->finishMessage( message->pluginId, message->messageId, button, timedOut,
+                                 messageExtras( message->checkbox, message->input ) );
     }
     if ( message->box ) {
         disconnect( message->box, nullptr, this, nullptr );
@@ -1453,8 +1590,19 @@ void PluginViewHost::finishMessage( const QString& key, const QString& button, b
     }
 }
 
+void PluginViewHost::setTimeScale( double scale )
+{
+    timeScale_ = scale;
+    if ( notices_ ) {
+        notices_->setTimeScale( scale );
+    }
+}
+
 void PluginViewHost::dropMessages( const QString& pluginId )
 {
+    if ( notices_ ) {
+        notices_->drop( pluginId );
+    }
     for ( auto it = messages_.begin(); it != messages_.end(); ) {
         if ( it->second->pluginId != pluginId ) {
             ++it;
@@ -1551,7 +1699,8 @@ void PluginViewHost::windowClosing()
         message->finished = true;
         message->timer.stop();
         if ( manager_ ) {
-            manager_->finishMessage( message->pluginId, message->messageId, "closed", false );
+            manager_->finishMessage( message->pluginId, message->messageId, "closed", false,
+                                     messageExtras( message->checkbox, message->input ) );
         }
         if ( message->box ) {
             disconnect( message->box, nullptr, this, nullptr );
@@ -1559,6 +1708,9 @@ void PluginViewHost::windowClosing()
         }
     }
     messages_.clear();
+    if ( notices_ ) {
+        notices_->windowClosing();
+    }
     if ( manager_ ) {
         disconnect( manager_, nullptr, this, nullptr );
     }
