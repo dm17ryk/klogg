@@ -3881,7 +3881,9 @@ class Plugin:
         """Show a notification in the corner of a CILogg window (host feature notifications):
         a title and/or text, a tone, an icon, up to three (id, label) action buttons and a
         timeout (8 s by default; 0 keeps it until closed). The same notification_id replaces a
-        shown one. Returns None on a host without notifications."""
+        shown one and returns the same handle, still pending (the host answers a notification
+        once, whatever replaced it); a new `callback` takes the old one's place. Returns None on
+        a host without notifications."""
         if not title and not text:
             raise ValueError("A notification needs a title or a text")
         entries = list(actions or [])
@@ -3890,9 +3892,16 @@ class Plugin:
         if not self.supports("notifications"):
             return None
         identifier = notification_id or str(uuid.uuid4())
-        handle = Notification(self, identifier, callback)
         with self.lock:
-            self.notifications[identifier] = handle
+            pending = self.notifications.get(identifier)
+            replaced = pending is not None and not pending.done.is_set()
+            if pending is not None and replaced:
+                handle = pending
+                if callback is not None:
+                    handle.callback = callback
+            else:
+                handle = Notification(self, identifier, callback)
+                self.notifications[identifier] = handle
         params = _element("notification", None, notification_id=identifier, title=title or None,
                           text=text or None, tone=tone, icon=icon, timeout_ms=timeout_ms,
                           window_id=window_id or None)
@@ -3902,8 +3911,9 @@ class Plugin:
         try:
             self.notify("ui/notify", params)
         except BaseException:
-            with self.lock:
-                self.notifications.pop(identifier, None)
+            if not replaced:  # the shown notification still answers its handle
+                with self.lock:
+                    self.notifications.pop(identifier, None)
             raise
         return handle
 

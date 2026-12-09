@@ -116,7 +116,7 @@ struct Notices {
         }
         return result;
     }
-    QJsonObject lastReceived( const QString& method, int count )
+    QJsonObject lastReceived( const QString& method, qsizetype count )
     {
         REQUIRE( waitFor( [ & ] { return received( method ).size() >= count; } ) );
         REQUIRE( received( method ).size() == count );
@@ -194,7 +194,7 @@ TEST_CASE( "E17g2 notifications are checked, routed, replaced, limited and answe
                                                          QJsonObject{ { "id", "a" }, { "label", "B" } } } } } ),
         notification( "bad9", { { "actions", QJsonArray{ QJsonObject{ { "id", "a" } } } } } ),
     };
-    for ( int index = 0; index < invalid.size(); ++index ) {
+    for ( qsizetype index = 0; index < invalid.size(); ++index ) {
         fixture.send( "ui/notify", invalid[ index ] );
         const auto result = fixture.lastReceived( "ui/notification_result", index + 1 );
         INFO( result[ "notification_id" ].toString().toStdString() );
@@ -247,6 +247,54 @@ TEST_CASE( "E17g2 notifications are checked, routed, replaced, limited and answe
     fixture.manager->finishNotification( PluginId, "n2", "closed" );
     QCoreApplication::processEvents();
     REQUIRE( fixture.received( "ui/notification_result" ).size() == invalid.size() + 3 );
+}
+
+TEST_CASE( "E17g2 replaced and moved notifications keep the window limit and its order",
+           "[plugins][E17]" )
+{
+    Notices fixture;
+    fixture.manager->setNotificationRateLimit( 100, 1000 );
+    const auto silentCloses = [ & ] {
+        QStringList closes;
+        for ( const auto& close : fixture.shown( "ui/close_notification" ) ) {
+            if ( close[ "silent" ] == true ) {
+                closes.append( close[ "notification_id" ].toString() + "@"
+                               + close[ "window_id" ].toString() );
+            }
+        }
+        return closes;
+    };
+    // A replacement is the newest again: after a, b, c and a again, d closes b, not a.
+    for ( const auto* id : { "a", "b", "c", "a", "d" } ) {
+        fixture.send( "ui/notify", notification( id, { { "window_id", "w1" } } ) );
+    }
+    auto result = fixture.lastReceived( "ui/notification_result", 1 );
+    REQUIRE( result == QJsonObject{ { "notification_id", "b" }, { "action", "closed" } } );
+    REQUIRE( silentCloses() == QStringList{ "b@w1" } );
+
+    // Moved into a full window (c, a, d), x closes the oldest there and leaves its old window.
+    fixture.send( "ui/notify", notification( "x", { { "window_id", "w2" } } ) );
+    fixture.send( "ui/notify", notification( "x", { { "window_id", "w1" } } ) );
+    result = fixture.lastReceived( "ui/notification_result", 2 );
+    REQUIRE( result == QJsonObject{ { "notification_id", "c" }, { "action", "closed" } } );
+    REQUIRE( silentCloses() == QStringList{ "b@w1", "x@w2", "c@w1" } );
+    REQUIRE( fixture.shown( "ui/notify" ).last()[ "window_id" ] == "w1" );
+
+    // A selection too large for one frame is answered as an error, not sent.
+    fixture.send( "ui/file_dialog", { { "request_id", "big" }, { "mode", "open_many" } } );
+    QStringList paths;
+    const QString name( 200, QLatin1Char( 'n' ) );
+    for ( int index = 0; index < 3000; ++index ) {
+        paths.append( QStringLiteral( "C:/logs/%1/%2.log" ).arg( index ).arg( name ) );
+    }
+    fixture.manager->finishFileDialog( PluginId, "big", paths, false );
+    result = fixture.lastReceived( "ui/file_dialog_result", 1 );
+    REQUIRE( result[ "request_id" ] == "big" );
+    REQUIRE( result[ "cancelled" ] == true );
+    REQUIRE( result[ "paths" ].toArray().isEmpty() );
+    REQUIRE( result[ "error" ].toString().contains( "too large" ) );
+    // The plugin still runs: it completes another action.
+    fixture.send( "ui/clipboard", { { "text", "still here" } } );
 }
 
 TEST_CASE( "E17g2 the C++ SDK helpers send notifications, clipboard text and file dialogs",
@@ -328,7 +376,7 @@ TEST_CASE( "E17g2 message boxes carry details, a check box and an input, and ret
                                              { "value", "z" } } } },
         QJsonObject{ { "input", QJsonObject{ { "kind", "text" }, { "value", 3 } } } },
     };
-    for ( int index = 0; index < invalid.size(); ++index ) {
+    for ( qsizetype index = 0; index < invalid.size(); ++index ) {
         auto params = invalid[ index ];
         params.insert( "message_id", QString( "bad%1" ).arg( index ) );
         params.insert( "text", "x" );
@@ -398,7 +446,7 @@ TEST_CASE( "E17g2 file dialogs are checked, one at a time per window, and answer
         QJsonObject{ { "request_id", "bad4" }, { "suggested_name", "a/b.txt" } },
         QJsonObject{ { "request_id", "bad5" }, { "window_id", "nowhere" } },
     };
-    for ( int index = 0; index < invalid.size(); ++index ) {
+    for ( qsizetype index = 0; index < invalid.size(); ++index ) {
         fixture.send( "ui/file_dialog", invalid[ index ] );
         result = fixture.lastReceived( "ui/file_dialog_result", index + 2 );
         INFO( index );

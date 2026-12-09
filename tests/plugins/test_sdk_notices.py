@@ -61,6 +61,19 @@ class NoticesSdk(unittest.TestCase):
         self.assertEqual(self.sent[-1]["params"],
                          {"notification_id": "n2", "text": "Only text", "tone": "normal"})
 
+    def test_replacing_a_notification_keeps_its_pending_handle(self):
+        seen = []
+        first = self.plugin.show_notification("Build", "Running", timeout_ms=0,
+                                              notification_id="n1", callback=seen.append)
+        again = self.plugin.show_notification("Build", "Done", notification_id="n1")
+        self.assertIs(again, first)  # the host answers the notification once
+        self.assertEqual([frame["params"]["text"] for frame in self.sent], ["Running", "Done"])
+        self.answer("ui/notification_result", {"notification_id": "n1", "action": "closed"})
+        self.assertEqual(first.wait(1), {"notification_id": "n1", "action": "closed"})
+        # After the answer the same id starts a new handle.
+        later = self.plugin.show_notification("Build", "Again", notification_id="n1")
+        self.assertIsNot(later, first)
+
     def test_notification_is_checked_before_sending(self):
         with self.assertRaises(ValueError):
             self.plugin.show_notification()

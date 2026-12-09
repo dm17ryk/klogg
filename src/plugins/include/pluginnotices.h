@@ -28,6 +28,9 @@ constexpr int MaxMessageChoices = 64;
 constexpr int MaxMessageLabelChars = 256; // check box text, choices and placeholders
 constexpr int MaxFileDialogFilterChars = 1024;
 constexpr int MaxFileDialogNameChars = 256;
+// A file dialog's chosen paths, as JSON: a larger selection is answered as cancelled with an
+// error, well under the 1 MiB a plugin's frames may hold.
+constexpr int MaxFileDialogResultBytes = 512 * 1024;
 
 // `ui/notify` without `notification_id` and `window_id`: on success the normalized notification
 // (`title`, `text`, `tone`, `icon` when given, `timeout_ms`, `actions`) and an empty string.

@@ -1950,7 +1950,10 @@ uses all four in its row `notice_buttons`, which it shows only when CILogg has e
   - one over the rate limit (5 per 10 seconds per plugin; a replacement counts).
 - Without `window_id`, the notification goes to the window the user used last.
 - The same `notification_id` replaces the shown notification. It stays in its window unless
-  `window_id` names another window, which moves it there.
+  `window_id` names another window, which moves it there. A replaced or moved notification
+  counts as the newest in its window, and a move into a full window closes that window's oldest.
+  The host answers each id once, so the Python SDK keeps one pending handle per id: the replaced
+  and the replacing call return the same handle.
 - A window shows at most 3 notifications:
   - they are stacked in its bottom-right corner (above the status bar), 360 pixels wide, with the
     newest at the bottom;
@@ -1992,7 +1995,8 @@ answers the message as before, with `error`.
   - the kinds are `text`, `secret` (shown as dots), `choice` (a drop-down of `choices`) and
     `multiline`;
   - for `choice`, `value` must be one of the `choices`, and an empty `value` picks the first;
-  - `value` is at most 64 KiB;
+  - `value` is at most 64 KiB for `multiline` and 4,096 characters for the other kinds; the
+    input itself stops the user at the same limits;
   - the input sits under the text and above the buttons (object name suffix `_input`), and the
     box is then a Qt box, not a native one;
   - the result carries `value`: the text as typed, or for `choice` the picked entry.
@@ -2014,7 +2018,9 @@ input. A box whose window closes also answers with them.
   - `paths` are absolute, with forward slashes;
   - `cancelled` comes with no paths when the user cancels, the window closes or the host refuses
     the request (the refusal also carries `error`);
-  - a stopped plugin gets no answer.
+  - a stopped plugin gets no answer;
+  - a selection whose answer would exceed 512 KiB is answered as cancelled with no paths and an
+    `error` ("The selection is too large").
 
 ### 31.5 SDKs and the test harness
 

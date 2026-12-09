@@ -18,6 +18,7 @@ class QKeyEvent;
 class QKeySequence;
 class QLineEdit;
 class QMenu;
+class QPlainTextEdit;
 class QPushButton;
 class QScrollArea;
 class QVBoxLayout;
@@ -56,6 +57,11 @@ public:
     static constexpr int MaxInputsBytes = 256 * 1024;
     static constexpr int MaxSelectedIds = 1000;
     static constexpr int MaxWarnings = 64;
+
+    // Keeps a plain text editor at `maxChars` in the editor itself, so a value never loses a tail
+    // silently: what goes over is cut from the text just inserted (a typed character, the end of
+    // a paste), never from the text that was already there.
+    static void limitPlainText( QPlainTextEdit* edit, int maxChars );
 
     PluginView( const QString& pluginId, const QString& viewId, PluginViewDialogs dialogs,
                 QWidget* parent = nullptr );

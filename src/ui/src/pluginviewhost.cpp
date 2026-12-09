@@ -7,6 +7,7 @@
 #include "pluginicons.h"
 #include "pluginmanager.h"
 #include "pluginmenus.h"
+#include "pluginnotices.h"
 #include "plugintablemodel.h"
 #include "pluginwindownotices.h"
 #include <QAbstractButton>
@@ -100,13 +101,17 @@ QWidget* addMessageInput( QMessageBox* box, const QString& name, const QJsonObje
     }
     else if ( kind == "multiline" ) {
         auto* edit = new QPlainTextEdit( box );
+        // The limit holds in the editor, so OK never sends a cut value (the manager also cuts).
+        PluginView::limitPlainText( edit, cilogg::plugins::MaxMessageInputChars );
         edit->setPlainText( value );
         edit->setPlaceholderText( placeholder );
         edit->setTabChangesFocus( true );
         input = edit;
     }
     else {
-        auto* edit = new QLineEdit( value, box );
+        auto* edit = new QLineEdit( box );
+        edit->setMaxLength( cilogg::plugins::MaxMessageLineChars );
+        edit->setText( value );
         edit->setPlaceholderText( placeholder );
         if ( kind == "secret" ) {
             edit->setEchoMode( QLineEdit::Password );

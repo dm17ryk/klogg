@@ -2172,15 +2172,27 @@ void PluginManager::finishFileDialog( const QString& pluginId, const QString& re
             chosen.append( QDir::fromNativeSeparators( path ) );
         }
     }
+    QJsonObject result{ { "request_id", requestId },
+                        { "paths", chosen },
+                        { "cancelled", cancelled } };
+    // A huge selection would go over the frame limit and stop the plugin: answer it as an error.
+    if ( QJsonDocument( chosen ).toJson( QJsonDocument::Compact ).size()
+         > MaxFileDialogResultBytes ) {
+        LOG_WARNING << "Plugin file dialog selection too large plugin=" << pluginId.toStdString()
+                    << " request=" << requestId.toStdString() << " paths=" << chosen.size();
+        result = { { "request_id", requestId },
+                   { "paths", QJsonArray{} },
+                   { "cancelled", true },
+                   { "error", QStringLiteral( "The selection is too large (%1 files)." )
+                                  .arg( chosen.size() ) } };
+    }
     LOG_DEBUG << "Plugin file dialog finished plugin=" << pluginId.toStdString()
               << " request=" << requestId.toStdString() << " paths=" << chosen.size()
               << " cancelled=" << cancelled;
     const auto entry = entries_.find( pluginId );
     if ( entry != entries_.end() && entry->second->process
          && entry->second->process->state() == "ready" ) {
-        entry->second->process->notify(
-            "ui/file_dialog_result",
-            { { "request_id", requestId }, { "paths", chosen }, { "cancelled", cancelled } } );
+        entry->second->process->notify( "ui/file_dialog_result", result );
     }
 }
 
@@ -2264,32 +2276,34 @@ void PluginManager::showNotification( const QString& pluginId, const QJsonObject
         return;
     }
     shown.push_back( now );
-    if ( open != notices_.end() && open->windowId != windowId ) {
-        // Moved to another window: the old one drops it without an answer (`silent`).
-        Q_EMIT viewRequest(
-            pluginId, "ui/close_notification",
-            { { "notification_id", id }, { "window_id", open->windowId }, { "silent", true } } );
-        open->windowId = windowId;
-    }
-    else if ( open == notices_.end() ) {
-        // A window shows a few notifications; a new one closes the oldest there.
-        const auto inWindow = std::count_if(
-            notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
-                return !notice.dialog && notice.windowId == windowId;
-            } );
-        if ( inWindow >= MaxShownNotifications ) {
-            const auto oldest = *std::find_if(
-                notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
-                    return !notice.dialog && notice.windowId == windowId;
-                } );
-            finishNotification( oldest.pluginId, oldest.id, "closed" );
-            Q_EMIT viewRequest( oldest.pluginId, "ui/close_notification",
-                                { { "notification_id", oldest.id },
-                                  { "window_id", windowId },
+    if ( open != notices_.end() ) {
+        // A replacement is the newest again, as in the window, which shows it at the bottom.
+        const auto previousWindow = open->windowId;
+        notices_.erase( open );
+        if ( previousWindow != windowId ) {
+            // Moved to another window: the old one drops it without an answer (`silent`).
+            Q_EMIT viewRequest( pluginId, "ui/close_notification",
+                                { { "notification_id", id },
+                                  { "window_id", previousWindow },
                                   { "silent", true } } );
         }
-        notices_.push_back( { false, pluginId, id, windowId } );
     }
+    // A window shows a few notifications; a new or moved one closes the oldest there.
+    const auto inWindow
+        = std::count_if( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+              return !notice.dialog && notice.windowId == windowId;
+          } );
+    if ( inWindow >= MaxShownNotifications ) {
+        const auto oldest
+            = *std::find_if( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+                  return !notice.dialog && notice.windowId == windowId;
+              } );
+        finishNotification( oldest.pluginId, oldest.id, "closed" );
+        Q_EMIT viewRequest(
+            oldest.pluginId, "ui/close_notification",
+            { { "notification_id", oldest.id }, { "window_id", windowId }, { "silent", true } } );
+    }
+    notices_.push_back( { false, pluginId, id, windowId } );
     notification.insert( "notification_id", id );
     notification.insert( "window_id", windowId );
     LOG_DEBUG << "Plugin notification shown plugin=" << pluginId.toStdString()
