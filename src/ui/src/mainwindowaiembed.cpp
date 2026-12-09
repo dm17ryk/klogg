@@ -1,0 +1,216 @@
+// Copyright (C) 2026 CILogg contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Semantic search with local embeddings (#351): the ai_index and ai_similar commands. The index of
+// a tab's file is built from the lines of the frozen whole-file analysis scope, on worker threads;
+// nothing is sent unless an embedding model is set in Preferences > AI.
+#include "aiaskdock.h"
+#include "aiembedservice.h"
+#include "aiservice.h"
+#include "analysisjob.h"
+#include "log.h"
+#include "logdata.h"
+#include "mainwindow.h"
+
+#include <QDateTime>
+#include <QFileInfo>
+
+#include <algorithm>
+
+using namespace cilogg::ai;
+
+namespace {
+CommanderResult embedFailure( const QString& reason, const QString& message,
+                              CommanderResultCode code = CommanderResultCode::InvalidRequest )
+{
+    LOG_DEBUG << "AI similar-lines operation rejected reason=" << reason;
+    return { code, message, { { "reason", reason } } };
+}
+
+QString reasonMessage( const QString& reason )
+{
+    if ( reason == QLatin1String( "embeddings_disabled" ) ) {
+        return MainWindow::tr( "No embedding model is set (Preferences > AI)." );
+    }
+    if ( reason == QLatin1String( "never_send" ) ) {
+        return MainWindow::tr( "This tab is marked \"never send\"." );
+    }
+    if ( reason == QLatin1String( "empty_source" ) ) {
+        return MainWindow::tr( "The tab has no lines to index." );
+    }
+    if ( reason.startsWith( QLatin1String( "index_building" ) ) ) {
+        return MainWindow::tr( "The index of this file is being built." );
+    }
+    if ( reason == QLatin1String( "index_missing" ) ) {
+        return MainWindow::tr( "This file has no index yet: build it first." );
+    }
+    if ( reason == QLatin1String( "index_stale" ) ) {
+        return MainWindow::tr( "The file or the embedding model changed since the index was built: "
+                               "build it again." );
+    }
+    if ( reason == QLatin1String( "text_required" ) ) {
+        return MainWindow::tr( "Enter the text to find similar lines for." );
+    }
+    return MainWindow::tr( "Similar-lines search could not start (%1)." ).arg( reason );
+}
+
+// The index stays valid while the file keeps its size, time and line count; a reopened file
+// finds its index again, a changed or still-loading one reports it stale.
+QString fileKeyFor( const QString& path, quint64 lineCount )
+{
+    const QFileInfo info( path );
+    return QStringLiteral( "%1:%2:%3" )
+        .arg( info.exists() ? info.size() : -1 )
+        .arg( info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0 )
+        .arg( lineCount );
+}
+} // namespace
+
+void MainWindow::showAiSimilarForSelection()
+{
+    if ( !AiService::instance().embeddingsEnabled() || !aiAskDock_ ) {
+        return;
+    }
+    // The first selected line of the view the menu was opened on, as a line of the file.
+    quint64 line = 0;
+    if ( auto* crawler = currentCrawlerWidget() ) {
+        QString error;
+        const auto selection = crawler->analysisRequest( QStringLiteral( "selection" ), &error );
+        if ( selection && !selection->ranges.empty() ) {
+            line = selection->ranges.front().first + 1;
+        }
+    }
+    aiAskDock_->prepareSimilar( line );
+}
+
+CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
+{
+    auto& embeddings = AiEmbeddings::instance();
+    const auto& arguments = request.analysisArguments;
+    const auto deleteAllValue = arguments.value( "deleteAll", false );
+    if ( deleteAllValue.typeId() != QMetaType::Bool ) {
+        return embedFailure( "invalid_delete_all", tr( "deleteAll must be true or false." ) );
+    }
+    if ( deleteAllValue.toBool() ) {
+        const auto deleted = embeddings.deleteAll();
+        LOG_INFO << "AI vector indexes deleted count=" << deleted;
+        return commanderSuccess( {}, { { "deleted", deleted } } );
+    }
+    const auto action = arguments.value( "action", QStringLiteral( "status" ) ).toString();
+    if ( action != QLatin1String( "status" ) && action != QLatin1String( "build" )
+         && action != QLatin1String( "cancel" ) && action != QLatin1String( "delete" ) ) {
+        return embedFailure( "invalid_action",
+                             tr( "The action must be status, build, cancel or delete." ) );
+    }
+    auto* crawler = commanderTargetCrawler( request );
+    if ( !crawler ) {
+        return embedFailure( "source_not_found", tr( "Requested tab was not found." ),
+                             CommanderResultCode::NotFound );
+    }
+    const auto tabId = paneArea_->tabIdAt( paneArea_->indexOf( crawler ) );
+    const auto path = session_.getFilename( crawler );
+    QString error;
+    const auto source = crawler->analysisRequest( QStringLiteral( "whole_file" ), &error );
+    if ( !source ) {
+        return embedFailure( error, tr( "The lines of this tab cannot be read (%1)." ).arg( error ) );
+    }
+    const auto lineCount = static_cast<quint64>( source->snapshot.lineCount.get() );
+    const auto fileKey = fileKeyFor( path, lineCount );
+
+    if ( action == QLatin1String( "build" ) ) {
+        AiEmbeddings::Source build;
+        build.path = path;
+        build.fileKey = fileKey;
+        build.lineCount = lineCount;
+        const auto logData = source->source;
+        build.read = [ logData ]( quint64 first, quint64 count ) {
+            const auto read = logData->getLines(
+                LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
+                LinesCount( static_cast<LinesCount::UnderlyingType>( count ) ) );
+            return std::vector<QString>( read.begin(), read.end() );
+        };
+        QString reason;
+        if ( !embeddings.startBuild( std::move( build ), &reason ) ) {
+            return embedFailure( reason, reasonMessage( reason ) );
+        }
+        LOG_INFO << "AI vector index build started tab=" << tabId << " lines=" << lineCount;
+    }
+    else if ( action == QLatin1String( "cancel" ) ) {
+        if ( !embeddings.cancelBuild( path ) ) {
+            return embedFailure( "not_running", tr( "No index of this file is being built." ),
+                                 CommanderResultCode::NotFound );
+        }
+    }
+    else if ( action == QLatin1String( "delete" ) ) {
+        if ( !embeddings.deleteIndex( path, &error ) ) {
+            return embedFailure( "delete_failed", error );
+        }
+    }
+    auto payload = embeddings.status( path, fileKey );
+    payload.insert( "tabId", tabId );
+    return commanderSuccess( {}, payload );
+}
+
+CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request )
+{
+    const auto& arguments = request.analysisArguments;
+    auto* crawler = commanderTargetCrawler( request );
+    if ( !crawler ) {
+        return embedFailure( "source_not_found", tr( "Requested tab was not found." ),
+                             CommanderResultCode::NotFound );
+    }
+    const auto index = paneArea_->indexOf( crawler );
+    QString error;
+    const auto source = crawler->analysisRequest( QStringLiteral( "whole_file" ), &error );
+    if ( !source ) {
+        return embedFailure( error, tr( "The lines of this tab cannot be read (%1)." ).arg( error ) );
+    }
+    const auto lineCount = static_cast<quint64>( source->snapshot.lineCount.get() );
+
+    AiEmbeddings::Query query;
+    query.path = session_.getFilename( crawler );
+    query.fileKey = fileKeyFor( query.path, lineCount );
+    query.tabId = paneArea_->tabIdAt( index );
+    query.tabName = paneArea_->tabDisplayNameAt( index );
+    query.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );
+    query.sourceGeneration = source->snapshot.generation;
+
+    const auto limitValue = arguments.value( "limit", AiEmbeddings::DefaultLimit );
+    bool limitOk = false;
+    const auto limit = limitValue.toInt( &limitOk );
+    if ( !limitOk || limit < 1 || limit > AiEmbeddings::MaxLimit ) {
+        return embedFailure( "invalid_limit",
+                             tr( "limit must be 1 to %1." ).arg( AiEmbeddings::MaxLimit ) );
+    }
+    query.limit = limit;
+
+    if ( arguments.contains( "line" ) ) {
+        bool lineOk = false;
+        const auto line = arguments.value( "line" ).toULongLong( &lineOk );
+        if ( !lineOk || line == 0 || line > lineCount ) {
+            return embedFailure( "invalid_line",
+                                 tr( "line must be 1 to %1." ).arg( lineCount ) );
+        }
+        query.text = source->source->getLineString(
+            LineNumber( static_cast<LineNumber::UnderlyingType>( line - 1 ) ) );
+        query.origin = QStringLiteral( "line %1" ).arg( line );
+    }
+    else {
+        query.text = arguments.value( "text" ).toString();
+        query.origin = QStringLiteral( "text" );
+    }
+
+    QString reason;
+    const auto id = AiEmbeddings::instance().startSimilar( query, &reason );
+    if ( id.isEmpty() ) {
+        return embedFailure( reason, reasonMessage( reason ) );
+    }
+    const auto& embeddings = AiEmbeddings::instance();
+    const auto* entry = AiService::instance().history().find( id );
+    const auto state = embeddings.isRunning( id ) ? QStringLiteral( "running" )
+                       : entry                    ? entry->state
+                                                  : QStringLiteral( "failed" );
+    LOG_INFO << "AI similar lines requested id=" << id << " tab=" << query.tabId
+             << " origin=" << query.origin << " limit=" << limit;
+    return commanderSuccess( {}, { { "id", id }, { "state", state } } );
+}

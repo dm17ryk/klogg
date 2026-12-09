@@ -469,6 +469,14 @@ private:
             "(default visible: sample lines that show the log format), send, digest, as ai_ask. "
             "ai_history returns the proposed pattern and options, checked on the sent lines; "
             "nothing is searched until set_regex_lab or search runs it.\n"
+            "  ai_index [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
+            "    Vector index of the tab's file for similar-lines search (needs an embedding model "
+            "in Preferences > AI): action status (default), build, cancel or delete; deleteAll "
+            "true deletes every stored index. Returns the state and the build progress.\n"
+            "  ai_similar [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
+            "    Lines similar in meaning: text, or line (1-based) to use that line's text; limit "
+            "(1..500, default 50). Needs a ready index; returns the history id, read the hits "
+            "with ai_history.\n"
             "  ai_history [--analysis-json <json> | --json-file <request.json>]\n"
             "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"
             "  ai_cancel [--analysis-json <json> | --json-file <request.json>]  (id: a running "
@@ -2441,11 +2449,20 @@ private:
         case CommanderAction::AiHistory:
         case CommanderAction::AiCancel:
         case CommanderAction::AiDetectLocal:
-        case CommanderAction::AiSearch: {
-            // ai_history takes no JSON for the whole list, ai_detect_local none for a first run.
-            if ( ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal )
-                 && !parser.isSet( "analysis-json" )
-                 && !parser.isSet( jsonFileOption ) ) {
+        case CommanderAction::AiSearch:
+        case CommanderAction::AiIndex:
+        case CommanderAction::AiSimilar: {
+            // ai_history takes no JSON for the whole list, ai_detect_local none for a first run,
+            // ai_index none for the status (of the selected tab).
+            const bool noJson = !parser.isSet( "analysis-json" ) && !parser.isSet( jsonFileOption );
+            if ( noJson
+                 && ( *action == CommanderAction::AiHistory
+                      || *action == CommanderAction::AiDetectLocal ) ) {
+                break;
+            }
+            if ( noJson && *action == CommanderAction::AiIndex ) {
+                if ( !validateTabSelector( commanderActionToString( *action ), false, true ) )
+                    return result;
                 break;
             }
             auto json = readAnalysisJson();

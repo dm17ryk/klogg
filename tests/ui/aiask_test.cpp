@@ -2,6 +2,7 @@
 // redaction before send (asserted on the captured request), size cap, cited lines that jump to the
 // right line, and the stored history.
 #include "aiaskdock.h"
+#include "aiembedservice.h"
 #include "aifakeprovider.h"
 #include "aiservice.h"
 #include "crawlerwidget.h"
@@ -434,4 +435,147 @@ TEST_CASE( "Find lines proposes a search that runs only when the user chooses", 
     CHECK_FALSE( openLab->isVisible() );
     CHECK_FALSE( dock->openProposalInLab().ok() );
     service.setProviderOverride( nullptr );
+}
+
+TEST_CASE( "Similar lines builds a local index and links the closest lines", "[ui][ai]" )
+{
+    ProviderReset reset;
+    auto& service = AiService::instance();
+    auto& embeddings = AiEmbeddings::instance();
+    QTemporaryDir indexes;
+    embeddings.setIndexDirectory( indexes.path() );
+    struct EmbeddingReset {
+        ~EmbeddingReset()
+        {
+            AiService::instance().setEmbeddingProviderOverride( nullptr );
+            AiEmbeddings::instance().setIndexDirectory( {} );
+        }
+    } embeddingReset;
+
+    auto session = std::make_shared<Session>();
+    auto& settings = SessionInfo::getSynced();
+    const QString windowId = "AiSimilarIntegration";
+    settings.add( windowId );
+    settings.save();
+    MainWindow window( WindowSession{ session, windowId, 0 } );
+    window.show();
+
+    QTemporaryDir directory;
+    const auto path = directory.filePath( "sockets.log" );
+    {
+        QFile file( path );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "tcp send failed err=-5\n"
+                    "socket 3 closed\n"
+                    "modem ready from 10.0.0.9\n"
+                    "tcp send failed err=-11\n" );
+    }
+    CommanderRequest open;
+    open.action = CommanderAction::OpenFile;
+    open.filePath = path;
+    REQUIRE( window.executeCommanderRequest( open ).ok() );
+    auto* crawler = window.findChild<CrawlerWidget*>();
+    REQUIRE( crawler );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            QString error;
+            const auto request = crawler->analysisRequest( "whole_file", &error );
+            return !crawler->isLoadingInProgress() && request
+                   && request->snapshot.lineCount.get() == 4;
+        },
+        10000 ) );
+    const auto tabId = window.findChild<TabbedCrawlerWidget*>()->tabIdAt( 0 );
+    REQUIRE( crawler->findChild<QAction*>( "similarLinesAction" ) );
+
+    // Without an embedding model nothing is indexed or sent.
+    auto refused = aiCommand( window, CommanderAction::AiIndex, { { "action", "build" } }, tabId );
+    CHECK( refused.payload.value( "reason" ) == "embeddings_disabled" );
+
+    auto chat = std::make_shared<FakeAiProvider>();
+    auto fake = std::make_shared<FakeAiProvider>();
+    service.setProviderOverride( chat );
+    service.setEmbeddingProviderOverride( fake );
+    const auto status = aiCommand( window, CommanderAction::AiIndex, {}, tabId );
+    REQUIRE( status.ok() );
+    CHECK( status.payload.value( "state" ) == "none" );
+    refused = aiCommand( window, CommanderAction::AiSimilar, { { "text", "send failed" } }, tabId );
+    CHECK( refused.payload.value( "reason" ) == "index_missing" );
+    CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "line", 9 } }, tabId )
+               .payload.value( "reason" )
+           == "invalid_line" );
+
+    // The panel builds the index: the lines are redacted and grouped before they are sent.
+    auto* dock = window.findChild<AiAskDock*>( "aiAskDock" );
+    REQUIRE( dock );
+    dock->prepareSimilar( 0 );
+    CHECK( dock->state().value( "mode" ) == "similar" );
+    CHECK( dock->state().value( "indexState" ) == "none" );
+    auto* build = dock->findChild<QPushButton*>( "aiAskBuildIndex" );
+    REQUIRE( build );
+    REQUIRE( build->isEnabled() );
+    build->click();
+    REQUIRE( QTest::qWaitFor( [ & ] { return dock->state().value( "indexState" ) == "ready"; },
+                              10000 ) );
+    QStringList sentTexts;
+    for ( const auto& request : fake->embedRequests() ) {
+        sentTexts += request.inputs;
+    }
+    CHECK( sentTexts.size() == 3 ); // lines 1 and 4 differ only in a number
+    CHECK_FALSE( sentTexts.join( '\n' ).contains( "10.0.0.9" ) );
+    CHECK( chat->chatRequests().empty() );
+
+    // A query from the panel lists the closest texts, linked to their lines.
+    dock->findChild<QPlainTextEdit*>( "aiAskQuestion" )->setPlainText( "tcp send failed" );
+    auto* send = dock->findChild<QPushButton*>( "aiAskSend" );
+    REQUIRE( send->isEnabled() );
+    send->click();
+    auto* answer = dock->findChild<QTextBrowser*>( "aiAskAnswer" );
+    REQUIRE( QTest::qWaitFor( [ & ] { return answer->toHtml().contains( "cilogg-line:4" ); },
+                              5000 ) );
+    const auto history = aiCommand( window, CommanderAction::AiHistory, { { "limit", 1 } } );
+    const auto entry = history.payload.value( "entries" ).toList().value( 0 ).toMap();
+    CHECK( entry.value( "kind" ) == "similar" );
+    const auto hits = entry.value( "similar" ).toMap().value( "hits" ).toList();
+    REQUIRE_FALSE( hits.isEmpty() );
+    CHECK( hits.front().toMap().value( "lines" ).toList()
+           == QVariantList{ QVariant::fromValue( quint64{ 1 } ),
+                            QVariant::fromValue( quint64{ 4 } ) } );
+
+    // "Find similar lines" on line 3: its own text comes first, redacted.
+    dock->prepareSimilar( 3 );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            const auto latest = aiCommand( window, CommanderAction::AiHistory, { { "limit", 1 } } )
+                                    .payload.value( "entries" )
+                                    .toList()
+                                    .value( 0 )
+                                    .toMap();
+            return latest.value( "similar" ).toMap().value( "origin" ) == "line 3"
+                   && latest.value( "state" ) == "completed";
+        },
+        5000 ) );
+    const auto byLine = aiCommand( window, CommanderAction::AiHistory, { { "limit", 1 } } )
+                            .payload.value( "entries" )
+                            .toList()
+                            .value( 0 )
+                            .toMap();
+    CHECK_FALSE( byLine.value( "question" ).toString().contains( "10.0.0.9" ) );
+    CHECK( byLine.value( "similar" )
+               .toMap()
+               .value( "hits" )
+               .toList()
+               .value( 0 )
+               .toMap()
+               .value( "lines" )
+               .toList()
+           == QVariantList{ QVariant::fromValue( quint64{ 3 } ) } );
+
+    // Deleting the index makes the queries refuse again.
+    auto* remove = dock->findChild<QPushButton*>( "aiAskDeleteIndex" );
+    REQUIRE( remove->isEnabled() );
+    remove->click();
+    CHECK( dock->state().value( "indexState" ) == "none" );
+    CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "text", "x" } }, tabId )
+               .payload.value( "reason" )
+           == "index_missing" );
 }

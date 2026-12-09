@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 
 #include "aiask.h"
+#include "aiembedservice.h"
 #include "aisearch.h"
 #include "aiservice.h"
 
@@ -81,6 +82,80 @@ QString proposalHtml( const QVariantMap& proposal )
                                       : QStringLiteral( ": " ) + lines.join( ", " ).toHtmlEscaped() );
     return html;
 }
+
+// Similar lines (#351): each hit is a distinct line text with its score and the lines that hold
+// it, linked; the stored list of lines is cut, the count is not.
+QString similarHtml( const QVariantMap& similar )
+{
+    const auto hits = similar.value( "hits" ).toList();
+    QString html = AiAskDock::tr( "<p>%1 similar texts among %2 distinct texts of %3 lines.</p>" )
+                       .arg( hits.size() )
+                       .arg( similar.value( "indexTexts" ).toULongLong() )
+                       .arg( similar.value( "indexedLines" ).toULongLong() );
+    if ( similar.value( "partial" ).toBool() ) {
+        html += QStringLiteral( "<p><i>%1</i></p>" )
+                    .arg( similar.value( "partialNote" ).toString().toHtmlEscaped() );
+    }
+    html += QStringLiteral( "<ol>" );
+    for ( const auto& value : hits ) {
+        const auto hit = value.toMap();
+        QStringList links;
+        for ( const auto& line : hit.value( "lines" ).toList() ) {
+            links << QStringLiteral( "<a href=\"%1:%2\">L%2</a>" )
+                         .arg( LineScheme )
+                         .arg( line.toULongLong() );
+        }
+        const auto total = hit.value( "lineCount" ).toULongLong();
+        if ( total > static_cast<quint64>( links.size() ) ) {
+            links << AiAskDock::tr( "%1 more" ).arg( total - static_cast<quint64>( links.size() ) );
+        }
+        html += QStringLiteral( "<li><code>%1</code> <i>(%2)</i><br>%3</li>" )
+                    .arg( hit.value( "text" ).toString().toHtmlEscaped() )
+                    .arg( hit.value( "score" ).toDouble(), 0, 'f', 3 )
+                    .arg( links.join( QStringLiteral( ", " ) ) );
+    }
+    html += QStringLiteral( "</ol>" );
+    return html;
+}
+
+QString indexSummary( const QVariantMap& status )
+{
+    const auto state = status.value( "state" ).toString();
+    if ( state == QLatin1String( "building" ) ) {
+        const auto phase = status.value( "phase" ).toString();
+        if ( phase == QLatin1String( "embedding" ) ) {
+            return AiAskDock::tr( "Index: embedding %1 of %2 distinct texts..." )
+                .arg( status.value( "embeddedTexts" ).toULongLong() )
+                .arg( status.value( "texts" ).toULongLong() );
+        }
+        return AiAskDock::tr( "Index: %1 (%2 of %3 lines)..." )
+            .arg( phase )
+            .arg( status.value( "scannedLines" ).toULongLong() )
+            .arg( status.value( "totalLines" ).toULongLong() );
+    }
+    if ( state == QLatin1String( "ready" ) || state == QLatin1String( "stale" ) ) {
+        auto text = AiAskDock::tr( "Index: %1 distinct texts of %2 lines, %3, built %4." )
+                        .arg( status.value( "texts" ).toULongLong() )
+                        .arg( status.value( "totalLines" ).toULongLong() )
+                        .arg( status.value( "indexModel" ).toString(),
+                              status.value( "builtUtc" ).toString() );
+        if ( status.value( "partial" ).toBool() ) {
+            text += QLatin1Char( ' ' ) + status.value( "partialNote" ).toString();
+        }
+        if ( state == QLatin1String( "stale" ) ) {
+            text += QLatin1Char( ' ' )
+                    + AiAskDock::tr( "Out of date (%1): build it again." )
+                          .arg( status.value( "staleReason" ).toString() );
+        }
+        return text;
+    }
+    if ( state == QLatin1String( "failed" ) || state == QLatin1String( "cancelled" ) ) {
+        return AiAskDock::tr( "Index %1: %2" ).arg( state, status.value( "error" ).toString() );
+    }
+    return AiAskDock::tr( "This file has no index yet. Build it to find similar lines; the lines "
+                          "go only to the embedding model set in Preferences > AI (model %1)." )
+        .arg( status.value( "model" ).toString() );
+}
 } // namespace
 
 AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, CurrentTab currentTab,
@@ -100,6 +175,7 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     mode_->setObjectName( QStringLiteral( "aiAskMode" ) );
     mode_->addItem( tr( "Answer a question" ), kind::Ask );
     mode_->addItem( tr( "Find lines (proposes a search)" ), kind::Search );
+    mode_->addItem( tr( "Similar lines (local index)" ), kind::Similar );
     modeRow->addWidget( new QLabel( tr( "Mode:" ) ) );
     modeRow->addWidget( mode_ );
     modeRow->addStretch();
@@ -118,7 +194,8 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     scope_->addItem( tr( "Visible lines" ), scope::Visible );
     scope_->addItem( tr( "Whole tab" ), scope::Tab );
     scope_->addItem( tr( "Search results" ), scope::Search );
-    scopeRow->addWidget( new QLabel( tr( "About:" ) ) );
+    scopeLabel_ = new QLabel( tr( "About:" ) );
+    scopeRow->addWidget( scopeLabel_ );
     scopeRow->addWidget( scope_ );
     previewButton_ = new QPushButton( tr( "Preview" ) );
     previewButton_->setObjectName( QStringLiteral( "aiAskPreview" ) );
@@ -128,6 +205,24 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     scopeRow->addWidget( neverSend_ );
     scopeRow->addStretch();
     layout->addLayout( scopeRow );
+
+    indexRow_ = new QWidget;
+    auto* indexLayout = new QHBoxLayout( indexRow_ );
+    indexLayout->setContentsMargins( 0, 0, 0, 0 );
+    buildIndexButton_ = new QPushButton( tr( "Build index" ) );
+    buildIndexButton_->setObjectName( QStringLiteral( "aiAskBuildIndex" ) );
+    buildIndexButton_->setToolTip( tr( "Embed the distinct line texts of this file with the "
+                                       "embedding model, redacted, and keep the index on disk." ) );
+    cancelIndexButton_ = new QPushButton( tr( "Stop" ) );
+    cancelIndexButton_->setObjectName( QStringLiteral( "aiAskCancelIndex" ) );
+    deleteIndexButton_ = new QPushButton( tr( "Delete index" ) );
+    deleteIndexButton_->setObjectName( QStringLiteral( "aiAskDeleteIndex" ) );
+    indexLayout->addWidget( buildIndexButton_ );
+    indexLayout->addWidget( cancelIndexButton_ );
+    indexLayout->addWidget( deleteIndexButton_ );
+    indexLayout->addStretch();
+    indexRow_->setVisible( false );
+    layout->addWidget( indexRow_ );
 
     summary_ = new QLabel;
     summary_->setObjectName( QStringLiteral( "aiAskSummary" ) );
@@ -182,6 +277,18 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     connect( question_, &QPlainTextEdit::textChanged, this, [ this ] {
         sendButton_->setEnabled( previewSendable_ && !question_->toPlainText().trimmed().isEmpty() );
     } );
+    connect( buildIndexButton_, &QPushButton::clicked, this,
+             [ this ] { indexCommand( QStringLiteral( "build" ) ); } );
+    connect( cancelIndexButton_, &QPushButton::clicked, this,
+             [ this ] { indexCommand( QStringLiteral( "cancel" ) ); } );
+    connect( deleteIndexButton_, &QPushButton::clicked, this,
+             [ this ] { indexCommand( QStringLiteral( "delete" ) ); } );
+    // Build progress, a finished or failed build: the state of the previewed tab's file.
+    connect( &AiEmbeddings::instance(), &AiEmbeddings::indexChanged, this, [ this ]( const QString& ) {
+        if ( isVisible() && similarMode() ) {
+            refreshIndex();
+        }
+    } );
     connect( neverSend_, &QCheckBox::clicked, this, [ this ]( bool checked ) {
         // The flag is for the tab the preview shows, not whichever tab became current since.
         setNeverSend_( previewTabId_.isEmpty() ? currentTab_() : previewTabId_, checked );
@@ -232,11 +339,32 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
 
 CommanderAction AiAskDock::askAction() const
 {
-    return mode_->currentData() == kind::Search ? CommanderAction::AiSearch : CommanderAction::AiAsk;
+    const auto mode = mode_->currentData();
+    return mode == kind::Search    ? CommanderAction::AiSearch
+           : mode == kind::Similar ? CommanderAction::AiSimilar
+                                   : CommanderAction::AiAsk;
+}
+
+bool AiAskDock::similarMode() const
+{
+    return mode_->currentData() == kind::Similar;
 }
 
 void AiAskDock::modeChanged()
 {
+    const bool similar = similarMode();
+    // Similar lines need no scope and no preview: only the query text goes out, redacted.
+    for ( QWidget* widget : std::initializer_list<QWidget*>{ scopeLabel_, scope_, previewButton_,
+                                                             neverSend_, sentText_ } ) {
+        widget->setVisible( !similar );
+    }
+    indexRow_->setVisible( similar );
+    if ( similar ) {
+        question_->setPlaceholderText(
+            tr( "A log line or a description, e.g. \"connection lost to the server\"" ) );
+        refreshPreview();
+        return;
+    }
     const bool search = askAction() == CommanderAction::AiSearch;
     question_->setPlaceholderText(
         search ? tr( "Describe the lines to find, e.g. \"the socket closes right after a failed "
@@ -275,8 +403,90 @@ void AiAskDock::prepare( const QString& kind )
     question_->setFocus();
 }
 
+void AiAskDock::prepareSimilar( quint64 line )
+{
+    show();
+    raise();
+    const auto index = mode_->findData( kind::Similar );
+    if ( index >= 0 && index != mode_->currentIndex() ) {
+        mode_->setCurrentIndex( index ); // refreshes the index state
+    }
+    else {
+        refreshIndex();
+    }
+    refreshHistory();
+    question_->setFocus();
+    if ( line == 0 ) {
+        return;
+    }
+    if ( indexState_ != QLatin1String( "ready" ) ) {
+        summary_->setText( tr( "Build the index of this file first, then look for lines similar "
+                               "to line %1." )
+                               .arg( line )
+                           + QLatin1Char( ' ' ) + summary_->text() );
+        return;
+    }
+    findSimilar( { { "line", QVariant::fromValue( line ) } } );
+}
+
+void AiAskDock::refreshIndex()
+{
+    previewSendable_ = false;
+    sendButton_->setEnabled( false );
+    previewTabId_ = currentTab_();
+    CommanderRequest status = request( CommanderAction::AiIndex, {} );
+    status.tabId = previewTabId_;
+    const auto result = execute_( status );
+    const auto& payload = result.payload;
+    indexState_ = result.ok() ? payload.value( "state" ).toString() : QString{};
+    const bool building = indexState_ == QLatin1String( "building" );
+    const bool stored
+        = indexState_ == QLatin1String( "ready" ) || indexState_ == QLatin1String( "stale" );
+    buildIndexButton_->setText( stored ? tr( "Rebuild index" ) : tr( "Build index" ) );
+    buildIndexButton_->setEnabled( result.ok() && !building && payload.value( "enabled" ).toBool() );
+    cancelIndexButton_->setEnabled( building );
+    deleteIndexButton_->setEnabled( stored );
+    if ( !result.ok() ) {
+        summary_->setText( result.message );
+        return;
+    }
+    summary_->setText( payload.value( "enabled" ).toBool()
+                           ? indexSummary( payload )
+                           : tr( "No embedding model is set (Preferences > AI)." ) );
+    previewSendable_ = indexState_ == QLatin1String( "ready" );
+    sendButton_->setEnabled( previewSendable_ && !question_->toPlainText().trimmed().isEmpty() );
+}
+
+void AiAskDock::indexCommand( const QString& action )
+{
+    CommanderRequest command = request( CommanderAction::AiIndex, { { "action", action } } );
+    command.tabId = previewTabId_.isEmpty() ? currentTab_() : previewTabId_;
+    const auto result = execute_( command );
+    refreshIndex();
+    if ( !result.ok() ) {
+        summary_->setText( result.message + QLatin1Char( ' ' ) + summary_->text() );
+    }
+}
+
+void AiAskDock::findSimilar( const QVariantMap& arguments )
+{
+    CommanderRequest similar = request( CommanderAction::AiSimilar, arguments );
+    similar.tabId = previewTabId_;
+    const auto result = execute_( similar );
+    if ( !result.ok() ) {
+        summary_->setText( result.message + QLatin1Char( ' ' ) + summary_->text() );
+        return;
+    }
+    refreshHistory();
+    showEntry( result.payload.value( "id" ).toString() );
+}
+
 void AiAskDock::refreshPreview()
 {
+    if ( similarMode() ) {
+        refreshIndex();
+        return;
+    }
     previewSendable_ = false;
     previewDigest_.clear();
     sendButton_->setEnabled( false );
@@ -315,6 +525,10 @@ void AiAskDock::refreshPreview()
 
 void AiAskDock::send()
 {
+    if ( similarMode() ) {
+        findSimilar( { { "text", question_->toPlainText() } } );
+        return;
+    }
     CommanderRequest ask = request( askAction(),
                                     { { "question", question_->toPlainText() },
                                       { "scope", scope_->currentData() },
@@ -350,9 +564,10 @@ void AiAskDock::refreshHistory()
     history_->clear();
     for ( const auto& value : entries ) {
         const auto entry = value.toMap();
-        const auto label = entry.value( "kind" ) == kind::Search
-                               ? tr( "[%1, find] %2 - %3" )
-                               : QStringLiteral( "[%1] %2 - %3" );
+        const auto entryKind = entry.value( "kind" );
+        const auto label = entryKind == kind::Search    ? tr( "[%1, find] %2 - %3" )
+                           : entryKind == kind::Similar ? tr( "[%1, similar] %2 - %3" )
+                                                        : QStringLiteral( "[%1] %2 - %3" );
         auto* item = new QListWidgetItem( label.arg( entry.value( "state" ).toString(),
                                                      entry.value( "tabName" ).toString(),
                                                      entry.value( "question" ).toString() ) );
@@ -383,6 +598,31 @@ void AiAskDock::showEntry( const QString& id )
     for ( auto* button : { openLabButton_, runSearchButton_ } ) {
         button->setVisible( isSearch );
         button->setEnabled( !shownProposal_.isEmpty() );
+    }
+    if ( entry.value( "kind" ) == kind::Similar ) {
+        const auto similar = entry.value( "similar" ).toMap();
+        const auto origin = similar.value( "origin" ).toString();
+        const auto queryText = entry.value( "question" ).toString();
+        const auto title = origin == QLatin1String( "text" )
+                               ? tr( "Similar to: %1" ).arg( queryText )
+                               : tr( "Similar to %1: %2" ).arg( origin, queryText );
+        QString html = QStringLiteral( "<p><b>%1</b><br><i>%2, %3</i></p>" )
+                           .arg( title.toHtmlEscaped(),
+                                 entry.value( "tabName" ).toString().toHtmlEscaped(),
+                                 entry.value( "provider" ).toString().toHtmlEscaped() );
+        if ( state == QLatin1String( "running" ) ) {
+            html += tr( "Waiting for the embedding model..." );
+        }
+        else if ( state == QLatin1String( "completed" ) ) {
+            html += similarHtml( similar );
+        }
+        else {
+            html += tr( "No result (%1): %2" )
+                        .arg( state.toHtmlEscaped(),
+                              entry.value( "error" ).toString().toHtmlEscaped() );
+        }
+        answer_->setHtml( html );
+        return;
     }
     QString html = QStringLiteral( "<p><b>%1</b><br><i>%2, %3 of %4 lines, %5</i></p>" )
                        .arg( entry.value( "question" ).toString().toHtmlEscaped(),
@@ -485,5 +725,6 @@ QVariantMap AiAskDock::state() const
              { "summary", summary_->text() },
              { "sendEnabled", sendButton_->isEnabled() },
              { "previewTabId", previewTabId_ },
+             { "indexState", indexState_ },
              { "shownId", shownId_ } };
 }

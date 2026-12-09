@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QVBoxLayout>
 
+#include "aiembedservice.h"
 #include "aiservice.h"
 #include "log.h"
 
@@ -200,6 +201,29 @@ void AiSettingsWidget::build()
     sentLayout->addRow( QString{}, customRulesStatus_ );
     layout->addWidget( sent );
 
+    // Similar lines (#351): local by default, the address of the local endpoint unless set.
+    auto* embeddings = new QGroupBox( tr( "Similar lines (embeddings)" ) );
+    auto* embeddingsLayout = new QFormLayout( embeddings );
+    embeddingModelEdit_ = new QLineEdit;
+    embeddingModelEdit_->setObjectName( QStringLiteral( "aiEmbeddingModelEdit" ) );
+    embeddingModelEdit_->setPlaceholderText( tr( "e.g. nomic-embed-text; empty: off" ) );
+    embeddingsLayout->addRow( tr( "Embedding model:" ), embeddingModelEdit_ );
+    embeddingUrlEdit_ = new QLineEdit;
+    embeddingUrlEdit_->setObjectName( QStringLiteral( "aiEmbeddingUrlEdit" ) );
+    embeddingUrlEdit_->setPlaceholderText( tr( "empty: the local endpoint's address" ) );
+    embeddingsLayout->addRow( tr( "Address:" ), embeddingUrlEdit_ );
+    embeddingStatus_ = new QLabel;
+    embeddingStatus_->setObjectName( QStringLiteral( "aiEmbeddingStatus" ) );
+    embeddingStatus_->setWordWrap( true );
+    embeddingsLayout->addRow( QString{}, embeddingStatus_ );
+    deleteIndexesButton_ = new QPushButton( tr( "Delete all vector indexes" ) );
+    deleteIndexesButton_->setObjectName( QStringLiteral( "aiDeleteIndexesButton" ) );
+    deleteIndexesButton_->setToolTip(
+        tr( "The indexes kept on this PC for similar-lines search; they are built again on "
+            "request." ) );
+    embeddingsLayout->addRow( QString{}, deleteIndexesButton_ );
+    layout->addWidget( embeddings );
+
     statusLabel_ = new QLabel;
     statusLabel_->setObjectName( QStringLiteral( "aiStatusLabel" ) );
     statusLabel_->setWordWrap( true );
@@ -265,6 +289,19 @@ void AiSettingsWidget::build()
     }
     connect( testButton_, &QPushButton::clicked, this, &AiSettingsWidget::testConnection );
     connect( forgetKeyButton_, &QPushButton::clicked, this, &AiSettingsWidget::forgetKey );
+    for ( auto* edit : { embeddingModelEdit_, embeddingUrlEdit_ } ) {
+        connect( edit, &QLineEdit::textChanged, this, &AiSettingsWidget::updateState );
+    }
+    connect( deleteIndexesButton_, &QPushButton::clicked, this, [ this ] {
+        const auto deleted = AiEmbeddings::instance().deleteAll();
+        LOG_INFO << "AI vector indexes deleted from Preferences count=" << deleted;
+        embeddingStatus_->setText( tr( "%n vector index(es) deleted.", nullptr, deleted ) );
+    } );
+}
+
+QString AiSettingsWidget::embeddingStatusText() const
+{
+    return embeddingStatus_->text();
 }
 
 void AiSettingsWidget::load( const ProviderSettings& settings )
@@ -282,6 +319,8 @@ void AiSettingsWidget::load( const ProviderSettings& settings )
     localDecideBox_->setChecked( settings.localDecide );
     timeoutSpin_->setValue( settings.timeoutSeconds );
     maxTokensSpin_->setValue( settings.maxOutputTokens );
+    embeddingModelEdit_->setText( settings.embeddingModel );
+    embeddingUrlEdit_->setText( settings.embeddingBaseUrl );
     cloudKeyEdit_->clear();
     localKeyEdit_->clear();
     refreshStoredKeys();
@@ -304,6 +343,8 @@ ProviderSettings AiSettingsWidget::current() const
     settings.localDecide = localDecideBox_->isChecked();
     settings.timeoutSeconds = timeoutSpin_->value();
     settings.maxOutputTokens = maxTokensSpin_->value();
+    settings.embeddingModel = embeddingModelEdit_->text().trimmed();
+    settings.embeddingBaseUrl = embeddingUrlEdit_->text().trimmed();
     return settings;
 }
 
@@ -455,6 +496,21 @@ void AiSettingsWidget::updateState()
     // Setup help while choosing a local model: with the provider off or local.
     localSetupGroup_->setVisible( settings.kind != ProviderKind::Cloud );
     forgetKeyButton_->setEnabled( settings.kind != ProviderKind::Off );
+
+    if ( settings.kind == ProviderKind::Off || settings.embeddingModel.isEmpty() ) {
+        embeddingStatus_->setText( tr( "Similar-lines search is off: no embedding model is set." ) );
+    }
+    else if ( const auto embedding = validateEmbeddings( settings ); !embedding.endpoint ) {
+        embeddingStatus_->setText( tr( "Not usable: %1" ).arg( embedding.error ) );
+    }
+    else {
+        embeddingStatus_->setText(
+            embedding.endpoint->loopback
+                ? tr( "Local only: the lines are embedded on this PC (%1)." )
+                      .arg( embedding.endpoint->baseUrl.toString() )
+                : tr( "Sends the redacted line texts of the files you index to %1." )
+                      .arg( embedding.endpoint->baseUrl.host() ) );
+    }
 
     if ( settings.kind == ProviderKind::Off ) {
         statusLabel_->setText( tr( "AI features are off. CILogg works exactly as without them." ) );

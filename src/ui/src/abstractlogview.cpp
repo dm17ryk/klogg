@@ -698,6 +698,7 @@ void AbstractLogView::mousePressEvent( QMouseEvent* mouseEvent )
         }
         // Display the popup (blocking)
         askAiAction_->setVisible( cilogg::ai::AiService::instance().isEnabled() );
+        similarLinesAction_->setVisible( cilogg::ai::AiService::instance().embeddingsEnabled() );
         popupMenu_->exec( QCursor::pos( activeScreen( this ) ) );
         if ( auto* pluginHost = dynamic_cast<PluginMenuHost*>( menuHostWindow.data() ) ) {
             pluginHost->removePluginLogEntries( *popupMenu_, pluginEntries );
@@ -2572,6 +2573,12 @@ void AbstractLogView::createMenu()
     askAiAction_->setObjectName( "askAiAction" );
     askAiAction_->setVisible( false );
     connect( askAiAction_, &QAction::triggered, this, [ this ] { Q_EMIT askAiRequested(); } );
+    // Shown only while an embedding model is set (#351).
+    similarLinesAction_ = popupMenu_->addAction( tr( "Find similar lines..." ) );
+    similarLinesAction_->setObjectName( "similarLinesAction" );
+    similarLinesAction_->setVisible( false );
+    connect( similarLinesAction_, &QAction::triggered, this,
+             [ this ] { Q_EMIT similarLinesRequested(); } );
     highlightersMenu_ = new HighlightersMenu( tr( "Highlighters" ), popupMenu_ );
     popupMenu_->addMenu( highlightersMenu_ );
     colorLabelsMenu_ = popupMenu_->addMenu( tr( "Color labels" ) );

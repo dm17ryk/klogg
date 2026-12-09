@@ -328,6 +328,8 @@ Q_SIGNALS:
     void analyzeSelectionRequested();
     // Ask AI (#261) about the selected lines.
     void askAiRequested();
+    // Lines similar in meaning to the selected one (#351).
+    void similarLinesRequested();
     void changeFontSize( bool increase );
 
     void addColorLabel( size_t label );
@@ -559,6 +561,7 @@ private:
     QAction* sendToScratchpadAction_;
     QAction* replaceInScratchpadAction_;
     QAction* askAiAction_ = nullptr;
+    QAction* similarLinesAction_ = nullptr;
     QMenu* sendToPreviewMenu_ = nullptr;
     QAction* saveToFileAction_;
     QAction* saveSelectedToFileAction_;

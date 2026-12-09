@@ -512,6 +512,8 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
                                { "limit", limit },
                                { "indexTexts", static_cast<int>( index->entries.size() ) },
                                { "indexedLines", QVariant::fromValue( index->groupedLines ) },
+                               { "partial", index->partial },
+                               { "partialNote", index->partialNote },
                                { "hits", QVariantList{} } };
     entry.similar = similar;
     const auto id = entry.id;

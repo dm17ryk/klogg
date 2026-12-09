@@ -124,6 +124,9 @@ enum class CommanderAction {
     AiDetectLocal,
     // Natural-language search proposals (#340).
     AiSearch,
+    // Semantic search with local embeddings (#351).
+    AiIndex,
+    AiSimilar,
 };
 
 enum class CommanderResultCode {

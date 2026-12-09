@@ -391,14 +391,37 @@ model wrote.
 Every entry also records how long the provider took and the tokens it reported, so the speed of
 a local model can be compared run by run.
 
+**Similar lines.** Find the lines that mean the same thing as a line or a description, even when
+the words differ (*"connection lost"* also finds *"socket closed by peer"*). It needs an
+**embedding model** in Settings > AI > Similar lines, e.g. `nomic-embed-text` served by Ollama or
+LM Studio; the address is the local endpoint's unless you set another one, and with private mode
+on only an address on this PC is accepted. Without an embedding model the feature is off and
+nothing is sent.
+
+Switch the panel's *Mode* to **Similar lines** and press **Build index**. CILogg reads the file in
+the background, redacts every line with the Ask AI rules, groups lines that differ only in
+numbers, hex values and spacing, and sends each distinct text once to the embedding model. The
+panel shows the progress (lines read, texts embedded) and can stop the build. The index is kept
+on this PC (one file per log, compact 8-bit vectors), so opening the same file again finds it;
+if the file or the embedding model changed, the panel says the index is out of date. A file with
+more than 100,000 distinct texts is indexed partially, and the index says so.
+
+Type a line or a description and press **Send**, or right-click a line and choose **Find similar
+lines...**. The result lists the closest texts with their similarity score and links to the lines
+that hold them; it is kept in the history like any answer. The query is redacted the same way.
+**Delete index** removes the index of the tab's file, and **Delete all vector indexes** in
+Settings > AI removes them all.
+
 The same operations are commands, so scripts and MCP clients do exactly what the panel does:
 
 | Command | JSON (`--analysis-json` / `--json-file`, MCP `analysis_json`) | Result |
 |---|---|---|
 | `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (`true` or `false`, default `false`), `digest` (required with `send`) | Without `send`: the preview, including `text` and its `digest`. With `send` and the preview's `digest`: the history `id` (state `running`). |
 | `ai_search` | `question` (what to find), `scope` (default `visible`), `send`, `digest`, as `ai_ask` | Find lines: as `ai_ask`; a search preview has its own `digest`. The entry's `proposal` holds `pattern`, `regex`, `boolean`, `caseSensitive`, `exclude`, `matchMode`, `explanation`, `valid`, `validationError`, `sampleLines`, `sampleMatches` and `matchedLines`. Run it with `set_regex_lab` or `search`. |
-| `ai_history` | optional `id`, or `limit` (1-200) | One `entry` (with `kind` `ask` or `search`, `elapsedMs`, `inputTokens`, `outputTokens`), or `entries` newest first |
-| `ai_cancel` | `id` | Cancels a running ask |
+| `ai_index` | optional `action` (`status`, `build`, `cancel`, `delete`; default `status`), or `deleteAll` (`true`) | The vector index of the tab's file: `state` (`none`, `building`, `ready`, `stale`, `failed`, `cancelled`), with the build `phase` and progress (`scannedLines`, `texts`, `embeddedTexts`) or the stored index (`texts`, `totalLines`, `partial`, `indexModel`, `builtUtc`, `buildMs`, `staleReason`). `deleteAll` returns the number `deleted`. |
+| `ai_similar` | `text`, or `line` (1-based) to use that line's text; `limit` (1-500, default 50) | Similar lines: the history `id`. The entry (`kind` `similar`) holds `similar.hits`, each with `text`, `score`, `lineCount` and up to 20 `lines`. Refused with `index_missing`, `index_stale` or `index_building` until the index is ready. |
+| `ai_history` | optional `id`, or `limit` (1-200) | One `entry` (with `kind` `ask`, `search` or `similar`, `elapsedMs`, `inputTokens`, `outputTokens`), or `entries` newest first |
+| `ai_cancel` | `id` | Cancels a running ask, search or similar-lines query |
 | `ai_detect_local` | optional `refresh` (`true` searches again) | Local setup help: `state` (`running`, `done`), the local `servers` found, `machine` and model `recommendations` (see [AI](#ai)) |
 
 A send always follows a preview: pass the preview's `digest`, and the send is refused
@@ -410,6 +433,8 @@ cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scop
 cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true,"digest":"<digest>"}'
 cilogg command --action ai_history --analysis-json '{"id":"<id>"}'
 cilogg command --action ai_search --analysis-json '{"question":"failed TCP sends","scope":"visible"}'
+cilogg command --action ai_index --analysis-json '{"action":"build"}'
+cilogg command --action ai_similar --analysis-json '{"text":"connection lost","limit":20}'
 ```
 
 <a name="plugin-repositories-guide"></a>
@@ -1271,6 +1296,12 @@ server reports token usage, about how many tokens per second), the answer, or
 the error.
 
 The timeout and the longest answer (in tokens) apply to every request.
+
+**Similar lines (embeddings).** Enter an embedding model (e.g. `nomic-embed-text`) to enable
+[similar-lines search](#ask-ai); leave it empty to keep it off. The address defaults to the local
+endpoint's (an OpenAI-compatible `/v1/embeddings`); set another one only if embeddings are served
+elsewhere, and with private mode on it must be on this PC. The page says whether the lines stay on
+this PC. *Delete all vector indexes* removes every stored index.
 
 **Local setup help.** With the provider *Off* or *Local endpoint*, press *Find
 local servers*. *CILogg* looks for colibri, llama.cpp `llama-server`, Ollama and

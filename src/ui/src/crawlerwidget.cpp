@@ -2275,6 +2275,10 @@ void CrawlerWidget::setup()
         lastAnalysisView_ = logMainView_;
         Q_EMIT askAiRequested();
     } );
+    connect( logMainView_, &AbstractLogView::similarLinesRequested, this, [ this ] {
+        lastAnalysisView_ = logMainView_;
+        Q_EMIT similarLinesRequested();
+    } );
     connect( logMainView_, &LogMainView::newSelection, this,
              [ this ]( auto ) { logMainView_->update(); } );
 
@@ -2552,6 +2556,10 @@ void CrawlerWidget::connectAllFilteredViewSlots( FilteredView* view )
     connect( view, &AbstractLogView::askAiRequested, this, [ this, view ] {
         lastAnalysisView_ = view;
         Q_EMIT askAiRequested();
+    } );
+    connect( view, &AbstractLogView::similarLinesRequested, this, [ this, view ] {
+        lastAnalysisView_ = view;
+        Q_EMIT similarLinesRequested();
     } );
     connect( view, &FilteredView::newSelection, view, [ view ]( auto ) { view->update(); } );
 
