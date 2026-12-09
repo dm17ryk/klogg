@@ -37,7 +37,7 @@ public:
     QFileDialog* fileDialog( const QString& pluginId, const QString& requestId ) const;
     // "<plugin>\n<id>" of the shown notifications, oldest first (the top of the stack).
     QStringList notificationKeys() const;
-    // Notification countdowns run `scale` times faster in tests (1.0 = real time).
+    // Notification timeouts are multiplied by `scale` (tests pass 0.01; 1.0 = real time).
     void setTimeScale( double scale )
     {
         timeScale_ = scale;

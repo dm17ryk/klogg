@@ -24,6 +24,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 constexpr int NoticeWidth = 360;
@@ -192,8 +193,9 @@ void PluginWindowNotices::showNotification( const QString& pluginId, const QJson
     } );
     const auto timeoutMs = params.value( "timeout_ms" ).toVariant().toLongLong();
     if ( timeoutMs > 0 ) {
-        notification->timer.start(
-            std::max( 1, static_cast<int>( static_cast<double>( timeoutMs ) / timeScale_ ) ) );
+        // timeScale_ multiplies like the message box countdowns: 0.01 in tests makes 1 s 10 ms.
+        notification->timer.start( std::max(
+            1, static_cast<int>( std::lround( static_cast<double>( timeoutMs ) * timeScale_ ) ) ) );
     }
     frame->installEventFilter( this );
     notifications_.push_back( std::move( notification ) );
