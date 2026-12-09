@@ -95,8 +95,9 @@ public:
     }
     // Plugin views and message boxes (docs/plugin-views.md). All are notifications.
     using Notification = std::function<void( const QString& method, const QJsonObject& params )>;
-    // Receives view/opened, view/closed, view/event and ui/message_result on the protocol
-    // reader thread; keep the handler short or hand work to another thread.
+    // Receives view/opened, view/closed, view/event, ui/message_result and (E17g2)
+    // ui/notification_result and ui/file_dialog_result on the protocol reader thread; keep the
+    // handler short or hand work to another thread.
     void onNotification( Notification callback )
     {
         notification_ = std::move( callback );
@@ -181,6 +182,46 @@ public:
             return;
         }
         notify( "menu/update", { { "menu_id", menuId }, { "items", items } } );
+    }
+    // E17g2 (docs/plugin-sdk-advanced.md sections 13.3 and 13.9). Each returns false, and sends
+    // nothing, on a host without the feature. The answers arrive through onNotification:
+    // ui/notification_result {notification_id, action} and ui/file_dialog_result {request_id,
+    // paths, cancelled}; a refused request has an `error`.
+    // ui/notify: {notification_id, title, text, tone, icon, timeout_ms, actions: [{id, label}],
+    // window_id}; the same notification_id replaces a shown one.
+    bool showNotification( const QJsonObject& notification )
+    {
+        if ( !supports( "notifications" ) ) {
+            return false;
+        }
+        notify( "ui/notify", notification );
+        return true;
+    }
+    bool closeNotification( const QString& notificationId )
+    {
+        if ( !supports( "notifications" ) ) {
+            return false;
+        }
+        notify( "ui/close_notification", { { "notification_id", notificationId } } );
+        return true;
+    }
+    bool copyToClipboard( const QString& text, const QString& windowId = {} )
+    {
+        if ( !supports( "clipboard" ) ) {
+            return false;
+        }
+        notify( "ui/clipboard", withWindow( { { "text", text } }, windowId ) );
+        return true;
+    }
+    // ui/file_dialog: {request_id, mode (open, open_many, save, directory), title, filter,
+    // directory, suggested_name, window_id}. The dialog does not block CILogg.
+    bool openFileDialog( const QJsonObject& request )
+    {
+        if ( !supports( "file_dialogs" ) ) {
+            return false;
+        }
+        notify( "ui/file_dialog", request );
+        return true;
     }
     // ui/icons: registers images ({"<id>": {"png": "<base64>"} or {"svg": "<text>"}}) for
     // `image:<id>` icon references. Does nothing on a host without the `icons` feature.

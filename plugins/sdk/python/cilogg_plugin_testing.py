@@ -55,16 +55,23 @@ PathLike = Union[str, "os.PathLike[str]"]
 HOST_FEATURES = ("views", "view_edit", "queries", "tooltips", "icons", "menus", "shortcuts",
                  "choices", "toggles", "field_kinds", "validation", "rich_tables",
                  "element_menus", "tree", "file_tree", "layout", "text_view", "images", "charts",
-                 "view_dialogs")
+                 "view_dialogs", "notifications", "clipboard", "message_extras", "file_dialogs")
 HOST_FEATURE_VERSIONS: Mapping[str, int] = {
     "views": 2, "view_edit": 1, "queries": 1, "tooltips": 1, "icons": 1, "menus": 1,
     "shortcuts": 1, "choices": 1, "toggles": 1, "field_kinds": 1, "validation": 1,
     "rich_tables": 1, "element_menus": 1, "tree": 1, "file_tree": 1, "layout": 1,
-    "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1}
+    "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1, "notifications": 1,
+    "clipboard": 1, "message_extras": 1, "file_dialogs": 1}
 HOST_LIMITS: Mapping[str, int] = {
     "max_elements": 512, "max_table_cells": 50000, "max_text_chars": 4096,
     "max_message_bytes": 1048576}
 HOST_VERSION = "0.0.0-fakehost"
+# What CILogg announced with E17f: layout, content and dialog buttons, no notifications,
+# clipboard, message box extras or file dialogs.
+E17F_HOST_FEATURES = HOST_FEATURES[:-4]
+E17F_HOST_FEATURE_VERSIONS: Mapping[str, int] = {
+    name: version for name, version in HOST_FEATURE_VERSIONS.items()
+    if name in E17F_HOST_FEATURES}
 # What CILogg announced with E17e: trees and file trees, no layout containers, text views,
 # images, charts or dialog buttons.
 E17E_HOST_FEATURES = ("views", "view_edit", "queries", "tooltips", "icons", "menus", "shortcuts",
@@ -848,9 +855,31 @@ class FakeHost:
         self.view_event(view_id, DIALOG_BUTTONS_ELEMENT, "clicked", name, window_id=window_id,
                         inputs=inputs)
 
-    def message_result(self, message_id: str, button: str, timed_out: bool = False) -> None:
-        self.notify("ui/message_result", {"message_id": message_id, "button": button,
-                                          "timed_out": timed_out})
+    def message_result(self, message_id: str, button: str, timed_out: bool = False, *,
+                       checked: Optional[bool] = None, value: Optional[str] = None) -> None:
+        """Answer a message box; `checked` and `value` answer its check box and input
+        (message_extras), as CILogg does only for a box that has them."""
+        params: JsonObject = {"message_id": message_id, "button": button,
+                              "timed_out": timed_out}
+        if checked is not None:
+            params["checked"] = bool(checked)
+        if value is not None:
+            params["value"] = value
+        self.notify("ui/message_result", params)
+
+    # Notifications and file dialogs (host features notifications and file_dialogs).
+    def notification_result(self, notification_id: str, action: str) -> None:
+        """Answer a notification: an action id, "closed" or "timed_out"."""
+        self.notify("ui/notification_result", {"notification_id": notification_id,
+                                               "action": action})
+
+    def file_dialog_result(self, request_id: str, paths: Sequence[str] = (),
+                           cancelled: bool = False) -> None:
+        """Answer a file dialog with the chosen paths (forward slashes), or cancel it."""
+        self.notify("ui/file_dialog_result", {
+            "request_id": request_id,
+            "paths": [] if cancelled else [str(path).replace("\\", "/") for path in paths],
+            "cancelled": bool(cancelled)})
 
     # Host queries.
     def send_query(self, method: str, params: Optional[Mapping[str, Any]] = None, *,

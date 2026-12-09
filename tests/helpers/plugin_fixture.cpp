@@ -597,6 +597,15 @@ int main( int argc, char** argv )
         }
         return QJsonObject{};
     } );
+    // E17g2: the C++ SDK's helpers; the result says which ones the host took.
+    plugin.action( "helpers", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& ) {
+        return QJsonObject{
+            { "notify", plugin.showNotification( { { "notification_id", "sdk" },
+                                                    { "title", "From the SDK" } } ) },
+            { "close", plugin.closeNotification( "sdk" ) },
+            { "clipboard", plugin.copyToClipboard( "sdk text", "w2" ) },
+            { "dialog", plugin.openFileDialog( { { "request_id", "sdk" }, { "mode", "save" } } ) } };
+    } );
     plugin.action( "env", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& ) {
         return QJsonObject{ { "executable", qEnvironmentVariable( "CILOGG_EXECUTABLE" ) },
                             { "instance", qEnvironmentVariable( "CILOGG_INSTANCE_ID" ) },

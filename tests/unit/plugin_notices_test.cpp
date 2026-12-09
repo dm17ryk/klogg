@@ -55,7 +55,8 @@ struct Notices {
             { "protocol_version", 1 },
             { "executable", executable },
             { "capabilities", QJsonArray{ "tool" } },
-            { "actions", QJsonArray{ QJsonObject{ { "id", "send" }, { "capability", "tool" } } } } };
+            { "actions", QJsonArray{ QJsonObject{ { "id", "send" }, { "capability", "tool" } },
+                                     QJsonObject{ { "id", "helpers" }, { "capability", "tool" } } } } };
         QFile file( QDir( folder ).filePath( "plugin.json" ) );
         REQUIRE( file.open( QIODevice::WriteOnly ) );
         file.write( QJsonDocument( manifest ).toJson() );
@@ -246,6 +247,30 @@ TEST_CASE( "E17g2 notifications are checked, routed, replaced, limited and answe
     fixture.manager->finishNotification( PluginId, "n2", "closed" );
     QCoreApplication::processEvents();
     REQUIRE( fixture.received( "ui/notification_result" ).size() == invalid.size() + 3 );
+}
+
+TEST_CASE( "E17g2 the C++ SDK helpers send notifications, clipboard text and file dialogs",
+           "[plugins][E17]" )
+{
+    Notices fixture;
+    const auto invoked = fixture.manager->invoke( PluginId, "helpers", {}, {} );
+    REQUIRE( invoked.ok() );
+    const auto id = invoked.payload.value( "jobId" ).toString();
+    REQUIRE( waitFor(
+        [ & ] { return fixture.manager->job( id ).payload.value( "state" ) == "completed"; },
+        PluginStartWaitMs ) );
+    QCoreApplication::processEvents();
+    const auto result = fixture.manager->job( id ).payload.value( "result" ).toMap();
+    for ( const auto* helper : { "notify", "close", "clipboard", "dialog" } ) {
+        INFO( helper );
+        REQUIRE( result.value( helper ).toBool() );
+    }
+    REQUIRE( fixture.shown( "ui/notify" ).size() == 1 );
+    REQUIRE( fixture.shown( "ui/notify" ).front()[ "title" ] == "From the SDK" );
+    REQUIRE( fixture.shown( "ui/close_notification" ).size() == 1 );
+    REQUIRE( fixture.shown( "ui/clipboard" ).front()
+             == QJsonObject{ { "text", "sdk text" }, { "window_id", "w2" } } );
+    REQUIRE( fixture.shown( "ui/file_dialog" ).front()[ "mode" ] == "save" );
 }
 
 TEST_CASE( "E17g2 clipboard text goes to one window and is bounded", "[plugins][E17]" )

@@ -817,7 +817,10 @@ class UiGallery(unittest.TestCase):
         self.assertEqual((body["type"], body["modified"], body["close_confirm"]),
                          ("column", False, "The layout window has unsaved changes. Discard them?"))
         self.assertEqual([child.get("id") for child in body["children"]],
-                         ["layout_note", "layout_tabs", "layout_buttons", "layout_status"])
+                         ["layout_note", "layout_tabs", "layout_buttons", "notice_buttons",
+                          "layout_status"])
+        self.assertEqual([child["id"] for child in tree["notice_buttons"]["children"]],
+                         ["notify_button", "copy_button", "rename_button", "open_button"])
         self.assertEqual(tree["layout_status"]["text"],
                          "Switch tabs, use the buttons or Log actions: the result shows here.")
         tabs = tree["layout_tabs"]
@@ -932,6 +935,7 @@ class UiGallery(unittest.TestCase):
             (lambda: host.close_view("ask", result=None, inputs={"ask_name": "Bo"}),
              "dialog closed none Bo"),
             (lambda: host.toggle_button("layout", "pin_button", False), "pinned false")))
+        self.check_notices()
 
         # A new window shows the plugin's state.
         tree = self.open_layout("w2")
@@ -953,6 +957,67 @@ class UiGallery(unittest.TestCase):
         self.assertEqual(host.shutdown(), 0)
         self.assertEqual(host.errors, [])
         self.assertEqual(host.stderr, "")
+
+    def check_notices(self):
+        """The notices row (E17g2): each button sends its request, each result shows in
+        layout_status. Leaves the status at "pinned false" for the new-window check."""
+        host = self.host
+        host.view_event("layout", "notify_button", "clicked")
+        notify = host.wait_for("ui/notify")
+        self.assertEqual({key: notify[key] for key in ("title", "tone", "icon", "actions",
+                                                       "window_id")},
+                         {"title": "UI Gallery", "tone": "accent", "icon": "builtin:info",
+                          "actions": [{"id": "show_log", "label": "Show log"},
+                                      {"id": "dismiss", "label": "Dismiss"}],
+                          "window_id": "w1"})
+        host.notification_result(notify["notification_id"], "show_log")
+        self.assertEqual(self.layout_status(self.next_patch()), "notification show_log")
+        host.view_event("layout", "notify_button", "clicked")
+        host.notification_result(host.wait_for("ui/notify")["notification_id"], "timed_out")
+        self.assertEqual(self.layout_status(self.next_patch()), "notification timed_out")
+
+        host.view_event("layout", "copy_button", "clicked")
+        self.assertEqual(host.wait_for("ui/clipboard"),
+                         {"text": "notification timed_out", "window_id": "w1"})
+        self.assertEqual(self.layout_status(self.next_patch()), "copied")
+
+        host.view_event("layout", "rename_button", "clicked")
+        message = host.wait_for("ui/message")
+        self.assertEqual((message["icon"], message["buttons"], message["details"],
+                          message["checkbox"], message["input"]),
+                         ("question", ["ok", "cancel"], "The name shows in the status label only.",
+                          {"text": "Remember my choice", "checked": False},
+                          {"kind": "text", "value": "Board 1", "placeholder": "Board name"}))
+        host.message_result(message["message_id"], "ok", checked=True, value=" Board 7 ")
+        self.assertEqual(self.layout_status(self.next_patch()), "renamed Board 7 remember true")
+        host.view_event("layout", "rename_button", "clicked")
+        message = host.wait_for("ui/message")
+        self.assertEqual(message["input"]["value"], "Board 7")
+        host.message_result(message["message_id"], "cancel", checked=False, value="x")
+        self.assertEqual(self.layout_status(self.next_patch()), "rename cancelled")
+
+        host.view_event("layout", "open_button", "clicked")
+        dialog = host.wait_for("ui/file_dialog")
+        self.assertEqual({key: dialog[key] for key in ("mode", "title", "filter", "window_id")},
+                         {"mode": "open_many", "title": "Open logs",
+                          "filter": "Logs (*.log *.txt);;All files (*)", "window_id": "w1"})
+        host.file_dialog_result(dialog["request_id"], ["C:\\logs\\a.log", "C:/logs/b.txt"])
+        self.assertEqual(self.layout_status(self.next_patch()), "opened 2 files: a.log, b.txt")
+        host.view_event("layout", "open_button", "clicked")
+        host.file_dialog_result(host.wait_for("ui/file_dialog")["request_id"], cancelled=True)
+        self.assertEqual(self.layout_status(self.next_patch()), "open cancelled")
+        host.toggle_button("layout", "pin_button", False)
+        self.assertEqual(self.layout_status(self.next_patch()), "pinned false")
+
+    def test_layout_window_on_an_e17f_host(self):
+        """An E17f CILogg knows none of the E17g2 features: no notices row."""
+        self.host.initialize(host_features=self.testing.E17F_HOST_FEATURES,
+                             host_feature_versions=self.testing.E17F_HOST_FEATURE_VERSIONS)
+        tree = self.open_layout()
+        self.assertEqual([child.get("id") for child in tree["layout_body"]["children"]],
+                         ["layout_note", "layout_tabs", "layout_buttons", "layout_status"])
+        self.assertEqual(self.host.shutdown(), 0)
+        self.assertEqual(self.host.errors, [])
 
     def check_layout_on_an_older_host(self, picture):
         """A host without the E17f features gets the layout window as columns, rows and groups
