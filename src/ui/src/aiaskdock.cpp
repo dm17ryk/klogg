@@ -109,10 +109,11 @@ QString similarHtml( const QVariantMap& similar )
         if ( total > static_cast<quint64>( links.size() ) ) {
             links << AiAskDock::tr( "%1 more" ).arg( total - static_cast<quint64>( links.size() ) );
         }
+        // One multi-argument arg(): a "%2" inside a log line is not substituted again.
         html += QStringLiteral( "<li><code>%1</code> <i>(%2)</i><br>%3</li>" )
-                    .arg( hit.value( "text" ).toString().toHtmlEscaped() )
-                    .arg( hit.value( "score" ).toDouble(), 0, 'f', 3 )
-                    .arg( links.join( QStringLiteral( ", " ) ) );
+                    .arg( hit.value( "text" ).toString().toHtmlEscaped(),
+                          QString::number( hit.value( "score" ).toDouble(), 'f', 3 ),
+                          links.join( QStringLiteral( ", " ) ) );
     }
     html += QStringLiteral( "</ol>" );
     return html;
@@ -146,6 +147,12 @@ QString indexSummary( const QVariantMap& status )
             text += QLatin1Char( ' ' )
                     + AiAskDock::tr( "Out of date (%1): build it again." )
                           .arg( status.value( "staleReason" ).toString() );
+        }
+        if ( status.contains( "lastBuild" ) ) {
+            text += QLatin1Char( ' ' )
+                    + AiAskDock::tr( "The last rebuild %1: %2" )
+                          .arg( status.value( "lastBuild" ).toString(),
+                                status.value( "lastBuildError" ).toString() );
         }
         return text;
     }

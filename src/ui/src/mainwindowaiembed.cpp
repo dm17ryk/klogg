@@ -122,6 +122,7 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
         build.path = path;
         build.fileKey = fileKey;
         build.lineCount = lineCount;
+        build.owner = crawler; // closing the tab stops the build
         const auto logData = source->source;
         build.read = [ logData ]( quint64 first, quint64 count ) {
             const auto read = logData->getLines(

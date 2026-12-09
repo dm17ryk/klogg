@@ -296,6 +296,17 @@ TEST_CASE( "ai embeddings group lines by shape", "[ai]" )
     longLines.add( 1, QString( 5000, QLatin1Char( 'x' ) ) );
     CHECK( longLines.take().front().text.size() == LineGrouper::MaxTextChars );
 
+    // A message repeated more often than the stored lines keeps its count.
+    LineGrouper repeated;
+    const auto times = LineGrouper::MaxStoredLines + 5;
+    for ( quint64 i = 1; i <= times; ++i ) {
+        repeated.add( i, QStringLiteral( "heartbeat %1" ).arg( i ) );
+    }
+    const auto heartbeat = repeated.take();
+    REQUIRE( heartbeat.size() == 1 );
+    CHECK( heartbeat[ 0 ].lines.size() == LineGrouper::MaxStoredLines );
+    CHECK( heartbeat[ 0 ].lineCount == times );
+
     CHECK( embeddingPrefixes( "nomic-embed-text:v1.5" ).query
            == QLatin1String( "search_query: " ) );
     CHECK( embeddingPrefixes( "nomic-ai/nomic-embed-text-v1.5-GGUF" ).document
@@ -319,7 +330,8 @@ TEST_CASE( "ai embeddings keep unit vectors as int8 and rank them by cosine", "[
     index.totalLines = 6;
     const auto add = [ &index ]( const QString& text, std::vector<float> vector,
                                  std::vector<quint64> lines ) {
-        index.entries.push_back( { text, quantize( vector ), std::move( lines ) } );
+        const auto count = static_cast<quint64>( lines.size() );
+        index.entries.push_back( { text, quantize( vector ), std::move( lines ), count } );
     };
     add( "east", { 1, 0, 0 }, { 1 } );
     add( "north", { 0, 1, 0 }, { 2, 3 } );
@@ -356,8 +368,8 @@ TEST_CASE( "ai embeddings store an index file and refuse a damaged one", "[ai]" 
     index.partialNote = QStringLiteral( "capped" );
     index.builtUtc = QDateTime::currentDateTimeUtc();
     index.buildMs = 1500;
-    index.entries.push_back( { "first", quantize( { 1, 2, 3, 4 } ), { 1, 2 } } );
-    index.entries.push_back( { "second", quantize( { -1, 0, 0, 0.5 } ), { 9 } } );
+    index.entries.push_back( { "first", quantize( { 1, 2, 3, 4 } ), { 1, 2 }, 5 } );
+    index.entries.push_back( { "second", quantize( { -1, 0, 0, 0.5 } ), { 9 }, 1 } );
 
     const auto name = vectorIndexFileName( index.sourcePath );
     CHECK( name.endsWith( ".vidx" ) );
@@ -382,6 +394,32 @@ TEST_CASE( "ai embeddings store an index file and refuse a damaged one", "[ai]" 
     CHECK( read->entries[ 0 ].vector.values == index.entries[ 0 ].vector.values );
     CHECK( read->entries[ 0 ].vector.scale == index.entries[ 0 ].vector.scale );
     CHECK( read->entries[ 1 ].lines == std::vector<quint64>{ 9 } );
+    CHECK( read->entries[ 0 ].lineCount == 5 ); // more lines than are stored
+
+    // An entry whose vector does not match the dimension is not written.
+    auto inconsistent = index;
+    inconsistent.entries[ 1 ].vector.values.pop_back();
+    CHECK_FALSE( writeVectorIndex( dir.filePath( "bad.vidx" ), inconsistent, &error ) );
+
+    // A line number outside the file is damage, not a navigation target.
+    auto outside = index;
+    outside.entries[ 1 ].lines = { 11 };
+    REQUIRE( writeVectorIndex( dir.filePath( "outside.vidx" ), outside, &error ) );
+    CHECK_FALSE( readVectorIndex( dir.filePath( "outside.vidx" ), &error ) );
+
+    // A huge entry count in a small file is refused before anything is allocated.
+    {
+        QFile huge( dir.filePath( "huge.vidx" ) );
+        REQUIRE( huge.open( QIODevice::WriteOnly ) );
+        QDataStream out( &huge );
+        out.setVersion( QDataStream::Qt_5_15 );
+        out << quint32( 0x43495658 ) << quint32( 2 ) << QStringLiteral( "m" ) << qint32( 4 )
+            << QStringLiteral( "p" ) << QStringLiteral( "k" ) << quint64( 10 ) << quint64( 10 )
+            << false << QString{} << QDateTime::currentDateTimeUtc() << qint64( 1 )
+            << quint32( 9000000 );
+    }
+    CHECK_FALSE( readVectorIndex( dir.filePath( "huge.vidx" ), &error ) );
+    CHECK( error.contains( "damaged" ) );
 
     CHECK_FALSE( readVectorIndex( dir.filePath( "missing.vidx" ), &error ) );
     CHECK( error.contains( "No vector index" ) );
@@ -560,6 +598,37 @@ TEST_CASE( "ai embeddings builds stop on a cap, an endpoint error and a cancel",
         CHECK_FALSE( embeddings.cancelBuild( path ) );
         // What was still running ends without bringing the build back.
         waitFor( [] { return false; }, 200 );
+        CHECK( fixture.state( path, "k" ) == QLatin1String( "cancelled" ) );
+    }
+    SECTION( "changed embedding settings stop the build before anything is sent" )
+    {
+        REQUIRE( embeddings.startBuild( sourceOf( path, "k", captureLines() ), &error ) );
+        // Another model is another destination: the batches approved for the first are not sent.
+        fixture.service.setEmbeddingProviderOverride( fixture.fake, "another-embed" );
+        REQUIRE( waitFor( [ & ] { return fixture.state( path, "k" ) != "building"; } ) );
+        CHECK( fixture.state( path, "k" ) == QLatin1String( "failed" ) );
+        CHECK( embeddings.status( path, "k" ).value( "error" ).toString().contains(
+            "settings changed" ) );
+        CHECK( fixture.fake->embedRequests().empty() );
+    }
+    SECTION( "a file that shrinks while it is read gives no index" )
+    {
+        auto source = sourceOf( path, "k", captureLines() );
+        source.lineCount += 5; // the file had more lines when the build started
+        REQUIRE( embeddings.startBuild( std::move( source ), &error ) );
+        REQUIRE( waitFor( [ & ] { return fixture.state( path, "k" ) != "building"; } ) );
+        CHECK( fixture.state( path, "k" ) == QLatin1String( "failed" ) );
+        CHECK( embeddings.status( path, "k" ).value( "error" ).toString().contains(
+            "changed while it was read" ) );
+        CHECK( fixture.fake->embedRequests().empty() );
+    }
+    SECTION( "closing the tab stops its build" )
+    {
+        auto owner = std::make_unique<QObject>();
+        auto source = sourceOf( path, "k", std::vector<QString>( 50000, "same message" ) );
+        source.owner = owner.get();
+        REQUIRE( embeddings.startBuild( std::move( source ), &error ) );
+        owner.reset();
         CHECK( fixture.state( path, "k" ) == QLatin1String( "cancelled" ) );
     }
 }

@@ -6,19 +6,50 @@
 #include "log.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QPointer>
 #include <QStandardPaths>
 #include <QThreadPool>
 #include <QUuid>
 
+#include <algorithm>
+
 namespace cilogg::ai {
 namespace {
+constexpr int MaxLoadedIndexes = 4;
+
 const AskSettings& askSettings()
 {
     return ( AiConfiguration::isInitialized() ? AiConfiguration::get()
                                               : AiConfiguration::getSynced() )
         .askSettings();
+}
+
+// Reading a large file takes minutes: its own threads, so searches and analysis jobs on the
+// global pool are not starved.
+QThreadPool& workers()
+{
+    static QThreadPool* pool = [] {
+        auto* created = new QThreadPool; // lives as long as the application
+        created->setMaxThreadCount( 2 );
+        return created;
+    }();
+    return *pool;
+}
+
+// Why nothing may be sent for `path` now, or empty: every batch and query goes only to the
+// destination approved when it started (address and model), and never for a "never send" tab.
+QString sendRefusal( const QString& path, const QString& approved )
+{
+    auto& ai = AiService::instance();
+    if ( approved.isEmpty() || ai.embeddingDestination() != approved ) {
+        return QStringLiteral( "The embedding settings changed; nothing more was sent." );
+    }
+    if ( ai.history().isNeverSend( path ) ) {
+        return QStringLiteral( "The tab was marked \"never send\"; nothing more was sent." );
+    }
+    return {};
 }
 
 // Runs `work` on the GUI thread of the service, which lives as long as the application.
@@ -71,8 +102,17 @@ std::shared_ptr<const VectorIndex> AiEmbeddings::loadIndex( const QString& path,
         return nullptr;
     }
     auto index = std::make_shared<const VectorIndex>( std::move( *read ) );
-    loaded_.insert( path, index );
+    keepLoaded( path, index );
     return index;
+}
+
+void AiEmbeddings::keepLoaded( const QString& path, std::shared_ptr<const VectorIndex> index )
+{
+    // A few indexes stay in memory (a large one holds tens of megabytes); others are read again.
+    while ( loaded_.size() >= MaxLoadedIndexes && !loaded_.contains( path ) ) {
+        loaded_.erase( loaded_.begin() );
+    }
+    loaded_.insert( path, std::move( index ) );
 }
 
 QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
@@ -93,7 +133,8 @@ QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
         map.insert( "elapsedMs", elapsed );
         if ( build.phase == QLatin1String( "embedding" ) && elapsed > 0 ) {
             map.insert( "textsPerSecond",
-                        static_cast<double>( build.vectors.size() ) * 1000.0 / elapsed );
+                        static_cast<double>( build.vectors.size() ) * 1000.0
+                            / static_cast<double>( elapsed ) );
         }
         return map;
     }
@@ -125,7 +166,13 @@ QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
         map.insert( "buildMs", index->buildMs );
         if ( index->buildMs > 0 ) {
             map.insert( "linesPerSecond",
-                        static_cast<double>( index->totalLines ) * 1000.0 / index->buildMs );
+                        static_cast<double>( index->totalLines ) * 1000.0
+                            / static_cast<double>( index->buildMs ) );
+        }
+        // A rebuild that failed or was stopped leaves the stored index in place: say so.
+        if ( outcomes_.contains( path ) ) {
+            map.insert( "lastBuild", outcomes_[ path ].state );
+            map.insert( "lastBuildError", outcomes_[ path ].error );
         }
         return map;
     }
@@ -148,7 +195,7 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
         return false;
     };
     auto& service = AiService::instance();
-    if ( !service.embeddingsEnabled() ) {
+    if ( !service.embeddingsEnabled() || service.embeddingDestination().isEmpty() ) {
         return fail( QStringLiteral( "embeddings_disabled" ) );
     }
     if ( source.path.isEmpty() || source.lineCount == 0 || !source.read ) {
@@ -177,17 +224,28 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
     LOG_INFO << "AI embeddings: index build started path=" << source.path
              << " lines=" << source.lineCount;
     Q_EMIT indexChanged( source.path );
+    // A closed tab stops its build: nothing more is read or sent for it.
+    if ( source.owner ) {
+        connect( source.owner, &QObject::destroyed, this, [ this, path = source.path, id ] {
+            if ( builds_.contains( path ) && builds_[ path ].id == id ) {
+                cancelBuild( path );
+            }
+        } );
+    }
 
-    // Read, redact and group off the GUI thread; the groups are what gets embedded.
+    // Read, redact and group off the GUI thread; the groups are what gets embedded. The reader
+    // (it holds the log's data) goes back to the GUI thread to be released there.
     const auto rules = askSettings().redactionRules;
     const auto maxGroups = maxGroups_;
-    QThreadPool::globalInstance()->start( [ source, id, cancelled, rules, maxGroups ] {
+    auto reader = std::make_shared<LineSource>( std::move( source.read ) );
+    workers().start( [ path = source.path, lineCount = source.lineCount, reader, id, cancelled,
+                       rules, maxGroups ]() mutable {
         const Redactor redactor( rules );
         LineGrouper grouper( maxGroups );
         quint64 scanned = 0;
-        while ( scanned < source.lineCount && !*cancelled ) {
-            const auto count = std::min( ReadChunkLines, source.lineCount - scanned );
-            const auto lines = source.read( scanned, count );
+        while ( scanned < lineCount && !*cancelled ) {
+            const auto count = std::min( ReadChunkLines, lineCount - scanned );
+            const auto lines = ( *reader )( scanned, count );
             if ( lines.empty() ) {
                 break;
             }
@@ -195,16 +253,18 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
                 grouper.add( scanned + i + 1, redactor.apply( lines[ i ], nullptr ) );
             }
             scanned += lines.size();
-            onServiceThread( [ path = source.path, id, scanned ] {
+            onServiceThread( [ path, id, scanned ] {
                 AiEmbeddings::instance().progress( path, id, scanned );
             } );
         }
         const auto grouped = grouper.groupedLines();
         const auto skipped = grouper.skippedLines();
         auto groups = std::make_shared<std::vector<LineGroup>>( grouper.take() );
-        onServiceThread( [ path = source.path, id, groups, grouped, skipped ] {
+        onServiceThread( [ path, id, groups, grouped, skipped, scanned,
+                           released = std::move( reader ) ] {
+            static_cast<void>( released ); // dropped here, on the GUI thread
             AiEmbeddings::instance().finishReading( path, id, std::move( *groups ), grouped,
-                                                    skipped );
+                                                    skipped, scanned );
         } );
     } );
     return true;
@@ -220,7 +280,7 @@ void AiEmbeddings::progress( const QString& path, quint64 id, quint64 scannedLin
 }
 
 void AiEmbeddings::finishReading( const QString& path, quint64 id, std::vector<LineGroup> groups,
-                                  quint64 groupedLines, quint64 skippedLines )
+                                  quint64 groupedLines, quint64 skippedLines, quint64 scannedLines )
 {
     if ( !builds_.contains( path ) || builds_[ path ].id != id ) {
         return;
@@ -228,6 +288,16 @@ void AiEmbeddings::finishReading( const QString& path, quint64 id, std::vector<L
     auto& build = builds_[ path ];
     if ( *build.cancelled ) {
         failBuild( path, QStringLiteral( "cancelled" ), QStringLiteral( "Cancelled." ) );
+        return;
+    }
+    // Fewer lines than the file had when the build started: it was truncated or reloaded, and
+    // an index would claim lines it never read.
+    if ( scannedLines < build.totalLines ) {
+        failBuild( path, QStringLiteral( "failed" ),
+                   QStringLiteral( "The file changed while it was read (%1 of %2 lines); build the "
+                                   "index again." )
+                       .arg( scannedLines )
+                       .arg( build.totalLines ) );
         return;
     }
     if ( groups.empty() ) {
@@ -257,20 +327,13 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
     auto& service = AiService::instance();
     // Every batch is sent under the settings the build started with, and never once the file is
     // marked "never send".
-    if ( service.history().isNeverSend( path ) ) {
-        failBuild( path, QStringLiteral( "failed" ),
-                   QStringLiteral( "The tab was marked \"never send\" during the build." ) );
-        return;
-    }
-    if ( service.embeddingDestination() != build.destination ) {
-        failBuild( path, QStringLiteral( "failed" ),
-                   QStringLiteral( "The embedding settings changed during the build." ) );
+    if ( const auto refused = sendRefusal( path, build.destination ); !refused.isEmpty() ) {
+        failBuild( path, QStringLiteral( "failed" ), refused );
         return;
     }
     const auto done = build.vectors.size();
     if ( done == build.groups.size() ) {
         build.phase = QStringLiteral( "writing" );
-        Q_EMIT indexChanged( path );
         auto index = std::make_shared<VectorIndex>();
         index->model = build.model;
         index->dimension = build.dimension;
@@ -291,12 +354,13 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         for ( size_t i = 0; i < build.groups.size(); ++i ) {
             index->entries.push_back( { std::move( build.groups[ i ].text ),
                                         std::move( build.vectors[ i ] ),
-                                        std::move( build.groups[ i ].lines ) } );
+                                        std::move( build.groups[ i ].lines ),
+                                        build.groups[ i ].lineCount } );
         }
         build.groups.clear();
         build.vectors.clear();
         const auto file = indexPath( path );
-        QThreadPool::globalInstance()->start( [ path, id, index, file ] {
+        workers().start( [ path, id, index, file ] {
             QString error;
             QDir().mkpath( QFileInfo( file ).absolutePath() );
             writeVectorIndex( file, *index, &error );
@@ -304,6 +368,8 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
                 AiEmbeddings::instance().finishBuild( path, id, index, error );
             } );
         } );
+        // Last: a slot may cancel the build, and `build` is not used after this.
+        Q_EMIT indexChanged( path );
         return;
     }
     const auto end = std::min( build.groups.size(), done + static_cast<size_t>( BatchSize ) );
@@ -319,6 +385,13 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         }
         if ( !provider ) {
             self->failBuild( path, QStringLiteral( "failed" ), reason );
+            return;
+        }
+        // The provider may come late (a key being stored, settings reloaded): the settings and
+        // the tab's "never send" are checked again right before the batch goes out.
+        if ( const auto refused = sendRefusal( path, self->builds_[ path ].destination );
+             !refused.isEmpty() ) {
+            self->failBuild( path, QStringLiteral( "failed" ), refused );
             return;
         }
         // The provider is kept alive by the callback until it answers.
@@ -377,8 +450,15 @@ void AiEmbeddings::finishBuild( const QString& path, quint64 id, std::shared_ptr
         failBuild( path, QStringLiteral( "failed" ), error );
         return;
     }
+    // Stopped while the file was written: the new index is not kept.
+    if ( *builds_[ path ].cancelled ) {
+        QFile::remove( indexPath( path ) );
+        loaded_.remove( path );
+        failBuild( path, QStringLiteral( "cancelled" ), QStringLiteral( "Cancelled." ) );
+        return;
+    }
     builds_.remove( path );
-    loaded_.insert( path, index );
+    keepLoaded( path, index );
     LOG_INFO << "AI embeddings: index built path=" << path << " texts=" << index->entries.size()
              << " lines=" << index->totalLines << " partial=" << index->partial
              << " buildMs=" << index->buildMs;
@@ -455,7 +535,7 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
         return QString{};
     };
     auto& service = AiService::instance();
-    if ( !service.embeddingsEnabled() ) {
+    if ( !service.embeddingsEnabled() || service.embeddingDestination().isEmpty() ) {
         return fail( QStringLiteral( "embeddings_disabled" ) );
     }
     const auto text = query.text.trimmed();
@@ -535,14 +615,11 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
             return;
         }
         auto& ai = AiService::instance();
-        if ( provider && ai.embeddingDestination() != approved ) {
-            provider.reset();
-            reason = QStringLiteral( "The embedding settings changed before the query was sent." );
-        }
-        if ( provider && ai.history().isNeverSend( path ) ) {
-            provider.reset();
-            reason = QStringLiteral( "The tab was marked \"never send\" before the query was "
-                                     "sent." );
+        if ( provider ) {
+            if ( const auto refused = sendRefusal( path, approved ); !refused.isEmpty() ) {
+                provider.reset();
+                reason = refused;
+            }
         }
         if ( !provider ) {
             self->storeQuery( id, QStringLiteral( "failed" ), reason, {}, -1 );
@@ -595,7 +672,7 @@ void AiEmbeddings::finishQuery( const QString& id, const EmbedResult& result,
     const auto inputTokens = result.inputTokens;
     // Ranking reads every vector of the index: off the GUI thread.
     queries_[ id ].cancel = [] {};
-    QThreadPool::globalInstance()->start( [ id, query, index, limit, inputTokens ] {
+    workers().start( [ id, query, index, limit, inputTokens ] {
         QVariantList hits;
         for ( const auto& hit : rankSimilar( *index, query, limit ) ) {
             hits.append( hitToVariantMap( *index, hit, MaxHitLines ) );

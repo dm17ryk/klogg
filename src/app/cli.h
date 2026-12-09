@@ -475,7 +475,7 @@ private:
             "true deletes every stored index. Returns the state and the build progress.\n"
             "  ai_similar [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
             "    Lines similar in meaning: text, or line (1-based) to use that line's text; limit "
-            "(1..500, default 50). Needs a ready index; returns the history id, read the hits "
+            "(1..200, default 50). Needs a ready index; returns the history id, read the hits "
             "with ai_history.\n"
             "  ai_history [--analysis-json <json> | --json-file <request.json>]\n"
             "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"

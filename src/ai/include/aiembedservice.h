@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QMap>
 #include <QObject>
+#include <QPointer>
 
 #include <atomic>
 #include <functional>
@@ -26,7 +27,8 @@ public:
     static constexpr int BatchSize = 32;
     static constexpr quint64 ReadChunkLines = 5000;
     static constexpr int DefaultLimit = 50;
-    static constexpr int MaxLimit = 500;
+    // Every hit is kept in the history with its text: the limit bounds what an entry stores.
+    static constexpr int MaxLimit = 200;
     static constexpr int MaxHitLines = 20;
 
     // Reads `count` lines from the 0-based line `first`; called on a worker thread.
@@ -36,6 +38,8 @@ public:
         QString fileKey;
         quint64 lineCount = 0;
         LineSource read;
+        // The build stops when this object (the tab) is destroyed.
+        QPointer<QObject> owner;
     };
 
     // Where indexes are kept: <application data>/vector-index unless set (tests).
@@ -112,7 +116,8 @@ private:
     QString indexPath( const QString& path ) const;
     std::shared_ptr<const VectorIndex> loadIndex( const QString& path, QString* error );
     void finishReading( const QString& path, quint64 id, std::vector<LineGroup> groups,
-                        quint64 groupedLines, quint64 skippedLines );
+                        quint64 groupedLines, quint64 skippedLines, quint64 scannedLines );
+    void keepLoaded( const QString& path, std::shared_ptr<const VectorIndex> index );
     void embedNext( const QString& path, quint64 id );
     void finishBuild( const QString& path, quint64 id, std::shared_ptr<VectorIndex> index,
                       const QString& error );

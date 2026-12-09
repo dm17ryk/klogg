@@ -27,11 +27,12 @@ struct EmbeddingPrefixes {
 };
 EmbeddingPrefixes embeddingPrefixes( const QString& model );
 
-// One distinct message: the first line with that shape (as it is sent and shown) and every line
-// that has the shape.
+// One distinct message: the first line with that shape (as it is sent and shown), the first
+// MaxStoredLines lines that have the shape and how many lines have it.
 struct LineGroup {
     QString text;
     std::vector<quint64> lines; // 1-based, ascending
+    quint64 lineCount = 0;
 };
 
 // Groups lines by shape, up to `maxGroups` distinct shapes; lines of a new shape after that are
@@ -39,8 +40,12 @@ struct LineGroup {
 class LineGrouper {
 public:
     static constexpr int DefaultMaxGroups = 100000;
-    // A longer line is cut before it is sent: embedding models take a few hundred tokens.
-    static constexpr int MaxTextChars = 1000;
+    // A longer line is cut before it is sent: embedding models take a few hundred tokens (e5
+    // models 512), and one input over the model's context fails its whole batch.
+    static constexpr int MaxTextChars = 500;
+    // Line numbers kept per distinct text; the count goes on. A message repeated millions of
+    // times must not cost gigabytes.
+    static constexpr size_t MaxStoredLines = 1000;
 
     explicit LineGrouper( int maxGroups = DefaultMaxGroups );
     void add( quint64 lineNumber, const QString& text );
@@ -77,7 +82,8 @@ QuantizedVector quantize( const std::vector<float>& vector );
 struct VectorEntry {
     QString text;
     QuantizedVector vector;
-    std::vector<quint64> lines;
+    std::vector<quint64> lines; // the first LineGrouper::MaxStoredLines
+    quint64 lineCount = 0;      // all lines with this text
 };
 
 // The vector index of one file, as stored on disk.
