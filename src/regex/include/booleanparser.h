@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef CILOGG_BOOLEAN_PARSER_H
 #define CILOGG_BOOLEAN_PARSER_H
+#include <string>
+
 #include "containers.h"
 #include "regularexpressionpattern.h"
 
