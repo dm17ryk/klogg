@@ -284,10 +284,12 @@ try {
 
     $atUpdateStart = (Read-LogText $supervisorLog).Length
     $update = Invoke-Installer $setup 'update'
-    $atUpdateEnd = (Read-LogText $supervisorLog).Length
+    $atUpdateEndText = Read-LogText $supervisorLog
+    $atUpdateEnd = $atUpdateEndText.Length
     # The supervisor kept (re)starting servers while the update ran: at least one start attempt,
-    # successful or not, falls between the two reads (it tries every $RestartIntervalMs ms).
-    $duringUpdate = (Read-LogText $supervisorLog).Substring($atUpdateStart, $atUpdateEnd - $atUpdateStart)
+    # successful or not, falls between the two reads (it tries every $RestartIntervalMs ms). Slice
+    # the end read itself, not a third read, which the writer may leave shorter (#348).
+    $duringUpdate = Get-LogTextSince $atUpdateEndText $atUpdateStart
     if (([regex]::Matches($duringUpdate, '(?m) (started|start-failed) ')).Count -eq 0) {
         throw "The supervisor made no server start attempt while the update ran`n$duringUpdate"
     }

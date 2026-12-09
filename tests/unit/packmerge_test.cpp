@@ -1109,6 +1109,9 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
                                  { "case_insensitive", true },
                                  { "group", "n" } } },
         { "stop_on_failure", true },
+        // #259c: where the kept output goes.
+        { "output_tab", "Process output" },
+        { "output_marker", true },
         { "delay_ms", 0 } };
     for ( const auto& group : { QJsonValue( "n" ), QJsonValue( 1 ) } ) {
         auto step = fullStep;
@@ -1169,6 +1172,21 @@ TEST_CASE( "Pack actions files take process response steps, and such a pack asks
           process( { { "filter", QJsonObject{ { "group", -1 } } } } ) },
         { "a process step whose filter group does not fit an int",
           process( { { "filter", QJsonObject{ { "group", 2147483648.0 } } } } ) },
+        // #259c: the output routing, as CILogg reads it.
+        { "a process step whose output_tab is not text", process( { { "output_tab", 5 } } ) },
+        { "a process step whose output_tab is blank", process( { { "output_tab", "  " } } ) },
+        { "a process step whose output_tab holds a line break",
+          process( { { "output_tab", "a\nb" } } ) },
+        { "a process step whose output_tab is too long",
+          process( { { "output_tab", QString( 101, QLatin1Char( 'x' ) ) } } ) },
+        { "a process step whose output_marker is not a boolean",
+          process( { { "output_marker", "yes" } } ) },
+        { "an inline step with an output tab",
+          { QJsonObject{ { "kind", "inline" },
+                         { "output_tab", "Process output" },
+                         { "action", QJsonObject{ { "type", "string" }, { "value", "x" } } } } } },
+        { "an action step with an output marker",
+          { QJsonObject{ { "action_id", 3 }, { "output_marker", true } } } },
         // #259b review: the log may not choose what runs, nor reach cmd.exe.
         { "a process step with a placeholder in its program", process( { { "program", "${1}" } } ) },
         { "a process step with a placeholder in its working directory",

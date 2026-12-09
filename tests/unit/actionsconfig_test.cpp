@@ -807,6 +807,9 @@ TEST_CASE( "A process step's fields default as documented (#259b)", "[actionscon
     CHECK_FALSE( process.filter.caseInsensitive );
     CHECK( process.filter.group.isEmpty() );
     CHECK_FALSE( process.stopOnFailure );
+    // #259c: no output tab, no marker.
+    CHECK( process.outputTab.isEmpty() );
+    CHECK_FALSE( process.outputMarker );
     QString error;
     CHECK( validateResponseDefinition( response, &error ) );
     // A numeric group is read as its number.
@@ -1511,6 +1514,8 @@ QJsonObject decodedStep( const ResponseProcessStep& process )
                         { "case_insensitive", process.filter.caseInsensitive },
                         { "group", process.filter.group },
                         { "stop_on_failure", process.stopOnFailure },
+                        { "output_tab", process.outputTab },
+                        { "output_marker", process.outputMarker },
                         { "source", QJsonObject::fromVariantMap( process.source ) },
                         { "source_fields", QJsonObject::fromVariantMap( process.sourceFields ) } };
 }
@@ -1799,6 +1804,12 @@ TEST_CASE( "Every valid process step shape reads the same from a map and after a
         with( { { "capture", true },
                 { "filter", QVariantMap{ { "pattern", "(?<id>\\d+)" }, { "group", "id" } } } } ),
         with( { { "filter", QVariantMap{} } } ),
+        // #259c: the output routing.
+        with( { { "capture", true },
+                { "output_tab", "Process output" },
+                { "output_marker", true } } ),
+        with( { { "capture", true }, { "output_tab", "Build log" }, { "output_marker", false } } ),
+        with( { { "output_tab", "" } } ),
         // As the CLI and Python send it: parsed from JSON text.
         fromJson( R"({ "kind": "process", "program": "tool", "arguments": [ "x" ],
                        "timeout_ms": 1500, "wait": true, "filter": { "group": 0 } })" ),
@@ -1835,4 +1846,198 @@ TEST_CASE( "Every valid process step shape reads the same from a map and after a
         REQUIRE( again.response.steps.size() == 1 );
         CHECK( decodedStep( again.response.steps.front().process ) == decodedStep( process ) );
     }
+}
+
+TEST_CASE( "A process step's output routing roundtrips and its tab name is checked (#259c)",
+           "[actionsconfig][responses][process]" )
+{
+    auto response = processResponse();
+    auto& process = response.response.steps[ 1 ].process;
+    process.outputTab = QStringLiteral( "Build log" );
+    process.outputMarker = true;
+    QString error;
+    REQUIRE( validateResponseDefinition( response, &error ) );
+
+    // Through a definition map (Commander, CLI, MCP, Python, the JSON view).
+    const auto map = responseDefinitionToVariantMap( response );
+    const auto stepMap
+        = map.value( "response" ).toMap().value( "steps" ).toList().at( 1 ).toMap();
+    CHECK( stepMap.value( "output_tab" ) == QStringLiteral( "Build log" ) );
+    CHECK( stepMap.value( "output_marker" ).toBool() );
+    const auto restored = responseDefinitionFromVariantMap( map, &error );
+    INFO( error.toStdString() );
+    REQUIRE( error.isEmpty() );
+    REQUIRE( restored.response.steps.size() == 2 );
+    CHECK( restored.response.steps.at( 1 ).process.outputTab == QStringLiteral( "Build log" ) );
+    CHECK( restored.response.steps.at( 1 ).process.outputMarker );
+    CHECK( restored.response.steps.at( 1 ).process.source.isEmpty() );
+
+    // Through an actions file (version 5, as for any process step), without a warning.
+    const auto parsed = ActionsConfigParser().parseJson( ActionsRepository::serialize( {}, { response } ) );
+    INFO( parsed.warnings.join( "; " ).toStdString() );
+    REQUIRE( parsed.errors.isEmpty() );
+    REQUIRE( parsed.warnings.isEmpty() );
+    REQUIRE( parsed.responses.size() == 1 );
+    const auto& reloaded = parsed.responses.front().response.steps.at( 1 ).process;
+    CHECK( reloaded.outputTab == QStringLiteral( "Build log" ) );
+    CHECK( reloaded.outputMarker );
+    CHECK( actionsFileVersionFor( { response } ) == 5 );
+
+    // A step without routing writes neither field, so a CILogg from before them reads it as it
+    // was.
+    const auto plainStep = responseDefinitionToVariantMap( processResponse() )
+                               .value( "response" )
+                               .toMap()
+                               .value( "steps" )
+                               .toList()
+                               .at( 1 )
+                               .toMap();
+    CHECK_FALSE( plainStep.contains( "output_tab" ) );
+    CHECK_FALSE( plainStep.contains( "output_marker" ) );
+
+    // The tab name: at most 100 characters, not only spaces, no control or format character.
+    CHECK( responseProcessDefaultOutputTab() == QStringLiteral( "Process output" ) );
+    for ( const auto& good : { QString(), responseProcessDefaultOutputTab(),
+                               QStringLiteral( "two words" ), QString( 100, QLatin1Char( 'x' ) ) } ) {
+        CAPTURE( good );
+        process.outputTab = good;
+        CHECK( validateResponseProcessStep( process, &error ) );
+        CHECK( responseProcessOutputTabRefusal( good ).isEmpty() );
+    }
+    for ( const auto& bad : { QStringLiteral( "   " ), QString( 101, QLatin1Char( 'x' ) ),
+                              QStringLiteral( "a\tb" ), QStringLiteral( "a\nb" ),
+                              QString( QStringLiteral( "a" ) + QChar( 0x202E )
+                                       + QStringLiteral( "b" ) ) } ) {
+        CAPTURE( bad );
+        process.outputTab = bad;
+        CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+        CHECK( error.contains( "output tab" ) );
+        CHECK_FALSE( validateResponseDefinition( response, &error ) );
+    }
+
+    // The length counts code points, as the schema's maxLength does: a character outside the
+    // Basic Multilingual Plane (two UTF-16 units) is one (review of #259c).
+    const char32_t face = 0x1F600;
+    const auto astral = QString::fromUcs4( &face, 1 );
+    REQUIRE( astral.size() == 2 );
+    CHECK( cilogg::plugins::processstep::codePointCount( astral ) == 1 );
+    CHECK( cilogg::plugins::processstep::codePointCount( QStringLiteral( "ab" ) + astral ) == 3 );
+    // A lone surrogate is one code point too.
+    CHECK( cilogg::plugins::processstep::codePointCount( QString( QChar( 0xD800 ) ) ) == 1 );
+    const auto astralName = []( const QString& character, int count ) {
+        QString name;
+        for ( int index = 0; index < count; ++index ) {
+            name += character;
+        }
+        return name;
+    };
+    const auto longest = astralName( astral, cilogg::plugins::processstep::MaxOutputTabNameChars );
+    REQUIRE( longest.size() == 2 * cilogg::plugins::processstep::MaxOutputTabNameChars );
+    CHECK( cilogg::plugins::processstep::validOutputTabName( longest ) );
+    process.outputTab = longest;
+    CHECK( validateResponseProcessStep( process, &error ) );
+    const auto tooLong
+        = astralName( astral, cilogg::plugins::processstep::MaxOutputTabNameChars + 1 );
+    CHECK_FALSE( cilogg::plugins::processstep::validOutputTabName( tooLong ) );
+    process.outputTab = tooLong;
+    CHECK_FALSE( validateResponseProcessStep( process, &error ) );
+    CHECK( error.contains( "output tab" ) );
+    // Mixed: 99 plain characters and one astral one make 100.
+    CHECK( cilogg::plugins::processstep::validOutputTabName(
+        QString( cilogg::plugins::processstep::MaxOutputTabNameChars - 1, QLatin1Char( 'x' ) )
+        + astral ) );
+}
+
+TEST_CASE( "A definition map refuses output routing it cannot read; a file keeps the step "
+           "(#259c)",
+           "[actionsconfig][responses][process][commander]" )
+{
+    struct Lossy {
+        const char* label;
+        QVariantMap more;
+        const char* named;
+    };
+    const QVector<Lossy> cases = {
+        { "a tab that is a number", { { "output_tab", 5 } }, "output_tab" },
+        { "a tab that is a flag", { { "output_tab", true } }, "output_tab" },
+        { "a blank tab", { { "output_tab", "   " } }, "output_tab" },
+        { "a tab with a line break", { { "output_tab", "a\nb" } }, "output_tab" },
+        { "a tab too long", { { "output_tab", QString( 101, QLatin1Char( 'x' ) ) } }, "output_tab" },
+        { "a marker as text", { { "output_marker", "yes" } }, "output_marker" },
+        { "a marker as a number", { { "output_marker", 1 } }, "output_marker" },
+    };
+    for ( const auto& lossy : cases ) {
+        INFO( lossy.label );
+        QVariantMap step{ { "kind", "process" }, { "program", "tool" }, { "capture", true } };
+        step.insert( lossy.more );
+        QString error;
+        const auto response = responseDefinitionFromVariantMap( round7ResponseMap( step ), &error );
+        INFO( error.toStdString() );
+        CHECK( error.contains( QLatin1String( lossy.named ) ) );
+        CHECK( error.contains( "step 1" ) );
+        // The file loader decodes it the same way, keeps it as written, and warns.
+        QStringList warnings;
+        const auto fromFile = fileDecodedStep( step, &warnings );
+        CHECK_FALSE( warnings.isEmpty() );
+        REQUIRE( response.response.steps.size() == 1 );
+        const auto& process = response.response.steps.front().process;
+        CHECK( decodedStep( process ) == fromFile );
+        CHECK_FALSE( process.source.isEmpty() );
+        // What it could not read keeps its default: no tab, no marker.
+        CHECK( process.outputTab.isEmpty() );
+        CHECK_FALSE( process.outputMarker );
+        // And a save writes the step back as the file had it.
+        const auto saved = responseDefinitionToVariantMap( response )
+                               .value( "response" )
+                               .toMap()
+                               .value( "steps" )
+                               .toList()
+                               .front()
+                               .toMap();
+        CHECK( saved == process.source );
+    }
+}
+
+TEST_CASE( "The public schema documents a process step's output routing (#259c)",
+           "[actionsconfig][responses][process]" )
+{
+    QFile file( QStringLiteral( CILOGG_ACTIONS_SCHEMA_PATH ) );
+    REQUIRE( file.open( QIODevice::ReadOnly ) );
+    const auto defs = QJsonDocument::fromJson( file.readAll() ).object().value( "$defs" ).toObject();
+    const auto properties
+        = defs.value( "responseStep" ).toObject().value( "properties" ).toObject();
+    const auto tab = properties.value( "output_tab" ).toObject();
+    CHECK( tab.value( "type" ).toString() == QStringLiteral( "string" ) );
+    CHECK( tab.value( "maxLength" ).toInt()
+           == cilogg::plugins::processstep::MaxOutputTabNameChars );
+    CHECK( properties.value( "output_marker" ).toObject().value( "type" ).toString()
+           == QStringLiteral( "boolean" ) );
+    const QRegularExpression notBlank( tab.value( "pattern" ).toString() );
+    REQUIRE( notBlank.isValid() );
+    CHECK( notBlank.match( QString() ).hasMatch() );
+    CHECK( notBlank.match( QStringLiteral( "Process output" ) ).hasMatch() );
+    CHECK_FALSE( notBlank.match( QStringLiteral( "   " ) ).hasMatch() );
+    const QRegularExpression forbidden(
+        tab.value( "not" ).toObject().value( "pattern" ).toString() );
+    REQUIRE( forbidden.isValid() );
+    CHECK_FALSE( forbidden.match( QStringLiteral( "Process output" ) ).hasMatch() );
+    for ( const auto* text : processstepcases::ControlCharacters ) {
+        CAPTURE( QString::fromUtf16( text ) );
+        CHECK( forbidden.match( QStringLiteral( "tab " ) + QString::fromUtf16( text ) ).hasMatch() );
+    }
+    // The same characters as the working directory refuses (one class, kept in step with Qt by
+    // the process step schema test).
+    CHECK( QStringLiteral( "\\$\\{|" ) + tab.value( "not" ).toObject().value( "pattern" ).toString()
+           == properties.value( "working_directory" )
+                  .toObject()
+                  .value( "not" )
+                  .toObject()
+                  .value( "pattern" )
+                  .toString() );
+    // A step of kind "action" or "inline" holds neither.
+    const auto withoutProcess
+        = defs.value( "responseStepWithoutProcessFields" ).toObject().value( "not" ).toObject();
+    const auto required = withoutProcess.value( "anyOf" ).toArray();
+    CHECK( required.contains( QJsonObject{ { "required", QJsonArray{ "output_tab" } } } ) );
+    CHECK( required.contains( QJsonObject{ { "required", QJsonArray{ "output_marker" } } } ) );
 }

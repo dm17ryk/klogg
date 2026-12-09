@@ -56,6 +56,7 @@
 #include "filewatcher.h"
 #include "logpane.h"
 #include "mainwindow.h"
+#include "responseslog.h"
 #include "serialcaptureworker.h"
 #include "session.h"
 #include "sessioninfo.h"
@@ -443,6 +444,68 @@ TEST_CASE( "moved_tab_keeps_id_search_follow_capture: moving a tab keeps everyth
     REQUIRE( window.moveTabToPane( tabId, source ) );
     REQUIRE( sourceTabs->streamSessionForPath( capturePath ) == stream.get() );
     REQUIRE( sourceTabs->tabData( sourceTabs->findTabById( tabId ) ).value( "tabId" ) == tabId );
+}
+
+TEST_CASE( "retired_output_tab_in_inactive_pane: a process output tab shown in another pane stays "
+           "open and only it stops following",
+           "[ui][workbench][U16][responses]" )
+{
+    QTemporaryDir directory;
+    REQUIRE( directory.isValid() );
+    const auto capturePath = writeLog( directory, "capture.log" );
+    const auto outputPath = writeLog( directory, "capture.output.log", "process output\n" );
+
+    PaneFixture fixture( "U16RetireOutput" );
+    auto& window = fixture.window();
+    const auto captureId = fixture.open( capturePath );
+    auto* source = window.paneForTabId( captureId );
+    REQUIRE( source != nullptr );
+
+    // #259c opens output tabs only for the live capture they came from.
+    SerialCaptureSettings settings;
+    settings.portName = QStringLiteral( "CILOGG_TEST_U16_RETIRE" );
+    settings.filePath = capturePath;
+    settings.useForActions = false;
+    auto stream = std::make_shared<StreamSession>( settings );
+    StreamSessionTestAccess::openConnection( *stream );
+    source->tabs()->setStreamSessionForPath( capturePath, stream );
+
+    auto& outputTabs = ResponseOutputTabs::instance();
+    Q_EMIT outputTabs.tabFileCreated( outputPath, capturePath );
+    REQUIRE( waitUiState( [ & ] { return !fixture.tabIdForPath( outputPath ).isEmpty(); } ) );
+    const auto outputId = fixture.tabIdForPath( outputPath );
+
+    // The output tab is the current tab of its own pane, while the capture's pane is active.
+    auto* target = window.moveTabToNewPane( outputId, Qt::Horizontal );
+    REQUIRE( target != nullptr );
+    REQUIRE( target != source );
+    auto* outputCrawler = qobject_cast<CrawlerWidget*>( target->tabs()->currentWidget() );
+    REQUIRE( outputCrawler != nullptr );
+    REQUIRE( target->tabs()->tabIdAt( target->tabs()->currentIndex() ) == outputId );
+
+    for ( const auto& id : { outputId, captureId } ) {
+        CommanderRequest follow;
+        follow.action = CommanderAction::SetFollowMode;
+        follow.tabId = id;
+        follow.enabled = true;
+        REQUIRE( window.executeCommanderRequest( follow ).ok() );
+    }
+    REQUIRE( fixture.focusTab( captureId ).ok() );
+    REQUIRE( window.activePane() == source );
+    auto* captureCrawler = qobject_cast<CrawlerWidget*>( source->tabs()->currentWidget() );
+    REQUIRE( captureCrawler != nullptr );
+    REQUIRE( outputCrawler->isFollowEnabled() );
+    REQUIRE( captureCrawler->isFollowEnabled() );
+
+    // The output limit evicts the file (or a deleted file is replaced): the tab the user can see
+    // stays open and stops following; the active pane's tab keeps following.
+    Q_EMIT outputTabs.tabFileRetired( outputPath );
+    REQUIRE( waitUiState( [ & ] { return !outputCrawler->isFollowEnabled(); } ) );
+    QTest::qWait( 50 );
+    REQUIRE( fixture.tabIdForPath( outputPath ) == outputId );
+    REQUIRE( window.paneForTabId( outputId ) == target );
+    REQUIRE( captureCrawler->isFollowEnabled() );
+    REQUIRE( fixture.action( "followAction" )->isChecked() );
 }
 
 TEST_CASE( "close_pane_asks_close_or_move: closing a pane with tabs asks what to do with them",

@@ -139,7 +139,7 @@ without the feature they fail with reason `feature_disabled`.
 
 | Command | Purpose |
 |---|---|
-| `get_terminal_state` | Mode (`log`/`inspect`), `endpointId`, `connectionGeneration`, `automationPermitted` and the attachment (lifecycle, revision, size, coverage, suppressed replies). |
+| `get_terminal_state` | Mode (`log`/`inspect`), `endpointId`, `connectionGeneration`, `automationPermitted`, the typing state (`inputState`: `disarmed`/`arming`/`armed`/`disarming`; `inputEnabled` is true only while armed; `inputPermitted`; `lastInputRefusal`; `discardedInputBytes`, typed bytes still queued at disarm and never sent) and the attachment (lifecycle, revision, size, coverage, suppressed replies). Typing itself is a GUI control so far (**Type into device**). |
 | `get_terminal_screen` | One page of cells (default 200, at most 16384, at most 1 MiB). A next page passes `first_cell`, `attachment_id`, `connection_generation` and `screen_revision` of the first; `stale_revision` means the screen changed. |
 | `set_terminal_mode` | `terminal_mode`: `log` or `inspect`. Typing modes are refused (`unsupported_mode`). |
 | `resize_terminal` | `columns` 1..1000, `rows` 1..500; values outside are refused, never clamped. |
