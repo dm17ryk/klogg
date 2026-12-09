@@ -181,6 +181,12 @@ row of buttons and the status label `layout_status`:
   **Ctrl+Alt+Shift+L**).
 - **The dialog** `ask` (`kind: dialog`, modal, `buttons: ["ok", "cancel", "apply"]`, `default:
   "ok"`): a column `ask_body` with the field `ask_name` (Name).
+- **Notices** (`notice_buttons`, E17g2; shown only when CILogg has `notifications`, `clipboard`,
+  `message_extras` and `file_dialogs`): **Notify** (`show_notification()` with the tone `accent`
+  and the actions **Show log** and **Dismiss**), **Copy status** (`copy_to_clipboard()` of the
+  status text), **Rename...** (a message box with `details`, the check box "Remember my choice"
+  and a text input holding the current name) and **Open logs...** (`file_dialog("open_many")`
+  with the filter `Logs (*.log *.txt);;All files (*)`).
 
 The status label answers each event:
 
@@ -194,6 +200,10 @@ The status label answers each event:
 | A dialog button (`clicked` from `#buttons`) | `dialog clicked <name>` |
 | The dialog closed (`view/closed`) | `dialog closed <result or none> <ask_name>` |
 | Add point, Focus name, Toggle modified, Ask..., Apply, a grid button | `point <x>`, `focus form_name`, `modified <true or false>`, `dialog opened`, `applied`, `clicked <button>` |
+| The notification's answer | `notification <action id, closed or timed_out>` (`notification refused` with an error) |
+| Copy status | `copied` |
+| Rename... closed | `renamed <name> remember <true or false>` after OK with a name, else `rename cancelled` |
+| Open logs... closed | `opened <n> files: <names>` or `open cancelled` |
 
 A new window shows the plugin's state: the last tab, the log, the pin, `modified`, the chart
 and the last status.
@@ -236,7 +246,8 @@ hints, the button styles, icons, menu, check state, shortcut and default, the bu
 `modified` and `close_confirm`, and drops the `append`, `append_points` and `focus` patches. The
 text views, the chart, the sparkline and the image go as they are, and an older CILogg skips
 them. The note at the top then says what needs a newer CILogg; Pin toggles on `clicked`, and
-the dialog closes without a result (`dialog closed none none`).
+the dialog closes without a result (`dialog closed none none`). A CILogg without the E17g2
+features gets no `notice_buttons` row.
 
 ## Testing without CILogg
 
@@ -275,5 +286,5 @@ with FakeHost.start_package("plugins/examples/ui-gallery") as host:  # with cilo
 ```
 
 `tests/plugins/test_ui_gallery.py` does this for every tooltip, menu entry, command, control,
-completion, table event, tree event and layout answer, on a current, an E17e, an E17d, an
-E17c, an E17b, an E17a and an older host.
+completion, table event, tree event, layout answer and notice, on a current, an E17f, an E17e,
+an E17d, an E17c, an E17b, an E17a and an older host.

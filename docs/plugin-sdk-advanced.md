@@ -929,7 +929,8 @@ window_id}` shows a non-modal notification in the window's corner (at most 3 at 
 top); when the window is minimized, the system tray shows it. `ui/notification_result`
 `{notification_id, action | "closed" | "timed_out"}` answers. Default timeout 8 seconds, 0 keeps it
 until closed; at most 3 actions; at most 5 new notifications per 10 seconds per plugin
-(question 15).
+(question 15). As built (E17g2, section 31): the newest shows at the bottom of the stack, and a
+minimized window also flashes in the taskbar.
 
 ### 13.4 Clipboard
 
@@ -981,6 +982,8 @@ stay password fields and are never sent back to the view (question 14).
 - `ui/file_dialog` `{request_id, mode: open|open_many|save|directory, title, filter, directory,
   suggested_name, window_id}` shows a native file dialog; `ui/file_dialog_result`
   `{request_id, paths, cancelled}` answers. At most one open per plugin and window.
+
+Sections 13.3, 13.4 and 13.9 are built in E17g2 (section 31).
 
 ### 13.10 Host events
 
@@ -1920,3 +1923,118 @@ follows.
   `ValueError` for what the host would refuse or cut, such as more than 1,024 sparkline values,
   10,000 points in a series or 1 MiB of text, so a plugin learns of it where it builds the view;
   the host's own trimming covers the dicts a plugin writes itself. The C++ SDK needs nothing new.
+
+## 31. E17g2 as built
+
+E17g2 builds sections 13.3 (notifications), 13.4 (clipboard) and 13.9 (message box extras and
+file dialogs). The host announces four features, each at version 1: `notifications`,
+`clipboard`, `message_extras` and `file_dialogs`. The layout window of `plugins/examples/ui-gallery`
+uses all four in its row `notice_buttons`, which it shows only when CILogg has every one of them.
+
+### 31.1 Notifications
+
+- `ui/notify` `{notification_id, title, text, tone, icon, timeout_ms, actions, window_id}`. The
+  host checks it before showing anything:
+  - `notification_id` up to 128 characters;
+  - a `title` or a `text`, or both;
+  - `tone`: one of `normal`, `ok`, `warn`, `error`, `muted` or `accent`;
+  - an icon reference, as elsewhere;
+  - `timeout_ms`: an integer from 0 (the notification stays until closed) to 24 hours, default
+    8,000;
+  - at most 3 `actions`, each with a non-empty `label` and a unique `id` that matches
+    `[A-Za-z0-9][A-Za-z0-9_.-]*` and is not `closed` or `timed_out`.
+- Some notifications are answered at once with `ui/notification_result`
+  `{notification_id, action: "", error}`:
+  - one that fails a check;
+  - one with no window to show in;
+  - one over the rate limit (5 per 10 seconds per plugin; a replacement counts).
+- Without `window_id`, the notification goes to the window the user used last.
+- The same `notification_id` replaces the shown notification. It stays in its window unless
+  `window_id` names another window, which moves it there.
+- A window shows at most 3 notifications:
+  - they are stacked in its bottom-right corner (above the status bar), 360 pixels wide, with the
+    newest at the bottom;
+  - a fourth closes the oldest, which answers `closed`;
+  - the border takes the tone's colour.
+- The answer `{notification_id, action}` holds one of:
+  - the id of the clicked action;
+  - `closed`: the close button, `ui/close_notification`, the window closing or an eviction;
+  - `timed_out`. Hovering over a notification pauses its countdown.
+- When the plugin stops or its views are revoked, its notifications close without an answer.
+- When the window is not active, CILogg asks for attention (`QApplication::alert`, a taskbar
+  flash). When the window is minimized or hidden and CILogg shows a tray icon, the tray also shows
+  the title and the text.
+- `ui/close_notification` `{notification_id}` closes a shown notification, which answers
+  `closed`.
+- When the host itself closes a notification that moved or was evicted, it sends the window
+  `silent`. The window then closes it without a second answer.
+- Object names for automation: the frame is `pluginNotification_<plugin>_<id>`. Its children are
+  `_title`, `_text`, `_icon`, `_<action id>` and `_close`.
+
+### 31.2 Clipboard
+
+- `ui/clipboard` `{text, window_id}` puts plain text on the system clipboard.
+- The text must be a string of at most 1 MiB, and a window must resolve (the same rule as for
+  notifications).
+- There is no answer. Anything else is logged and ignored.
+- The SDK helpers return false on a CILogg without `clipboard`.
+
+### 31.3 Message box extras
+
+`ui/message` (E14) gains three keys. The host checks them before the box shows; a key that fails
+answers the message as before, with `error`.
+
+- `details`: at most 64 KiB of text behind **Show Details...**.
+- `checkbox` `{text, checked}`: a check box under the text (object name suffix `_checkbox`). The
+  result carries `checked`.
+- `input` `{kind, value, placeholder, choices}`:
+  - the kinds are `text`, `secret` (shown as dots), `choice` (a drop-down of `choices`) and
+    `multiline`;
+  - for `choice`, `value` must be one of the `choices`, and an empty `value` picks the first;
+  - `value` is at most 64 KiB;
+  - the input sits under the text and above the buttons (object name suffix `_input`), and the
+    box is then a Qt box, not a native one;
+  - the result carries `value`: the text as typed, or for `choice` the picked entry.
+
+`ui/message_result` carries `checked` and `value` only for a box that has a check box or an
+input. A box whose window closes also answers with them.
+
+### 31.4 File dialogs
+
+- `ui/file_dialog` `{request_id, mode, title, filter, directory, suggested_name, window_id}`:
+  - `mode`: `open` (the default), `open_many`, `save` or `directory`;
+  - `filter`: at most 1,024 characters, like `Logs (*.log);;All files (*)`;
+  - `directory`: an absolute path;
+  - `suggested_name` (for `save`): a name without slashes.
+- The dialog is window-modal (`open()`), with the object name `pluginFileDialog_<plugin>_<id>`.
+- A plugin can have at most one dialog open per window, and one per `request_id`. Another request
+  is answered at once as cancelled, with an `error`.
+- `ui/file_dialog_result` `{request_id, paths, cancelled}`:
+  - `paths` are absolute, with forward slashes;
+  - `cancelled` comes with no paths when the user cancels, the window closes or the host refuses
+    the request (the refusal also carries `error`);
+  - a stopped plugin gets no answer.
+
+### 31.5 SDKs and the test harness
+
+- The Python SDK gains:
+  - `show_notification(title, text, tone, icon, timeout_ms, actions=[(id, label)], window_id,
+    callback, notification_id)`. It returns a `Notification` (with `wait()`, a callback and
+    `close()`), or None on a CILogg without `notifications`. It raises `ValueError` when there is
+    no title or text, or more than 3 actions.
+  - `copy_to_clipboard(text, window_id)`, which returns a bool.
+  - `details`, `checkbox`, `checked` and `input_field` for `message(...)`. The `input_field`
+    comes from `message_input(kind, value, choices, placeholder)`. These keys are sent only when
+    the host has `message_extras`.
+  - `file_dialog(mode, title, filter, directory, suggested_name, window_id, callback,
+    request_id)`. It returns a `FileDialog`, or None on an older host.
+  - The constants `MESSAGE_INPUT_KINDS`, `FILE_DIALOG_MODES` and `MAX_NOTIFICATION_ACTIONS`.
+- The C++ SDK (`cilogg_plugin.h`) gains `showNotification(QJsonObject)`, `closeNotification(id)`,
+  `copyToClipboard(text, windowId)` and `openFileDialog(QJsonObject)`. Each returns false on a
+  host without the feature, and the results arrive in `onNotification`.
+- `FakeHost` announces the four features. Its answers:
+  - `notification_result(id, action)`;
+  - `file_dialog_result(id, paths, cancelled)`: backslashes become slashes, and a cancel sends no
+    paths;
+  - `message_result(..., checked=, value=)`.
+- `E17F_HOST_FEATURES` and `E17F_HOST_FEATURE_VERSIONS` stand in for a CILogg from before E17g2.
