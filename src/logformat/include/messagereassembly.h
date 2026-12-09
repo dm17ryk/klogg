@@ -16,6 +16,7 @@
 #include <QString>
 #include <QUuid>
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <vector>
@@ -145,6 +146,10 @@ struct FeedResult {
     // flow_limit), or,
     // when accepted, excluded or message_count_limit (more frames wait for the next feed).
     QString reason;
+    // Whether the per-feed message budget ran out with frames still to publish, accepted or not.
+    // An ended flow's frames come out first on any later feed(); an open flow's on its next
+    // fragment; interrupt() and finish() publish them all. The order of messages never changes.
+    bool deferred = false;
     std::vector<AssembledMessage> messages;
 };
 
@@ -153,7 +158,9 @@ class MessageReassembler {
     // The limits must be valid (invalidReassemblyLimit()); the framer must not be null.
     MessageReassembler( std::shared_ptr<const MessageFramer> framer, ReassemblyLimits limits );
 
-    // Feeds one fragment for the device or channel `endpoint` (empty when unidentified).
+    // Feeds one fragment for the device or channel `endpoint` (empty when unidentified). It
+    // publishes at most maxMessagesPerFeed messages in all, including the frames of flows it ends;
+    // the rest is deferred (FeedResult::deferred), oldest flow first.
     // A provisional record is refused: feed it again once it is complete. An unreadable record
     // (malformed, too long) is refused and interrupts its flow, which is now missing its bytes.
     // A fragment of a newer source generation, whatever its status, ends the flows of every older
@@ -162,14 +169,16 @@ class MessageReassembler {
     FeedResult feed( const ExtractedFragment& fragment, const QString& endpoint = {} );
 
     // A gap in `flow` (missing records, a cancelled range): its whole frames are emitted, the rest
-    // ends incomplete with `reason`.
+    // ends incomplete with `reason`. Deferred frames of flows already ended come out first. These
+    // explicit calls drain without the per-feed budget.
     std::vector<AssembledMessage> interrupt( const FlowKey& flow, const QString& reason );
     // Ends every flow, as interrupt() does.
     std::vector<AssembledMessage> finish( const QString& reason = QStringLiteral( "end_of_input" ) );
 
+    // Open flows, including ended flows whose frames are deferred.
     int flowCount() const
     {
-        return static_cast<int>( flows_.size() );
+        return static_cast<int>( flows_.size() + closing_.size() );
     }
     qint64 pendingBytes() const
     {
@@ -182,13 +191,24 @@ class MessageReassembler {
         qint64 missingBytes = -1;
     };
     using Flows = std::map<FlowKey, Flow>;
+    // A flow that can never continue, whose frames the budget has not let out yet.
+    struct Closing {
+        FlowKey key;
+        Flow flow;
+        QString reason;
+    };
 
     // Frames the flow's pending bytes into at most `budget` messages (negative: no limit) and
     // returns how many it published.
-    int frame( Flows::iterator flow, int budget, std::vector<AssembledMessage>& out );
-    void end( Flows::iterator flow, const QString& reason, std::vector<AssembledMessage>& out );
+    int frame( const FlowKey& key, Flow& flow, int budget, std::vector<AssembledMessage>& out );
+    // Publishes the closing flows' frames, oldest flow first, and each one's rest as incomplete,
+    // spending `budget` (negative: no limit). False when the budget ran out first.
+    bool drainClosing( int& budget, std::vector<AssembledMessage>& out );
+    // Ends `flow` with `reason`: it joins the closing flows, which drain within `budget`.
+    bool end( Flows::iterator flow, const QString& reason, int& budget,
+              std::vector<AssembledMessage>& out );
     // Refuses a fragment of a stale generation; a newer generation ends its source's older flows.
-    bool admitGeneration( const ExtractedFragment& fragment, FeedResult& result );
+    bool admitGeneration( const ExtractedFragment& fragment, int& budget, FeedResult& result );
     static void publish( const FlowKey& key, MessageStatus status, const QString& reason,
                          MappedBytes content, qint64 missing, std::vector<AssembledMessage>& out );
     Flows::iterator erase( Flows::iterator flow );
@@ -196,6 +216,7 @@ class MessageReassembler {
     std::shared_ptr<const MessageFramer> framer_;
     ReassemblyLimits limits_;
     Flows flows_;
+    std::deque<Closing> closing_;
     // The newest generation seen per source; one entry per source the caller feeds.
     std::map<QUuid, quint64> latestGeneration_;
     qint64 pendingBytes_ = 0;

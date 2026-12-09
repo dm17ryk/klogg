@@ -854,6 +854,96 @@ TEST_CASE( "MD02 assembly is bounded and never invents bytes or completeness",
         CHECK( rest[ 0 ].status == MessageStatus::Complete );
     }
 
+    SECTION( "ending a flow keeps to the per-feed budget, and its frames keep their order" )
+    {
+        ReassemblyLimits twoPerFeed;
+        twoPerFeed.maxMessagesPerFeed = 2;
+        auto paced = reassembler( twoPerFeed );
+        QByteArray hundred;
+        for ( int i = 0; i < 100; ++i )
+            hundred += syntheticFrame( 9, i );
+        const auto first = feedHex( paced, hexRecord( 0, hundred ) );
+        CHECK( first.messages.size() == 2u );
+        CHECK( first.deferred );
+        // An unreadable record ends the flow but lets out no more than the budget.
+        const auto bad = feedHex( paced, record( 1, Prefix + QStringLiteral( "0" ) ) );
+        CHECK_FALSE( bad.accepted );
+        CHECK( bad.reason == QStringLiteral( "unreadable_record" ) );
+        CHECK( bad.messages.size() == 2u );
+        CHECK( bad.deferred );
+        // The same flow starts again; its new frame waits behind the ended flow's frames.
+        const auto again = feedHex( paced, hexRecord( 2, frame ) );
+        CHECK( again.accepted );
+        CHECK( again.messages.size() == 2u );
+        CHECK( again.deferred );
+        CHECK( again.reason == QStringLiteral( "message_count_limit" ) );
+        // finish() drains without the budget: 94 + 1 messages.
+        CHECK( paced.finish().size() == 95u );
+        CHECK( paced.flowCount() == 0 );
+        CHECK( paced.pendingBytes() == 0 );
+
+        // The same steps again, draining with unrelated records, to see every message in order.
+        auto stepped = reassembler( twoPerFeed );
+        std::vector<AssembledMessage> all;
+        const auto collect = [ & ]( FeedResult result ) {
+            all.insert( all.end(), result.messages.begin(), result.messages.end() );
+            return result.deferred;
+        };
+        collect( feedHex( stepped, hexRecord( 0, hundred ) ) );
+        collect( feedHex( stepped, record( 1, Prefix + QStringLiteral( "0" ) ) ) );
+        collect( feedHex( stepped, hexRecord( 2, frame ) ) );
+        int feeds = 0;
+        while ( collect( feedHex( stepped, record( 3, QStringLiteral( "unrelated" ) ) ) ) )
+            ++feeds;
+        // The ended flow's last 94 frames take 47 feeds; the 47th clears the backlog, so it is the
+        // first not deferred. The restarted flow's frame waits for its next fragment or finish().
+        CHECK( feeds == 46 );
+        CHECK( all.size() == 100u );
+        for ( auto& message : stepped.finish() )
+            all.push_back( std::move( message ) );
+        REQUIRE( all.size() == 101u );
+        QByteArray joined;
+        for ( size_t i = 0; i < 100; ++i ) {
+            CHECK( all[ i ].status == MessageStatus::Complete );
+            CHECK( all[ i ].content.lines() == std::vector<quint64>{ 0 } );
+            joined += all[ i ].content.bytes();
+        }
+        CHECK( joined == hundred );
+        CHECK( all[ 100 ].status == MessageStatus::Complete );
+        CHECK( all[ 100 ].content.bytes() == frame );
+        CHECK( all[ 100 ].content.lines() == std::vector<quint64>{ 2 } );
+    }
+
+    SECTION( "a source rewrite ends older flows within the budget" )
+    {
+        ReassemblyLimits threePerFeed;
+        threePerFeed.maxMessagesPerFeed = 3;
+        auto paced = reassembler( threePerFeed );
+        const auto source = QUuid::createUuid();
+        const auto backlog = frame + frame + frame + frame + frame;
+        const auto feedSourced = [ & ]( quint64 line, const QByteArray& bytes, quint64 generation,
+                                        const QString& endpoint ) {
+            return paced.feed(
+                extractFragment( sourcedRecord( line, hexText( bytes ), source, generation ),
+                                 hexProfile() ),
+                endpoint );
+        };
+        CHECK( feedSourced( 0, backlog, 1, QStringLiteral( "dev1" ) ).messages.size() == 3u );
+        CHECK( feedSourced( 1, backlog, 1, QStringLiteral( "dev2" ) ).messages.size() == 3u );
+        const auto rewritten = feedSourced( 0, frame, 2, QStringLiteral( "dev1" ) );
+        CHECK( rewritten.accepted );
+        CHECK( rewritten.messages.size() == 3u );
+        CHECK( rewritten.deferred );
+        for ( const auto& message : rewritten.messages )
+            CHECK( message.flow.generation == 1u );
+        auto rest = paced.finish();
+        // The last older frame, then the new generation's frame.
+        REQUIRE( rest.size() == 2u );
+        CHECK( rest[ 0 ].flow.generation == 1u );
+        CHECK( rest[ 1 ].flow.generation == 2u );
+        CHECK( paced.pendingBytes() == 0 );
+    }
+
     SECTION( "limits are validated" )
     {
         CHECK( invalidReassemblyLimit( {} ).isEmpty() );

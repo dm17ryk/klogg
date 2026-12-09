@@ -148,11 +148,10 @@ MessageReassembler::Flows::iterator MessageReassembler::erase( Flows::iterator f
     return flows_.erase( flow );
 }
 
-int MessageReassembler::frame( Flows::iterator flow, int budget,
+int MessageReassembler::frame( const FlowKey& key, Flow& flow, int budget,
                                std::vector<AssembledMessage>& out )
 {
-    auto& pending = flow->second.pending;
-    const auto& key = flow->first;
+    auto& pending = flow.pending;
     // Frames are copied out from a consumed offset and the pending bytes are compacted once at the
     // end, so a record holding many frames costs linear, not quadratic, work.
     int consumed = 0;
@@ -161,7 +160,7 @@ int MessageReassembler::frame( Flows::iterator flow, int budget,
         auto part = pending.mid( consumed, count );
         consumed += part.size();
         pendingBytes_ -= part.size();
-        flow->second.missingBytes = -1;
+        flow.missingBytes = -1;
         return part;
     };
     int emitted = 0;
@@ -198,7 +197,7 @@ int MessageReassembler::frame( Flows::iterator flow, int budget,
                 ++emitted;
                 break;
             }
-            flow->second.missingBytes = verdict.bytes;
+            flow.missingBytes = verdict.bytes;
             pending.removeFront( consumed );
             return emitted;
         case FrameVerdict::Kind::NotFrame:
@@ -212,7 +211,39 @@ int MessageReassembler::frame( Flows::iterator flow, int budget,
     return emitted;
 }
 
-bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, FeedResult& result )
+bool MessageReassembler::drainClosing( int& budget, std::vector<AssembledMessage>& out )
+{
+    while ( !closing_.empty() ) {
+        auto& closing = closing_.front();
+        const int framed = frame( closing.key, closing.flow, budget, out );
+        if ( budget >= 0 ) {
+            budget -= framed;
+            // Out of budget with bytes left: the framer was not asked about them yet.
+            if ( budget == 0 && !closing.flow.pending.isEmpty() )
+                return false;
+        }
+        if ( !closing.flow.pending.isEmpty() ) {
+            pendingBytes_ -= closing.flow.pending.size();
+            publish( closing.key, MessageStatus::Incomplete, closing.reason,
+                     std::move( closing.flow.pending ), closing.flow.missingBytes, out );
+        }
+        closing_.pop_front();
+    }
+    return true;
+}
+
+bool MessageReassembler::end( Flows::iterator flow, const QString& reason, int& budget,
+                              std::vector<AssembledMessage>& out )
+{
+    // The flow can never continue; its whole frames still come out, oldest closing flow first and
+    // within the caller's budget, before the rest ends incomplete.
+    closing_.push_back( Closing{ flow->first, std::move( flow->second ), reason } );
+    flows_.erase( flow );
+    return drainClosing( budget, out );
+}
+
+bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, int& budget,
+                                          FeedResult& result )
 {
     auto latest = latestGeneration_.find( fragment.sourceId );
     if ( latest != latestGeneration_.end() && fragment.generation < latest->second ) {
@@ -230,22 +261,10 @@ bool MessageReassembler::admitGeneration( const ExtractedFragment& fragment, Fee
             continue;
         }
         auto next = std::next( flow );
-        end( flow, QStringLiteral( "source_rewritten" ), result.messages );
+        end( flow, QStringLiteral( "source_rewritten" ), budget, result.messages );
         flow = next;
     }
     return true;
-}
-
-void MessageReassembler::end( Flows::iterator flow, const QString& reason,
-                              std::vector<AssembledMessage>& out )
-{
-    frame( flow, -1, out );
-    if ( !flow->second.pending.isEmpty() ) {
-        const auto missing = flow->second.missingBytes;
-        auto rest = flow->second.pending;
-        publish( flow->first, MessageStatus::Incomplete, reason, std::move( rest ), missing, out );
-    }
-    erase( flow );
 }
 
 FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QString& endpoint )
@@ -259,36 +278,46 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
         result.reason = QStringLiteral( "provisional_record" );
         return result;
     }
-    if ( !admitGeneration( fragment, result ) )
-        return result;
+    // One budget covers all framing this call does: frames left over from flows that ended in
+    // earlier calls, flows this fragment ends, and the fragment's own flow.
+    int budget = limits_.maxMessagesPerFeed;
+    const auto finishResult = [ & ]() -> FeedResult {
+        result.deferred = !closing_.empty() || result.deferred;
+        if ( result.accepted && result.reason.isEmpty() && result.deferred )
+            result.reason = QStringLiteral( "message_count_limit" );
+        return std::move( result );
+    };
+    drainClosing( budget, result.messages );
+    if ( !admitGeneration( fragment, budget, result ) )
+        return finishResult();
     switch ( fragment.status ) {
     case FragmentStatus::Excluded:
         result.accepted = true;
         result.reason = QStringLiteral( "excluded" );
-        return result;
+        return finishResult();
     case FragmentStatus::NoEnvelope:
         result.reason = QStringLiteral( "not_in_stream" );
-        return result;
+        return finishResult();
     case FragmentStatus::Malformed:
     case FragmentStatus::TooLong: {
         result.reason = QStringLiteral( "unreadable_record" );
         const auto flow = flows_.find( key );
         if ( flow != flows_.end() )
-            end( flow, result.reason, result.messages );
-        return result;
+            end( flow, result.reason, budget, result.messages );
+        return finishResult();
     }
     case FragmentStatus::Payload:
         break;
     }
     if ( fragment.bytes.isEmpty() ) {
         result.accepted = true;
-        return result;
+        return finishResult();
     }
     auto flow = flows_.find( key );
     if ( flow == flows_.end() ) {
-        if ( static_cast<int>( flows_.size() ) >= limits_.maxFlows ) {
+        if ( flowCount() >= limits_.maxFlows ) {
             result.reason = QStringLiteral( "flow_limit" );
-            return result;
+            return finishResult();
         }
         flow = flows_.emplace( key, Flow{} ).first;
     }
@@ -296,7 +325,8 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
     pendingBytes_ += fragment.bytes.size();
     result.accepted = true;
 
-    const int framed = frame( flow, limits_.maxMessagesPerFeed, result.messages );
+    // While older flows still have frames to close, this flow waits: its frames come after theirs.
+    const int framed = closing_.empty() ? frame( key, flow->second, budget, result.messages ) : 0;
     auto& pending = flow->second.pending;
     if ( pending.size() > limits_.maxPendingBytesPerFlow
          || pendingBytes_ > limits_.maxPendingBytesTotal ) {
@@ -306,30 +336,35 @@ FeedResult MessageReassembler::feed( const ExtractedFragment& fragment, const QS
         auto cut = pending;
         publish( key, MessageStatus::Limited, reason, std::move( cut ), -1, result.messages );
         erase( flow );
-        return result;
+        return finishResult();
     }
     if ( pending.isEmpty() )
         erase( flow );
-    else if ( framed >= limits_.maxMessagesPerFeed )
-        result.reason = QStringLiteral( "message_count_limit" );
-    return result;
+    else if ( !closing_.empty() || framed >= budget )
+        result.deferred = true;
+    return finishResult();
 }
 
 std::vector<AssembledMessage> MessageReassembler::interrupt( const FlowKey& flow,
                                                              const QString& reason )
 {
     std::vector<AssembledMessage> messages;
+    int unlimited = -1;
+    // Older closing flows come out first, so the messages keep their order.
+    drainClosing( unlimited, messages );
     const auto found = flows_.find( flow );
     if ( found != flows_.end() )
-        end( found, reason, messages );
+        end( found, reason, unlimited, messages );
     return messages;
 }
 
 std::vector<AssembledMessage> MessageReassembler::finish( const QString& reason )
 {
     std::vector<AssembledMessage> messages;
+    int unlimited = -1;
+    drainClosing( unlimited, messages );
     while ( !flows_.empty() )
-        end( flows_.begin(), reason, messages );
+        end( flows_.begin(), reason, unlimited, messages );
     return messages;
 }
 
