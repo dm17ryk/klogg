@@ -71,6 +71,38 @@ TEST_CASE( "Analysis commands preserve JSON options through CLI and IPC", "[comm
     CHECK( CliParameters( { "cilogg", "command", "--action", "get_analysis_results", "--job-id", "job", "--page-size", "1.5" } ).parse_error );
 }
 
+TEST_CASE( "Format commands take their request as analysis JSON", "[commander][F02]" )
+{
+    // F02b: list_formats, get_format, validate_format and put_format.
+    const QString put = R"json({"format":{"schemaVersion":1,"id":"2b6f4f3e-9c1d-4e7a-8b5c-0d1e2f3a4b5c","name":"x","parser":{"kind":"json"}},"expectedRevision":"3"})json";
+    CliParameters command( { "cilogg", "command", "--action", "put_format", "--analysis-json", put } );
+    REQUIRE_FALSE( command.parse_error );
+    REQUIRE( command.commander_request );
+    CHECK( command.commander_request->action == CommanderAction::PutFormat );
+    CHECK( isCommanderAnalysisAction( command.commander_request->action ) );
+    const auto& arguments = command.commander_request->analysisArguments;
+    CHECK( arguments.value( "expectedRevision" ) == "3" );
+    CHECK( arguments.value( "format" ).toMap().value( "parser" ).toMap().value( "kind" ) == "json" );
+    const auto restored = commanderRequestFromVariantMap( commanderRequestToVariantMap( *command.commander_request ) );
+    REQUIRE( restored );
+    CHECK( restored->analysisArguments == arguments );
+
+    // list_formats lists everything without JSON; the others need their request.
+    CliParameters list( { "cilogg", "command", "--action", "list_formats" } );
+    REQUIRE_FALSE( list.parse_error );
+    CHECK( list.commander_request->analysisArguments.isEmpty() );
+    for ( const auto& action : { "get_format", "validate_format", "put_format" } ) {
+        INFO( action );
+        CHECK( CliParameters( { "cilogg", "command", "--action", action } ).parse_error );
+        CHECK( commanderActionToString( *commanderActionFromString( QString::fromLatin1( action ) ) ) == action );
+    }
+
+    const CliParameters help( { "cilogg", "command", "--help" } );
+    const auto commands = cilogg::mcp::parseCommandHelp( help.exit_message ).value( "commands" ).toObject();
+    for ( const auto& action : { "list_formats", "get_format", "validate_format", "put_format" } )
+        CHECK( commands.contains( action ) );
+}
+
 TEST_CASE( "Typed dataset requests travel whole as analysis JSON", "[commander][analysiscommands]" )
 {
     // F01h2: the dataset selection and the typed cursor are objects, which no flag can carry.

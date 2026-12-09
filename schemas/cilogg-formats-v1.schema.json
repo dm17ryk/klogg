@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/dm17ryk/klogg/blob/master/schemas/cilogg-formats-v1.schema.json",
+  "title": "CILogg format profiles, version 1",
+  "description": "A format profile (F02) and the store file that holds the user's profiles. The C++ codec (src/logformat) is the authority; this schema documents the same shape and is checked against the codec by tests/unit/formatschema_test.cpp. Lengths here count code points; the codec bounds UTF-16 code units and is stricter for characters outside the BMP. Some rules are the codec's alone: a revision is at most 18446744073709551615 (the pattern admits any 20 digits), role fields must name declared fields, field IDs must be unique, the whole profile with room for its revision is at most 1 MiB, and text may not hold hidden controls or unpaired surrogates.",
+  "$defs": {
+    "formatProfile": {
+      "description": "One format profile. revision is present once a registry has published the profile.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "id", "name", "parser"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": {
+          "description": "A lowercase UUID without braces.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\\s\\S])"
+        },
+        "revision": {
+          "description": "A positive revision as a decimal string.",
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "description": { "type": "string", "maxLength": 4096 },
+        "parser": { "$ref": "#/$defs/parser" },
+        "fields": { "type": "array", "maxItems": 256, "items": { "$ref": "#/$defs/field" } },
+        "roles": { "$ref": "#/$defs/roles" },
+        "multiline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "properties": { "mode": { "const": "single_line" } }
+        },
+        "samples": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/sample" } },
+        "filenameHints": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^/\\\\]*(?![\\s\\S])" }
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "parser": {
+      "description": "The parser kind and its options. json accepts requiredKeys, regex needs pattern, the other kinds take no options until their parsers exist.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["plain_text", "json", "regex", "logfmt", "delimited", "syslog", "xml"] },
+        "options": { "type": "object" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "json" } } },
+          "then": {
+            "properties": {
+              "options": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "requiredKeys": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "regex" } } },
+          "then": {
+            "required": ["options"],
+            "properties": {
+              "options": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pattern"],
+                "properties": { "pattern": { "type": "string", "minLength": 1, "maxLength": 65536 } }
+              }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["plain_text", "logfmt", "delimited", "syslog", "xml"] } } },
+          "then": {
+            "properties": { "options": { "type": "object", "additionalProperties": false, "properties": {} } }
+          }
+        }
+      ]
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fieldId", "name", "type"],
+      "properties": {
+        "fieldId": { "type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}(?![\\s\\S])" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "path": { "type": "string", "maxLength": 1024 },
+        "unit": { "type": "string", "maxLength": 64 },
+        "type": {
+          "enum": ["bool", "int64", "uint64", "decimal", "float64", "string", "bytes", "timestamp",
+                   "duration", "array", "object"]
+        }
+      }
+    },
+    "roles": {
+      "description": "Each role names a declared fieldId, or is empty.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timestamp": { "type": "string", "maxLength": 128 },
+        "severity": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string", "maxLength": 65536 },
+        "matches": { "type": "boolean" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "properties": {
+        "source": { "enum": ["builtin", "plugin", "imported", "user"] },
+        "origin": { "type": "string", "maxLength": 1024 }
+      }
+    },
+    "formatStore": {
+      "description": "format_profiles.json next to the settings file: the latest revision of every user or imported profile.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "profiles"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "profiles": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "allOf": [ { "$ref": "#/$defs/formatProfile" }, { "required": ["revision"] } ] }
+        }
+      }
+    }
+  }
+}
