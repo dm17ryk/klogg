@@ -3077,7 +3077,8 @@
             "The contract test lives in tests/unit (cilogg_tests), not the tests/ui/decodercontract_test.cpp named in the task, because it needs no GUI.",
             "Fixtures are synthetic only; no pack files or captured panel payloads are added.",
             "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
-          ]
+          ],
+          "localVerification": "2026-12-09 Windows MSVC RelWithDebInfo cilogg_tests on master a5fb847f: the golden was written by the unchanged decoding (fresh build), then matched byte for byte after the move; [MD03c] 6 cases / 517 assertions pass; full cilogg_tests 980 cases / 667276 assertions pass; GCC 13.2 and clang syntax passes clean on the changed sources"
         },
         {
           "id": "MD03c2",
