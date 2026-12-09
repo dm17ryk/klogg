@@ -1787,7 +1787,9 @@
         {
           "id": "F02a",
           "status": "implemented_pending_gates",
-          "integrationState": "local",
+          "integrationState": "merged",
+          "commit": "a7f7c9c1414e749026659c96855bb9d08907f325",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/338",
           "base": "50b20d121e2d748c72546221457122de3ae16638",
           "branch": "AgentK/f02",
           "scope": "New klogg_logformat library: LogFormatDefinition with strict version-1 JSON codec, LogFormatRegistry of immutable revisions with compare-and-swap puts, and bounded explainable recognize() over a sample of decoded lines",
@@ -1803,6 +1805,28 @@
           "limitations": [
             "No public operation, GUI, persistence or profile source loading yet (F02b to F02e).",
             "Regex and F03 parser kinds are not evaluated by detection in this slice."
+          ]
+        },
+        {
+          "id": "F02b1",
+          "status": "implemented_pending_gates",
+          "integrationState": "local",
+          "base": "a7f7c9c1414e749026659c96855bb9d08907f325",
+          "branch": "AgentK/f02b",
+          "scope": "list_formats, get_format, validate_format and put_format through Commander, the CLI, the native MCP and the Python client; the application profile registry stored in format_profiles.json next to the settings file with revisions kept across restarts; schemas/cilogg-formats-v1.schema.json checked against the codec; CLI/MCP parity in the G03 analysis run",
+          "rulings": [
+            "The four commands use the analysis JSON transport: the request is the analysis arguments, failures are {reason, fieldId?, message?} with codec paths under format, and list_formats also runs without JSON.",
+            "validate_format answers an invalid profile with valid=false and its error rather than a failed request, and never publishes. Sample assertions are judged the way detection judges a line; regex and parser-less kinds are not_evaluated. put_format refuses a profile whose evaluated sample assertion does not hold (sample_assertion_failed).",
+            "put_format publishes through LogFormatRegistry::put (compare-and-swap on expectedRevision, revision_conflict at expectedRevision); unchanged content is not republished or stored.",
+            "The store holds the latest revision of every user or imported profile (put_format refuses builtin and plugin sources) and is written atomically after every successful put, unchanged ones included, so persisted always reflects the disk; a failed save leaves the publication.",
+            "Nothing is lost silently: a store not fully understood at load (unreadable, a newer version, skipped entries) is copied to a timestamped .bak before the first save replaces it; saving holds a lock file and, when another process changed the file, merges its new profiles and refuses (store_conflict) a profile both changed.",
+            "Bounds: the store is at most 64 MiB (well within Qt's JSON parser) and written compact; older registry revisions share a 64 MiB history budget, oldest dropped first.",
+            "The schema documents the codec, which stays the authority; a test checks encoded profiles and a saved store against it, its enum names against the codec's, and malformed profiles rejected by both. The test validator moved to tests/unit/jsonschemasubset.h, shared with the F01f schema test."
+          ],
+          "localVerification": "Scratch clang build of the logformat sources and the F02 and wire-schema tests: 23 cases, 32431 assertions pass; clang warning checks clean on the new sources, cli.h, commander.cpp, mcp/runtime.cpp, mainwindowformats.cpp and commander_test.cpp (two dangling-else cases under LOG macros fixed); GCC 13.2 clean on the new logformat sources and tests. Python route tests pass. One independent local review round (4 high: a later save wiping a store that loaded incompletely, builtin/plugin profiles published but never stored, persisted reported without a write, two instances losing each other's profiles; 2 medium: unbounded retained revisions, a store cap above Qt's JSON limit; 2 low) all fixed with tests before the first push. MSVC build, the commander/data tests and the G03 parity run pending a build slot.",
+          "limitations": [
+            "detect_format, set_source_format and get_source_format (per-source choice) are F02b2; the GUI dock is F02d; builtin, plugin and imported sources are F02e.",
+            "Duplicate JSON members are not detected (Qt's parser keeps the last one)."
           ]
         }
       ]

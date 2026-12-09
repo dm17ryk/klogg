@@ -90,6 +90,9 @@ add_executable(cilogg_tests
     logformatregistry_test.cpp
     formatrecognition_test.cpp
     messageassembly_test.cpp
+    formatoperations_test.cpp
+    formatschema_test.cpp
+    jsonschemasubset.h
     tests_main.cpp
 )
 
@@ -115,6 +118,7 @@ target_compile_definitions(cilogg_tests PRIVATE
     CRASH_FIXTURE_PATH="$<TARGET_FILE:crash_fixture>"
     RESPONSE_PROCESS_FIXTURE_PATH="$<TARGET_FILE:response_process_fixture>"
     DATASET_WIRE_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/cilogg-dataset-v1.schema.json"
+    FORMAT_SCHEMA_PATH="${CMAKE_SOURCE_DIR}/schemas/cilogg-formats-v1.schema.json"
     TYPED_VALUES_FIXTURE_PATH="${CMAKE_SOURCE_DIR}/test_data/analysis/typed-values.jsonl")
 add_dependencies(cilogg_tests plugin_fixture preview_worker_fixture preview_decoder_fixture fake_git klogg
     crash_fixture response_process_fixture)

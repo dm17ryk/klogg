@@ -113,6 +113,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/aiaskdock.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/aiaskdock.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowai.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowformats.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/githubsigninui.h

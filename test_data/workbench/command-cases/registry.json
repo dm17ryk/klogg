@@ -101,7 +101,7 @@
     {
       "id": "analysis",
       "action": "regex_evaluate",
-      "operations": ["regex_evaluate", "get_analysis_job", "get_analysis_results", "describe_dataset", "cancel_analysis_job", "release_analysis_job"],
+      "operations": ["regex_evaluate", "get_analysis_job", "get_analysis_results", "describe_dataset", "cancel_analysis_job", "release_analysis_job", "list_formats", "get_format", "validate_format", "put_format"],
       "request": {"scope": "text", "pattern": "(?<value>\\d)(?<optional>x)?", "text": "שלום 😀1\r\nsecond2\nlast3", "requestRevision": "9007199254740993"},
       "expected": [1, 2, 3]
     },

@@ -7,6 +7,8 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/formatrecognition.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/logrecordextractor.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/messagereassembly.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/formatoperations.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/formatprofilestore.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatdefinition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilecodec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logformatregistry.cpp
@@ -14,6 +16,9 @@ add_library(
   # MD02a: envelope extraction, payload codecs and bounded message assembly.
   ${CMAKE_CURRENT_SOURCE_DIR}/src/logrecordextractor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/messagereassembly.cpp
+  # F02b: the format commands and the profile store.
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/formatoperations.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilestore.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

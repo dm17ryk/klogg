@@ -186,6 +186,87 @@ TEST_CASE( "Each negation is written as exprtk's not(...) (#341)", "[patternmatc
     CHECK( booleanExpressionForEvaluator( "p_0 & !" ) == "p_0 & !" );
 }
 
+TEST_CASE( "Boolean operators become a Hyperscan combination with exprtk's grouping (#350)",
+           "[patternmatcher]" )
+{
+    const auto combinationOf = []( const char* search ) {
+        QString expression = QString::fromUtf8( search );
+        const auto leaves
+            = parseBooleanExpressions( expression, false, false, MatchMode::Contains );
+        return booleanExpressionForHsCombination( expression, leaves );
+    };
+
+    CHECK( combinationOf( R"("a" & "b")" ) == "(0&1)" );
+    CHECK( combinationOf( R"("a" or "b")" ) == "(0|1)" );
+    // Blanket text replaces made these n&, n|, x| and xn|, which Hyperscan rejects.
+    CHECK( combinationOf( R"("a" nand "b")" ) == "(!(0&1))" );
+    CHECK( combinationOf( R"("a" nor "b")" ) == "(!(0|1))" );
+    CHECK( combinationOf( R"("a" xor "b")" ) == "((0|1)&(!(0&1)))" );
+    CHECK( combinationOf( R"("a" xnor "b")" ) == "(!((0|1)&(!(0&1))))" );
+    // exprtk binds and, & and nand tighter than or, |, nor, xor and xnor, left to right.
+    CHECK( combinationOf( R"("a" and "b" or "c")" ) == "((0&1)|2)" );
+    CHECK( combinationOf( R"("a" or "b" and "c")" ) == "(0|(1&2))" );
+    CHECK( combinationOf( R"("a" & "b" xor "c")" ) == "(((0&1)|2)&(!((0&1)&2)))" );
+    // The combination of an xor chain; the evaluator does not compile xor chains yet (#356).
+    CHECK( combinationOf( R"(("a" xor "b") xor "c")" )
+           == "((((0|1)&(!(0&1)))|2)&(!(((0|1)&(!(0&1)))&2)))" );
+    CHECK( combinationOf( R"(!"a" & ("b" | not "c"))" ) == "((!0)&(1|(!2)))" );
+    CHECK( combinationOf( R"(not("a") and "b")" ) == "((!0)&1)" );
+    // Every negation sits in its own parentheses: Hyperscan misreads two ! in a row.
+    CHECK( combinationOf( R"(not not "a" and "b")" ) == "((!(!0))&1)" );
+    CHECK( combinationOf( R"("a" and !!"b")" ) == "(0&(!(!1)))" );
+    CHECK( combinationOf( R"(!("a" nand "b") | "c")" ) == "((!(!(0&1)))|2)" );
+    // No combination for an expression the evaluator rejects as well.
+    CHECK( combinationOf( R"("a" & !)" ).empty() );
+    CHECK( combinationOf( R"(("a" & "b")" ).empty() );
+}
+
+SCENARIO( "xor, nand, nor and xnor searches get a Hyperscan combination and keep their results "
+          "(#350)",
+          "[patternmatcher]" )
+{
+    struct Case {
+        const char* expression;
+        const char* line;
+        bool matches;
+    };
+    const Case cases[] = {
+        { R"("foo" xor "bar")", "foo only", true },
+        { R"("foo" xor "bar")", "bar only", true },
+        { R"("foo" xor "bar")", "foo and bar", false },
+        { R"("foo" xor "bar")", "neither", false },
+        { R"("foo" nand "bar")", "foo and bar", false },
+        { R"("foo" nand "bar")", "foo only", true },
+        { R"("foo" nand "bar")", "neither", true },
+        { R"("foo" nor "bar")", "neither", true },
+        { R"("foo" nor "bar")", "foo only", false },
+        { R"("foo" nor "bar")", "bar only", false },
+        { R"("foo" xnor "bar")", "foo and bar", true },
+        { R"("foo" xnor "bar")", "neither", true },
+        { R"("foo" xnor "bar")", "foo only", false },
+        { R"("foo" & "bar" xor "baz")", "foo and bar", true },
+        { R"("foo" & "bar" xor "baz")", "foo and bar and baz", false },
+        { R"("foo" & "bar" xor "baz")", "foo and baz", true },
+        { R"("foo" & "bar" xor "baz")", "foo only", false },
+        { R"("foo" and not not "bar")", "foo and bar", true },
+        { R"("foo" and not not "bar")", "foo only", false },
+        { R"(!("foo" nand "bar") | "baz")", "foo and bar", true },
+        { R"(!("foo" nand "bar") | "baz")", "foo only", false },
+        { R"(!("foo" nand "bar") | "baz")", "baz only", true },
+    };
+    for ( const auto& c : cases ) {
+        INFO( c.expression << " on " << c.line );
+        const RegularExpression expression(
+            RegularExpressionPattern( c.expression, false, false, true, false ) );
+        INFO( expression.errorString().toStdString() );
+        REQUIRE( expression.isValid() );
+#ifdef KLOGG_HAS_HS
+        CHECK( expression.hasHsCombination() );
+#endif
+        CHECK( expression.createMatcher()->hasMatch( c.line ) == c.matches );
+    }
+}
+
 SCENARIO( "Pattern matcher splits top level alternation", "[patternmatcher]" )
 {
     std::string_view matchLine = "this line contains baz token";

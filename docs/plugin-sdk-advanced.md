@@ -812,6 +812,8 @@ E17d introduces this per-view state store; E17g extends it (section 13.6).
   file model: loading is lazy and changes on disk appear by themselves.
 - `filters` (name globs), `hide_filtered` (hide or grey out non-matching files), `show_files`
   (default true), `show_hidden` (default false), `columns` (`name`, `size`, `type`, `modified`).
+  The name column fills what the other columns leave, but keeps room for about 12 characters past
+  the indentation of the deepest shown row; a narrower view scrolls sideways.
 - `selection`: `none`, `single` or `multi` (Shift and Ctrl), and `toggle_selection`; `select`:
   `files`, `dirs` or `both` (what can be selected); `checkboxes` for a pick list.
 - `value`: the selected paths, in `inputs` and in `selected` events (at most 1,000 paths, with the
