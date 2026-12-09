@@ -218,7 +218,11 @@ RegularExpression::RegularExpression( const RegularExpressionPattern& pattern )
             errorString_ = hsExpression_.errorString();
         }
 
-        if ( isBooleanCombination_ && !hasHsCombination_ ) {
+        // The matcher asks the evaluator whenever it cannot take the Hyperscan combination
+        // bit as the answer (a negation, a parity operator, the Qt engine), so a Boolean
+        // expression is valid only if the evaluator compiles it, with or without a Hyperscan
+        // combination (#341: one that compiled hid an evaluator that matched no line).
+        if ( isBooleanCombination_ ) {
             BooleanExpressionEvaluator evaluator{ expression_.toStdString(), subPatterns_ };
             if ( !evaluator.isValid() ) {
                 isValid_ = false;

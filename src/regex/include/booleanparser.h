@@ -9,4 +9,8 @@
 klogg::vector<RegularExpressionPattern> parseBooleanExpressions( QString& expression,
                                                                  bool caseSensitive, bool plainText,
                                                                  MatchMode matchMode );
+
+// The parsed expression as the evaluator (exprtk) compiles it: each negation (`!x`, `not x`,
+// `!(x)`, `not(x)`) is written `not(x)`, the only negation exprtk knows (#341).
+std::string booleanExpressionForEvaluator( const std::string& expression );
 #endif
