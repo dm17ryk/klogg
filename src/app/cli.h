@@ -464,6 +464,11 @@ private:
             "(selection/visible/tab/search), send (false: preview only). Returns the exact text, "
             "size and digest; send true with that digest returns the history id to read with "
             "ai_history.\n"
+            "  ai_search [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
+            "    Natural-language search (needs an AI provider): question (what to find), scope "
+            "(default visible: sample lines that show the log format), send, digest, as ai_ask. "
+            "ai_history returns the proposed pattern and options, checked on the sent lines; "
+            "nothing is searched until set_regex_lab or search runs it.\n"
             "  ai_history [--analysis-json <json> | --json-file <request.json>]\n"
             "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"
             "  ai_cancel [--analysis-json <json> | --json-file <request.json>]  (id: a running "
@@ -2444,6 +2449,7 @@ private:
         case CommanderAction::AiHistory:
         case CommanderAction::AiCancel:
         case CommanderAction::AiDetectLocal:
+        case CommanderAction::AiSearch:
         case CommanderAction::ListFormats:
         case CommanderAction::GetFormat:
         case CommanderAction::ValidateFormat:
