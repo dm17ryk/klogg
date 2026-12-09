@@ -122,6 +122,8 @@ enum class CommanderAction {
     AiCancel,
     // Local setup help (#311).
     AiDetectLocal,
+    // Natural-language search proposals (#340).
+    AiSearch,
 };
 
 enum class CommanderResultCode {
