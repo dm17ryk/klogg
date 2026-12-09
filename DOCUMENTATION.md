@@ -119,7 +119,10 @@ step (a saved action is gone, or its pack is disabled) sends nothing, its inline
 
 In the actions JSON (`response.steps`, Commander, CLI `--json-file`, MCP and Python) a step is
 `{"kind": "action", "action_id": 3, "delay_ms": 100}` (no `kind` means `action`) or
-`{"kind": "inline", "action": {"type": "string", "value": "PING\r\n"}, "delay_ms": 250}`. The older
+`{"kind": "inline", "action": {"type": "string", "value": "PING\r\n"}, "delay_ms": 250}`. A step's
+`delay_ms`, of any kind, is a whole number of milliseconds from 0: Commander, the CLI, MCP and
+Python refuse anything else (`"500"` as text, a fraction, a negative number, `null`), and the
+actions file warns about it and reads it as 0. Leave `delay_ms` out for no delay. The older
 `response.action` (one inline action, sent first) still loads, as the first inline step with no
 delay. A response whose only inline step is that first step is still written in the older form, in
 an actions file of `version` 4 that older CILogg reads; a file with any other inline step is written
@@ -371,12 +374,30 @@ Every question is kept in the panel's history with its scope, redaction profile,
 model, answer and cited lines, so you can read it again later without another request. Ask AI
 never changes the log.
 
+**Find lines.** Switch the panel's *Mode* to **Find lines** and describe what you are looking
+for, e.g. *"the socket closes right after a failed TCP send"*. The model sees the sample lines
+of the scope (by default the visible lines, so it learns the log's format) under the same
+preview, redaction and size rules, and proposes one CILogg search: the pattern, whether it is a
+regular expression, plain text or a boolean combination, case, exclude and match mode, with a
+short explanation. CILogg compiles the proposal with its own search engine and tries it on the
+lines that were sent, so the panel shows whether it is valid and which of those lines it
+matches. Nothing is searched until you choose: **Open in Regex Lab** puts it in the
+[Regex Lab](docs/regex-lab.md) draft for the same tab (run it there, check the results, then Apply),
+and **Search** runs it as the tab's search, keeping the tab's context lines, match limit and
+refresh options. A proposal that does not compile is shown with the engine's message and cannot
+be run; an answer that holds no proposal at all is stored as failed, and the panel shows what the
+model wrote.
+
+Every entry also records how long the provider took and the tokens it reported, so the speed of
+a local model can be compared run by run.
+
 The same operations are commands, so scripts and MCP clients do exactly what the panel does:
 
 | Command | JSON (`--analysis-json` / `--json-file`, MCP `analysis_json`) | Result |
 |---|---|---|
 | `ai_ask` | `question`, `scope` (`selection`, `visible`, `tab`, `search`), `send` (`true` or `false`, default `false`), `digest` (required with `send`) | Without `send`: the preview, including `text` and its `digest`. With `send` and the preview's `digest`: the history `id` (state `running`). |
-| `ai_history` | optional `id`, or `limit` (1-200) | One `entry`, or `entries` newest first |
+| `ai_search` | `question` (what to find), `scope` (default `visible`), `send`, `digest`, as `ai_ask` | Find lines: as `ai_ask`; a search preview has its own `digest`. The entry's `proposal` holds `pattern`, `regex`, `boolean`, `caseSensitive`, `exclude`, `matchMode`, `explanation`, `valid`, `validationError`, `sampleLines`, `sampleMatches` and `matchedLines`. Run it with `set_regex_lab` or `search`. |
+| `ai_history` | optional `id`, or `limit` (1-200) | One `entry` (with `kind` `ask` or `search`, `elapsedMs`, `inputTokens`, `outputTokens`), or `entries` newest first |
 | `ai_cancel` | `id` | Cancels a running ask |
 | `ai_detect_local` | optional `refresh` (`true` searches again) | Local setup help: `state` (`running`, `done`), the local `servers` found, `machine` and model `recommendations` (see [AI](#ai)) |
 
@@ -388,6 +409,7 @@ digest is refused (`digest_required`).
 cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab"}'
 cilogg command --action ai_ask --analysis-json '{"question":"What failed?","scope":"tab","send":true,"digest":"<digest>"}'
 cilogg command --action ai_history --analysis-json '{"id":"<id>"}'
+cilogg command --action ai_search --analysis-json '{"question":"failed TCP sends","scope":"visible"}'
 ```
 
 <a name="plugin-repositories-guide"></a>

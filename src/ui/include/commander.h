@@ -122,6 +122,8 @@ enum class CommanderAction {
     AiCancel,
     // Local setup help (#311).
     AiDetectLocal,
+    // Natural-language search proposals (#340).
+    AiSearch,
     // Sign in with GitHub (#339): the account's state, login and rate limit, and sign-out. The
     // sign-in itself needs the browser and the CILogg window. No command returns the token.
     GetGitHubAccount,

@@ -173,10 +173,14 @@ QString Redactor::apply( const QString& text, QMap<QString, int>* counts ) const
 }
 
 AskPreview buildPreview( const ScopeLines& scope, const QString& question,
-                         const AskSettings& settings, const QString& destination )
+                         const AskSettings& settings, const QString& destination,
+                         const QString& kind )
 {
     AskPreview preview;
     preview.question = question.trimmed();
+    if ( !kind.isEmpty() ) {
+        preview.kind = kind;
+    }
     preview.scopeKind = scope.kind;
     preview.tabId = scope.tabId;
     preview.totalLines = scope.totalLines;
@@ -226,7 +230,7 @@ AskPreview buildPreview( const ScopeLines& scope, const QString& question,
                                QString::number( preview.sentLines.size() ),
                                preview.partial ? QStringLiteral( "partial" ) : QString{},
                                scope.scopeLimited ? QStringLiteral( "search-limited" ) : QString{},
-                               text }
+                               preview.kind, text }
                       .join( QLatin1Char( '\n' ) )
                       .toUtf8() );
     preview.digest = QString::fromLatin1( hash.result().toHex() );
@@ -298,7 +302,8 @@ QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText )
                      { QStringLiteral( "partialNote" ), preview.partialNote },
                      { QStringLiteral( "redactions" ), counts( preview.redactions ) },
                      { QStringLiteral( "redactionRules" ), preview.redactionRules },
-                     { QStringLiteral( "digest" ), preview.digest } };
+                     { QStringLiteral( "digest" ), preview.digest },
+                     { QStringLiteral( "kind" ), preview.kind } };
     if ( !preview.sentLines.empty() ) {
         map.insert( QStringLiteral( "firstLine" ),
                     static_cast<qulonglong>( preview.sentLines.front() ) );
@@ -428,7 +433,12 @@ QVariantMap HistoryEntry::toVariantMap() const
              { QStringLiteral( "answer" ), answer },
              { QStringLiteral( "error" ), error },
              { QStringLiteral( "citedLines" ), numbers( citedLines ) },
-             { QStringLiteral( "sentLines" ), numbers( sentLines ) } };
+             { QStringLiteral( "sentLines" ), numbers( sentLines ) },
+             { QStringLiteral( "kind" ), kind },
+             { QStringLiteral( "proposal" ), proposal },
+             { QStringLiteral( "elapsedMs" ), elapsedMs },
+             { QStringLiteral( "inputTokens" ), inputTokens },
+             { QStringLiteral( "outputTokens" ), outputTokens } };
 }
 
 HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
@@ -461,6 +471,12 @@ HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
     entry.error = map.value( QStringLiteral( "error" ) ).toString();
     entry.citedLines = numbersFrom( map.value( QStringLiteral( "citedLines" ) ) );
     entry.sentLines = numbersFrom( map.value( QStringLiteral( "sentLines" ) ) );
+    // Entries stored before #340 are answers.
+    entry.kind = map.value( QStringLiteral( "kind" ), QStringLiteral( "ask" ) ).toString();
+    entry.proposal = map.value( QStringLiteral( "proposal" ) ).toMap();
+    entry.elapsedMs = map.value( QStringLiteral( "elapsedMs" ), -1 ).toLongLong();
+    entry.inputTokens = map.value( QStringLiteral( "inputTokens" ), -1 ).toInt();
+    entry.outputTokens = map.value( QStringLiteral( "outputTokens" ), -1 ).toInt();
     return entry;
 }
 
