@@ -607,13 +607,16 @@ void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const
                 // "GitHub sign-in expired" (#339): a 401 for the GitHub sign-in marks it expired,
                 // and the request is repeated without it. An expired sign-in is not offered again,
                 // so this does not use up the one retry the credential manager's recovery below
-                // needs when it comes next (Codex review of #342).
+                // needs when it comes next (Codex review of #342). When the user signed in anew
+                // while the request ran, the refused token is not the sign-in any more: the
+                // request is repeated with what holds now.
                 if ( credential->source() == Credential::Source::GitHubSignIn
                      && outcome.credentialRefused ) {
                     if ( gitHubAccount_ ) {
                         gitHubAccount_->reportUnauthorized( credential->authorization() );
                     }
-                    if ( gitHubAccount_ && gitHubAccount_->authorization().isEmpty() ) {
+                    if ( gitHubAccount_
+                         && gitHubAccount_->authorization() != credential->authorization() ) {
                         retry( false );
                         return;
                     }

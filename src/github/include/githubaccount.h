@@ -122,7 +122,8 @@ public:
 
 Q_SIGNALS:
     void changed();
-    void signInFinished( bool succeeded, const QString& message );
+    // Once per startSignIn(). `cancelled` when Cancel or a sign-out ended it: nothing to report.
+    void signInFinished( bool succeeded, const QString& message, bool cancelled );
     // The stored sign-in was refused with 401: "GitHub sign-in expired".
     void signInExpired();
 
@@ -132,37 +133,48 @@ private:
     void confirmSignIn( QByteArray token );
     void completeSignIn( QByteArray token, const QString& login );
     void dropSignIn( std::function<void( const QString& error )> done );
+    void forgetSignIn();
+    void removeStoredSignIn( std::function<void( const QString& error )> done );
+    QByteArray endConfirmation();
     void revoke( QByteArray token );
     void setState( State state );
     // Store operations run one after the other, in the order asked: a sign-out right after a
-    // sign-in must not have its delete overtaken by the sign-in's write.
-    using StoreOperation = std::function<void( std::function<void()> next )>;
+    // sign-in must not have its delete overtaken by the sign-in's write. The queue and the store
+    // outlive this account while an operation runs, so a removal or an expiry queued behind a
+    // pending write still reaches the store. Each operation calls `next` exactly once.
+    using StoreOperation = std::function<void( TokenStore& store, std::function<void()> next )>;
+    struct StoreQueue;
     void enqueueStore( StoreOperation operation );
-    void runNextStore();
 
     OAuthApp app_;
     Endpoints endpoints_;
-    std::unique_ptr<TokenStore> store_;
+    std::shared_ptr<StoreQueue> storeQueue_;
     QNetworkAccessManager* network_ = nullptr;
     LoopbackFlow* flow_ = nullptr;
     State state_ = State::Loading;
     bool loadStarted_ = false;
     bool refreshing_ = false;
-    // GET /user for a new token is pending.
+    // GET /user for a new token is pending, with that token.
     bool confirming_ = false;
+    QPointer<QNetworkReply> confirmReply_;
+    QByteArray confirmToken_;
     // A confirmed sign-in is being written to the store; Cancel still undoes it.
     bool persisting_ = false;
+    // An attempt, a sign-out or an expiry is being ended and its notifications are going out: a
+    // sign-in started from a handler of them would be taken for, or ended with, the old attempt.
+    int ending_ = 0;
+    // The stored sign-in is being read.
+    bool readPending_ = false;
     // A sign-out while the stored sign-in was being read: that token is revoked once it is read.
     bool revokeStoredOnLoad_ = false;
-    // Counts sign-ins and sign-outs; a sign-in still confirming that sees another count lost.
+    // Counts sign-ins, sign-outs and expiries; a sign-in still being stored that sees another
+    // count lost.
     quint64 generation_ = 0;
-    QList<StoreOperation> storeQueue_;
-    bool storeBusy_ = false;
     QByteArray token_;
     QString login_;
     RateLimit rateLimit_;
     QList<QPair<QPointer<QObject>, std::function<void()>>> loadWaiters_;
-    // Shared with store callbacks, which can run after this account is gone.
+    // Shared with store and network callbacks, which can run after this account is gone.
     std::shared_ptr<bool> alive_ = std::make_shared<bool>( true );
 };
 } // namespace cilogg::github

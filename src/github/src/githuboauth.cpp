@@ -16,6 +16,8 @@
 #include <QTimer>
 #include <QUrlQuery>
 
+#include <utility>
+
 namespace cilogg::github {
 namespace {
 constexpr auto Base64UrlUnpadded
@@ -123,13 +125,11 @@ LoopbackFlow::LoopbackFlow( OAuthApp app, Endpoints endpoints, QNetworkAccessMan
 
 LoopbackFlow::~LoopbackFlow()
 {
-    // Aborting the reply emits its finished(): no outcome is reported from the destructor.
+    // No outcome is reported from the destructor; an exchange still running goes on only so a
+    // token it brings reaches the sink (or is aborted without one).
     running_ = false;
     if ( exchangeReply_ ) {
-        auto* reply = exchangeReply_.data();
-        exchangeReply_.clear();
-        reply->disconnect( this );
-        reply->abort();
+        abandonExchange();
     }
     wipeBytes( token_ );
     wipeBytes( verifier_ );
@@ -396,6 +396,11 @@ void LoopbackFlow::handleExchangeReply( QNetworkReply* reply )
         const auto reason = errorCode( object.value( QStringLiteral( "error" ) ).toString() );
         LOG_WARNING << "GitHub sign-in: the token exchange failed; status=" << status
                     << ", network-error=" << reply->error() << ", error=" << reason;
+        if ( !token.isEmpty() && abandonedTokenSink_ ) {
+            // A token came although the answer failed (a broken connection after the body): it
+            // is not used, so it is revoked (Codex review of #342).
+            abandonedTokenSink_( std::exchange( token, {} ) );
+        }
         wipeBytes( token );
         finish( Outcome::ExchangeFailed,
                 !reason.isEmpty() ? reason
@@ -408,6 +413,37 @@ void LoopbackFlow::handleExchangeReply( QNetworkReply* reply )
     LOG_INFO << "GitHub sign-in: token received; scope="
              << errorCode( object.value( QStringLiteral( "scope" ) ).toString() );
     finish( Outcome::Succeeded );
+}
+
+// The flow ended while the code was being exchanged. GitHub may already have issued a token for
+// it: the exchange runs on (bounded by ExchangeTimeoutMs) without the flow, and a token it brings
+// goes to the sink to be revoked (Codex review of #342), never to the flow's outcome.
+void LoopbackFlow::abandonExchange()
+{
+    auto* reply = exchangeReply_.data();
+    exchangeReply_.clear();
+    reply->disconnect( this );
+    if ( !abandonedTokenSink_ || reply->manager() == nullptr ) {
+        reply->abort();
+        return;
+    }
+    LOG_INFO << "GitHub sign-in: the token exchange goes on only so its token can be revoked";
+    connect( reply, &QNetworkReply::finished, reply->manager(),
+             [ reply, sink = abandonedTokenSink_ ] {
+                 reply->deleteLater();
+                 auto answer = reply->read( MaxExchangeAnswerBytes );
+                 auto token = QJsonDocument::fromJson( answer )
+                                  .object()
+                                  .value( QStringLiteral( "access_token" ) )
+                                  .toString()
+                                  .toUtf8();
+                 wipeBytes( answer );
+                 if ( token.isEmpty() ) {
+                     return;
+                 }
+                 LOG_INFO << "GitHub sign-in: a token issued after the sign-in ended is revoked";
+                 sink( std::move( token ) );
+             } );
 }
 
 void LoopbackFlow::stopListening()
@@ -428,9 +464,7 @@ void LoopbackFlow::finish( Outcome outcome, const QString& detail )
     }
     stopListening();
     if ( exchangeReply_ ) {
-        auto* reply = exchangeReply_.data();
-        exchangeReply_.clear();
-        reply->abort();
+        abandonExchange();
     }
     // Connections still being read get no answer.
     const auto pending = requests_.keys();

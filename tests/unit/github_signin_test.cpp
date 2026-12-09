@@ -10,6 +10,7 @@
 #include <QNetworkReply>
 #include <QSignalSpy>
 #include <QTcpServer>
+#include <QTest>
 #include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
@@ -309,26 +310,40 @@ public:
     bool deferWrites = false;
     std::optional<QByteArray> pendingValue;
     Done pendingWrite;
+    // What the store ends with, readable after the store is gone.
+    std::shared_ptr<std::optional<QByteArray>> last
+        = std::make_shared<std::optional<QByteArray>>();
 
     void read( ReadDone done ) override
     {
         pendingRead = std::move( done );
     }
+    // With failWrites, a write changes nothing and answers with an error.
+    bool failWrites = false;
+
     void write( const QByteArray& value, Done done ) override
     {
+        if ( failWrites ) {
+            done( { QStringLiteral( "the store refused the write" ), false } );
+            return;
+        }
         if ( deferWrites ) {
             pendingValue = value;
             pendingWrite = std::move( done );
             return;
         }
         secret = value;
+        *last = secret;
         if ( done ) {
             done( {} );
         }
     }
+    // The answer can delete this store (the account is gone and nothing else waits): it is the
+    // last thing done here.
     void finishWrite()
     {
         secret = std::exchange( pendingValue, std::nullopt );
+        *last = secret;
         auto done = std::exchange( pendingWrite, {} );
         if ( done ) {
             done( {} );
@@ -337,6 +352,7 @@ public:
     void remove( Done done ) override
     {
         secret.reset();
+        last->reset();
         if ( done ) {
             done( {} );
         }
@@ -610,13 +626,94 @@ TEST_CASE( "Cancel while GitHub confirms the new token does not sign in", "[gith
     CHECK( account.isSigningIn() );
     // A second sign-in cannot start while the first is confirmed.
     CHECK_FALSE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    // Cancel ends the attempt at once, without waiting for GitHub's answer.
     account.cancelSignIn();
-    REQUIRE( waitUntil( [ & ] { return finished.size() == 1; } ) );
+    REQUIRE( finished.size() == 1 );
     CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK( finished.at( 0 ).at( 2 ).toBool() );
     CHECK_FALSE( account.isSigningIn() );
     CHECK( account.state() == GitHubAccount::State::SignedOut );
     CHECK_FALSE( kept->holds() );
     REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+    CHECK( QJsonDocument::fromJson( github.requestsTo( "/applications/" ).last().body )
+               .object()
+               .value( QStringLiteral( "access_token" ) )
+               .toString()
+           == QLatin1String( Token ) );
+
+    // A new sign-in can start at once; the late answer to the first GET /user ends nothing.
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    QTest::qWait( 700 );
+    CHECK( finished.size() == 1 );
+    CHECK( account.isSigningIn() );
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    account.cancelSignIn();
+    REQUIRE( finished.size() == 2 );
+}
+
+TEST_CASE( "Cancel while the code is exchanged revokes the token GitHub still issues",
+           "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    const auto good = github.handler;
+    github.handler = [ good ]( const Seen& request ) {
+        auto answer = good( request );
+        if ( request.target == "/login/oauth/access_token" ) {
+            answer.delayMs = 500;
+        }
+        return answer;
+    };
+    auto store = std::make_unique<MemoryTokenStore>();
+    auto* kept = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil(
+        [ & ] { return !github.requestsTo( "/login/oauth/access_token" ).isEmpty(); } ) );
+    account.cancelSignIn();
+    REQUIRE( finished.size() == 1 );
+    CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK( finished.at( 0 ).at( 2 ).toBool() );
+    CHECK_FALSE( account.isSigningIn() );
+
+    // The token GitHub issued anyway is neither kept nor confirmed, but revoked.
+    REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+    CHECK( QJsonDocument::fromJson( github.requestsTo( "/applications/" ).last().body )
+               .object()
+               .value( QStringLiteral( "access_token" ) )
+               .toString()
+           == QLatin1String( Token ) );
+    CHECK( github.requestsTo( "/user" ).isEmpty() );
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK_FALSE( kept->holds() );
+    CHECK( finished.size() == 1 );
+}
+
+TEST_CASE( "A sign-out during the browser step signs out before the sign-in ends",
+           "[github][signin]" )
+{
+    GitHubAccount account( testApp(), nowhere(), std::make_unique<MemoryTokenStore>() );
+    account.load();
+    FakeBrowser browser;
+    std::optional<GitHubAccount::State> stateAtEnd;
+    bool cancelled = false;
+    QObject::connect( &account, &GitHubAccount::signInFinished, &account,
+                      [ & ]( bool, const QString&, bool wasCancelled ) {
+                          stateAtEnd = account.state();
+                          cancelled = wasCancelled;
+                      } );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    // A Commander or CLI sign-out while the waiting dialog is open: the dialog closes silently.
+    account.signOut();
+    REQUIRE( stateAtEnd.has_value() );
+    CHECK( *stateAtEnd == GitHubAccount::State::SignedOut );
+    CHECK( cancelled );
+    CHECK_FALSE( account.isSigningIn() );
 }
 
 TEST_CASE( "Cancel while the new sign-in is stored signs it out again", "[github][signin]" )
@@ -641,21 +738,378 @@ TEST_CASE( "Cancel while the new sign-in is stored signs it out again", "[github
     CHECK( account.isSigningIn() );
     CHECK_FALSE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
 
+    // Cancel ends the attempt at once, although the store has not answered yet.
     account.cancelSignIn();
-    CHECK( account.state() == GitHubAccount::State::SignedOut );
-    CHECK( account.authorization().isEmpty() );
-    // The write lands first, then the queued removal: the store ends without the token.
-    deferred->finishWrite();
     REQUIRE( finished.size() == 1 );
     CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK( finished.at( 0 ).at( 2 ).toBool() );
     CHECK_FALSE( account.isSigningIn() );
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK( account.authorization().isEmpty() );
+
+    // A new sign-in may start; the first attempt's late write must not end it.
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    // The write lands first, then the queued removal: the store ends without the token.
+    deferred->finishWrite();
+    CHECK( finished.size() == 1 );
+    CHECK( account.isSigningIn() );
     CHECK_FALSE( deferred->secret.has_value() );
+    account.cancelSignIn();
+    REQUIRE( waitUntil( [ & ] { return finished.size() == 2; } ) );
+    CHECK_FALSE( account.isSigningIn() );
     REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
     CHECK( QJsonDocument::fromJson( github.requestsTo( "/applications/" ).last().body )
                .object()
                .value( QStringLiteral( "access_token" ) )
                .toString()
            == QLatin1String( Token ) );
+}
+
+TEST_CASE( "A removal queued behind a pending write still runs after the account is gone",
+           "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<DeferredStore>();
+    auto* deferred = store.get();
+    const auto last = deferred->last;
+    auto account
+        = std::make_unique<GitHubAccount>( testApp(), github.endpoints(), std::move( store ) );
+    account->load();
+    deferred->answer();
+    deferred->deferWrites = true;
+
+    REQUIRE( account->startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return deferred->pendingWrite != nullptr; } ) );
+    // Cancel queues the removal behind the write; then CILogg quits before the store answers.
+    account->cancelSignIn();
+    account.reset();
+    // The write lands, and the removal still follows it: no cancelled token is left stored.
+    deferred->finishWrite(); // the store goes with its last operation; not used after this
+    CHECK_FALSE( last->has_value() );
+}
+
+TEST_CASE( "A sign-out before the stored sign-in is read revokes it after a new sign-in too",
+           "[github][signin]" )
+{
+    constexpr auto OldToken = "gho_oldtoken9876543210";
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<DeferredStore>();
+    store->secret = storedSignIn( OldToken, QString::fromLatin1( Login ) );
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+    REQUIRE_FALSE( account.isLoaded() );
+
+    account.signOut();
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return account.state() == GitHubAccount::State::SignedIn; } ) );
+    // The read returns the old token only now, after the new sign-in.
+    deferred->answer();
+    CHECK( account.state() == GitHubAccount::State::SignedIn );
+    CHECK( account.authorization() == QByteArray( "Bearer " ) + Token );
+    const auto revokedOld = [ & ] {
+        for ( const auto& request : github.requestsTo( "/applications/" ) ) {
+            if ( QJsonDocument::fromJson( request.body )
+                     .object()
+                     .value( QStringLiteral( "access_token" ) )
+                     .toString()
+                 == QLatin1String( OldToken ) ) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE( waitUntil( revokedOld ) );
+    // The new sign-in is stored after the sign-out's removal, and is not revoked.
+    REQUIRE( deferred->secret.has_value() );
+    CHECK( deferred->secret->contains( Token ) );
+    for ( const auto& request : github.requestsTo( "/applications/" ) ) {
+        CHECK_FALSE( request.body.contains( Token ) );
+    }
+}
+
+TEST_CASE( "A sign-out after a sign-in that beat the stored read revokes both tokens",
+           "[github][signin]" )
+{
+    constexpr auto OldToken = "gho_oldtoken9876543210";
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<DeferredStore>();
+    store->secret = storedSignIn( OldToken, QString::fromLatin1( Login ) );
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+    REQUIRE_FALSE( account.isLoaded() );
+
+    // The keychain is slow; the user signs in meanwhile, then signs out (Commander).
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return account.state() == GitHubAccount::State::SignedIn; } ) );
+    account.signOut();
+    deferred->answer();
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK_FALSE( deferred->secret.has_value() );
+    const auto revoked = [ & ]( const char* token ) {
+        for ( const auto& request : github.requestsTo( "/applications/" ) ) {
+            if ( QJsonDocument::fromJson( request.body )
+                     .object()
+                     .value( QStringLiteral( "access_token" ) )
+                     .toString()
+                 == QLatin1String( token ) ) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE( waitUntil( [ & ] { return revoked( Token ) && revoked( OldToken ); } ) );
+}
+
+TEST_CASE( "A sign-in that replaces another revokes the replaced token", "[github][signin]" )
+{
+    constexpr auto OldToken = "gho_oldtoken9876543210";
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    const auto revoked = [ & ]( const char* token ) {
+        for ( const auto& request : github.requestsTo( "/applications/" ) ) {
+            if ( QJsonDocument::fromJson( request.body )
+                     .object()
+                     .value( QStringLiteral( "access_token" ) )
+                     .toString()
+                 == QLatin1String( token ) ) {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto store = std::make_unique<DeferredStore>();
+    store->secret = storedSignIn( OldToken, QString::fromLatin1( Login ) );
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+
+    SECTION( "the stored sign-in, read only after the new one" )
+    {
+        REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+        REQUIRE(
+            waitUntil( [ & ] { return account.state() == GitHubAccount::State::SignedIn; } ) );
+        deferred->answer();
+    }
+    SECTION( "the loaded sign-in" )
+    {
+        deferred->answer();
+        REQUIRE( account.authorization() == QByteArray( "Bearer " ) + OldToken );
+        REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+        REQUIRE( waitUntil( [ & ] {
+            return account.authorization() == QByteArray( "Bearer " ) + Token;
+        } ) );
+    }
+    REQUIRE( waitUntil( [ & ] { return revoked( OldToken ); } ) );
+    CHECK_FALSE( revoked( Token ) );
+    CHECK( account.authorization() == QByteArray( "Bearer " ) + Token );
+    REQUIRE( waitUntil( [ & ] { return !account.isSigningIn(); } ) );
+    REQUIRE( deferred->secret.has_value() );
+    CHECK( deferred->secret->contains( Token ) );
+}
+
+TEST_CASE( "A token in a failed exchange answer goes to the sink", "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    const auto good = github.handler;
+    github.handler = [ good ]( const Seen& request ) {
+        auto answer = good( request );
+        if ( request.target == "/login/oauth/access_token" ) {
+            answer.status = 502; // the body still names a token
+        }
+        return answer;
+    };
+    QNetworkAccessManager network;
+    QByteArray abandoned;
+    LoopbackFlow flow( testApp(), github.endpoints(), &network );
+    flow.setAbandonedTokenSink( [ & ]( QByteArray token ) { abandoned = std::move( token ); } );
+    QSignalSpy finished( &flow, &LoopbackFlow::finished );
+    REQUIRE( flow.start( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return finished.size() == 1; } ) );
+    CHECK( finished.at( 0 ).at( 0 ).value<LoopbackFlow::Outcome>()
+           == LoopbackFlow::Outcome::ExchangeFailed );
+    CHECK( flow.takeToken().isEmpty() );
+    CHECK( abandoned == Token );
+}
+
+TEST_CASE( "A 401 while the new sign-in is stored ends it as expired", "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<DeferredStore>();
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+    deferred->answer();
+    deferred->deferWrites = true;
+
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return deferred->pendingWrite != nullptr; } ) );
+    // A request with the new sign-in was refused before the store answered.
+    account.reportUnauthorized( account.authorization() );
+    REQUIRE( finished.size() == 1 );
+    CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK_FALSE( finished.at( 0 ).at( 2 ).toBool() );
+    CHECK_FALSE( account.isSigningIn() );
+    CHECK( account.state() == GitHubAccount::State::Expired );
+
+    // The late write reports nothing, and the expiry written after it is what stays.
+    deferred->finishWrite();
+    CHECK( finished.size() == 1 );
+    CHECK( account.state() == GitHubAccount::State::Expired );
+    REQUIRE( deferred->pendingWrite != nullptr );
+    deferred->finishWrite();
+    REQUIRE( deferred->secret.has_value() );
+    CHECK_FALSE( deferred->secret->contains( Token ) );
+    CHECK( account.authorization().isEmpty() );
+}
+
+TEST_CASE( "A refused sign-in whose expiry cannot be written is removed from the store",
+           "[github][signin]" )
+{
+    auto store = std::make_unique<DeferredStore>();
+    store->secret = storedSignIn( Token, QString::fromLatin1( Login ) );
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), nowhere(), std::move( store ) );
+    account.load();
+    deferred->answer();
+    REQUIRE( account.state() == GitHubAccount::State::SignedIn );
+
+    deferred->failWrites = true;
+    account.reportUnauthorized( account.authorization() );
+    CHECK( account.state() == GitHubAccount::State::Expired );
+    // A restart must not bring the refused token back.
+    CHECK_FALSE( deferred->secret.has_value() );
+}
+
+TEST_CASE( "A sign-out from a handler of the new sign-in stores nothing", "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<MemoryTokenStore>();
+    auto* kept = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    bool signedOut = false;
+    QObject::connect( &account, &GitHubAccount::changed, &account, [ & ] {
+        if ( !signedOut && account.state() == GitHubAccount::State::SignedIn ) {
+            signedOut = true;
+            account.signOut();
+        }
+    } );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil( [ & ] { return finished.size() == 1; } ) );
+    CHECK( signedOut );
+    CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK( finished.at( 0 ).at( 2 ).toBool() );
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK_FALSE( account.isSigningIn() );
+    CHECK_FALSE( kept->holds() );
+    REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+    QTest::qWait( 100 );
+    CHECK( finished.size() == 1 );
+    CHECK_FALSE( kept->holds() );
+}
+
+TEST_CASE( "A sign-in started when the sign-out is done is not cancelled by that sign-out",
+           "[github][signin]" )
+{
+    GitHubAccount account( testApp(), nowhere(), std::make_unique<MemoryTokenStore>() );
+    account.load();
+    FakeBrowser browser;
+    bool started = false;
+    // The memory store answers at once, inside signOut().
+    account.signOut( [ & ]( const QString& ) {
+        started = account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) );
+    } );
+    REQUIRE( started );
+    CHECK( account.isSigningIn() );
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    account.cancelSignIn();
+    CHECK( finished.size() == 1 );
+}
+
+TEST_CASE( "No sign-in starts from a handler while the old attempt is being ended",
+           "[github][signin]" )
+{
+    GitHubAccount account( testApp(), nowhere(), std::make_unique<MemoryTokenStore>() );
+    account.load();
+    FakeBrowser browser;
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    int startsTried = 0;
+    bool anyStarted = false;
+    const auto connection
+        = QObject::connect( &account, &GitHubAccount::changed, &account, [ & ] {
+              if ( !account.isSigningIn() ) {
+                  ++startsTried;
+                  anyStarted = anyStarted
+                               || account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) );
+              }
+          } );
+    // The sign-out tells observers it signed out before it cancels the attempt: a sign-in started
+    // from that notice would be cancelled by it, or take the old attempt's end for its own.
+    account.signOut();
+    QObject::disconnect( connection );
+    CHECK( startsTried > 0 );
+    CHECK_FALSE( anyStarted );
+    REQUIRE( finished.size() == 1 );
+    CHECK( finished.at( 0 ).at( 2 ).toBool() );
+    // Once it has ended, a sign-in starts as usual.
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+    account.cancelSignIn();
+    CHECK( finished.size() == 2 );
+}
+
+TEST_CASE( "A flow deleted during the exchange hands GitHub's token to its sink",
+           "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    const auto good = github.handler;
+    github.handler = [ good ]( const Seen& request ) {
+        auto answer = good( request );
+        if ( request.target == "/login/oauth/access_token" ) {
+            answer.delayMs = 300;
+        }
+        return answer;
+    };
+    QNetworkAccessManager network;
+    QByteArray abandoned;
+    auto flow = std::make_unique<LoopbackFlow>( testApp(), github.endpoints(), &network );
+    flow->setAbandonedTokenSink( [ & ]( QByteArray token ) { abandoned = std::move( token ); } );
+    QSignalSpy finished( flow.get(), &LoopbackFlow::finished );
+    REQUIRE( flow->start( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    REQUIRE( waitUntil(
+        [ & ] { return !github.requestsTo( "/login/oauth/access_token" ).isEmpty(); } ) );
+    flow.reset();
+    CHECK( finished.isEmpty() );
+    REQUIRE( waitUntil( [ & ] { return !abandoned.isEmpty(); } ) );
+    CHECK( abandoned == Token );
 }
 
 TEST_CASE( "A sign-in GitHub refused stays expired after a restart", "[github][signin]" )

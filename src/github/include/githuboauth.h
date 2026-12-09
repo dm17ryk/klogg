@@ -100,6 +100,13 @@ public:
     quint16 port() const;
     // The token after Succeeded, once; the flow keeps no copy.
     QByteArray takeToken();
+    // Gets the token GitHub still issues for an exchange that was running when the flow ended
+    // (Cancel, timeout), so the owner can revoke it. Without a sink that exchange is aborted.
+    using AbandonedTokenSink = std::function<void( QByteArray token )>;
+    void setAbandonedTokenSink( AbandonedTokenSink sink )
+    {
+        abandonedTokenSink_ = std::move( sink );
+    }
 
     static QString outcomeText( Outcome outcome );
 
@@ -116,8 +123,10 @@ private:
     void respond( QTcpSocket* socket, int status, const QString& title, const QString& text );
     void finish( Outcome outcome, const QString& detail = {} );
     void stopListening();
+    void abandonExchange();
 
     OAuthApp app_;
+    AbandonedTokenSink abandonedTokenSink_;
     Endpoints endpoints_;
     QPointer<QNetworkAccessManager> network_;
     QTcpServer* server_ = nullptr;

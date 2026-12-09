@@ -51,6 +51,25 @@ int headerNumber( const QNetworkReply& reply, const char* name, bool* ok )
 {
     return reply.rawHeader( name ).trimmed().toInt( ok );
 }
+
+// Marks a transition whose changed() and signInFinished() are going out (see ending_).
+class EndingGuard {
+public:
+    explicit EndingGuard( int& depth )
+        : depth_( depth )
+    {
+        ++depth_;
+    }
+    ~EndingGuard()
+    {
+        --depth_;
+    }
+    EndingGuard( const EndingGuard& ) = delete;
+    EndingGuard& operator=( const EndingGuard& ) = delete;
+
+private:
+    int& depth_;
+};
 } // namespace
 
 QVariantMap RateLimit::toVariantMap() const
@@ -90,20 +109,43 @@ std::optional<RateLimit> RateLimit::fromHeaders( const QNetworkReply& reply, boo
     return seen;
 }
 
+struct GitHubAccount::StoreQueue {
+    std::unique_ptr<TokenStore> store;
+    QList<StoreOperation> pending;
+    bool busy = false;
+
+    // `next` holds the queue, so it and the store stay while an operation runs; the operations
+    // waiting in `pending` do not hold it.
+    static void runNext( const std::shared_ptr<StoreQueue>& queue )
+    {
+        if ( queue->pending.isEmpty() ) {
+            queue->busy = false;
+            return;
+        }
+        queue->busy = true;
+        auto operation = queue->pending.takeFirst();
+        operation( *queue->store, [ queue ] { runNext( queue ); } );
+    }
+};
+
 GitHubAccount::GitHubAccount( OAuthApp app, Endpoints endpoints, std::unique_ptr<TokenStore> store,
                               QObject* parent )
     : QObject( parent )
     , app_( std::move( app ) )
     , endpoints_( std::move( endpoints ) )
-    , store_( std::move( store ) )
+    , storeQueue_( std::make_shared<StoreQueue>() )
     , network_( new QNetworkAccessManager( this ) )
 {
+    storeQueue_->store = std::move( store );
 }
 
 GitHubAccount::~GitHubAccount()
 {
+    // Store operations still queued run on without this account (see StoreQueue). Network
+    // requests end with it: a revocation not sent yet cannot be sent any more.
     *alive_ = false;
     wipeBytes( token_ );
+    wipeBytes( confirmToken_ );
 }
 
 GitHubAccount& GitHubAccount::shared()
@@ -124,20 +166,20 @@ void GitHubAccount::load()
         return;
     }
     loadStarted_ = true;
+    readPending_ = true;
     auto alive = alive_;
-    enqueueStore( [ this, alive ]( std::function<void()> next ) {
-        store_->read( [ this, alive, next ]( std::optional<QByteArray> stored,
-                                             TokenStore::Status status ) {
-            if ( !*alive ) {
-                if ( stored ) {
-                    wipeBytes( *stored );
+    enqueueStore( [ this, alive ]( TokenStore& store, std::function<void()> next ) {
+        store.read( [ this, alive, next ]( std::optional<QByteArray> stored,
+                                           TokenStore::Status status ) {
+            if ( *alive ) {
+                if ( !status.error.isEmpty() ) {
+                    LOG_WARNING << "GitHub sign-in could not be read: " << status.error;
                 }
-                return;
+                finishLoading( std::move( stored ) );
             }
-            if ( !status.error.isEmpty() ) {
-                LOG_WARNING << "GitHub sign-in could not be read: " << status.error;
+            else if ( stored ) {
+                wipeBytes( *stored );
             }
-            finishLoading( std::move( stored ) );
             next();
         } );
     } );
@@ -145,38 +187,30 @@ void GitHubAccount::load()
 
 void GitHubAccount::enqueueStore( StoreOperation operation )
 {
-    storeQueue_.append( std::move( operation ) );
-    if ( !storeBusy_ ) {
-        runNextStore();
+    storeQueue_->pending.append( std::move( operation ) );
+    if ( !storeQueue_->busy ) {
+        StoreQueue::runNext( storeQueue_ );
     }
-}
-
-void GitHubAccount::runNextStore()
-{
-    if ( storeQueue_.isEmpty() ) {
-        storeBusy_ = false;
-        return;
-    }
-    storeBusy_ = true;
-    auto operation = storeQueue_.takeFirst();
-    auto alive = alive_;
-    operation( [ this, alive ] {
-        if ( *alive ) {
-            runNextStore();
-        }
-    } );
 }
 
 void GitHubAccount::finishLoading( std::optional<QByteArray> stored )
 {
-    // The user signed out before the stored sign-in was read: that token is revoked too.
-    if ( std::exchange( revokeStoredOnLoad_, false ) && state_ == State::SignedOut && stored
-         && !stored->isEmpty() ) {
-        revoke( QJsonDocument::fromJson( *stored )
-                    .object()
-                    .value( QStringLiteral( "token" ) )
-                    .toString()
-                    .toUtf8() );
+    readPending_ = false;
+    // The user signed out or signed in anew before the stored sign-in was read: the token it
+    // returns is not kept, so it is revoked (unless it is the current one).
+    const bool discarded = std::exchange( revokeStoredOnLoad_, false ) || state_ != State::Loading;
+    if ( discarded && stored && !stored->isEmpty() ) {
+        auto storedToken = QJsonDocument::fromJson( *stored )
+                               .object()
+                               .value( QStringLiteral( "token" ) )
+                               .toString()
+                               .toUtf8();
+        if ( storedToken != token_ ) {
+            revoke( std::move( storedToken ) );
+        }
+        else {
+            wipeBytes( storedToken );
+        }
     }
     // A sign-in or sign-out while the store was read wins over what it returned.
     if ( state_ == State::Loading ) {
@@ -223,11 +257,21 @@ QByteArray GitHubAccount::authorization() const
 
 bool GitHubAccount::startSignIn( LoopbackFlow::BrowserOpener opener, int timeoutMs )
 {
-    if ( !canSignIn() || isSigningIn() ) {
+    if ( !canSignIn() || isSigningIn() || ending_ > 0 ) {
         return false;
     }
     flow_ = new LoopbackFlow( app_, endpoints_, network_, this );
     connect( flow_, &LoopbackFlow::finished, this, &GitHubAccount::handleFlowFinished );
+    // A token GitHub issues for an exchange that Cancel or the timeout cut short is revoked.
+    QPointer<GitHubAccount> self( this );
+    flow_->setAbandonedTokenSink( [ self ]( QByteArray token ) {
+        if ( self ) {
+            self->revoke( std::move( token ) );
+        }
+        else {
+            wipeBytes( token );
+        }
+    } );
     flow_->start( std::move( opener ), timeoutMs );
     Q_EMIT changed();
     return true;
@@ -235,33 +279,55 @@ bool GitHubAccount::startSignIn( LoopbackFlow::BrowserOpener opener, int timeout
 
 void GitHubAccount::cancelSignIn()
 {
+    const EndingGuard ending( ending_ );
     if ( flow_ != nullptr ) {
+        // Its finished() ends the attempt at once, as cancelled.
         flow_->cancel();
     }
     if ( confirming_ ) {
-        // The token was issued and GET /user is pending: its answer must not sign in.
-        ++generation_;
+        // The token was issued and GET /user is pending: the attempt ends now, the token is
+        // revoked, and the late answer is not looked at.
+        LOG_INFO << "GitHub sign-in cancelled while GitHub confirmed the new token";
+        revoke( endConfirmation() );
+        Q_EMIT changed();
+        Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ), true );
     }
     if ( persisting_ ) {
         // The sign-in is confirmed but still being stored: Cancel signs it out again, so the
-        // store ends without the token and GitHub is asked to revoke it.
+        // store ends without the token and GitHub is asked to revoke it. The attempt ends now;
+        // its pending write reports nothing, so it cannot end a sign-in started after it.
         persisting_ = false;
         dropSignIn( {} );
+        Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ), true );
     }
 }
 
 void GitHubAccount::handleFlowFinished( LoopbackFlow::Outcome outcome, const QString& message )
 {
+    const EndingGuard ending( ending_ );
     auto* flow = std::exchange( flow_, nullptr );
     auto token = flow->takeToken();
     flow->deleteLater();
     if ( outcome != LoopbackFlow::Outcome::Succeeded || token.isEmpty() ) {
         wipeBytes( token );
         Q_EMIT changed();
-        Q_EMIT signInFinished( false, message );
+        Q_EMIT signInFinished( false, message, outcome == LoopbackFlow::Outcome::Cancelled );
         return;
     }
     confirmSignIn( std::move( token ) );
+}
+
+// Ends a pending GET /user and returns its token; an answer that still comes is not looked at.
+QByteArray GitHubAccount::endConfirmation()
+{
+    confirming_ = false;
+    if ( auto* reply = confirmReply_.data() ) {
+        confirmReply_.clear();
+        reply->disconnect( this );
+        reply->abort();
+        reply->deleteLater();
+    }
+    return std::exchange( confirmToken_, {} );
 }
 
 // The new token must work for GET /user, which also names the account.
@@ -269,19 +335,18 @@ void GitHubAccount::confirmSignIn( QByteArray token )
 {
     auto* reply = network_->get( apiRequest( endpoints_.apiUrl( QStringLiteral( "/user" ) ),
                                              bearer( token ) ) );
-    const auto generation = ++generation_;
     confirming_ = true;
-    connect( reply, &QNetworkReply::finished, this, [ this, reply, token, generation ]() mutable {
+    confirmReply_ = reply;
+    confirmToken_ = std::move( token );
+    connect( reply, &QNetworkReply::finished, this, [ this, reply ] {
         reply->deleteLater();
-        confirming_ = false;
-        if ( generation != generation_ ) {
-            // The user signed out (or signed in again) meanwhile: this token is not kept.
-            LOG_INFO << "GitHub sign-in: superseded while it was confirmed";
-            revoke( std::move( token ) );
-            Q_EMIT changed();
-            Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ) );
+        if ( reply != confirmReply_.data() ) {
             return;
         }
+        const EndingGuard ending( ending_ );
+        confirmReply_.clear();
+        confirming_ = false;
+        auto token = std::exchange( confirmToken_, {} );
         const auto status = reply->attribute( QNetworkRequest::HttpStatusCodeAttribute ).toInt();
         const auto login = QJsonDocument::fromJson( reply->read( MaxApiAnswerBytes ) )
                                .object()
@@ -294,8 +359,8 @@ void GitHubAccount::confirmSignIn( QByteArray token )
             // GitHub issued the token; it is not kept, so it is not left valid either.
             revoke( std::move( token ) );
             Q_EMIT changed();
-            Q_EMIT signInFinished( false, tr( "GitHub did not accept the new sign-in (HTTP %1)." )
-                                              .arg( status ) );
+            Q_EMIT signInFinished(
+                false, tr( "GitHub did not accept the new sign-in (HTTP %1)." ).arg( status ), false );
             return;
         }
         if ( const auto seen = RateLimit::fromHeaders( *reply, true ) ) {
@@ -307,26 +372,43 @@ void GitHubAccount::confirmSignIn( QByteArray token )
 
 void GitHubAccount::completeSignIn( QByteArray token, const QString& login )
 {
-    wipeBytes( token_ );
-    token_ = token;
+    // A sign-in this one replaces is not kept anywhere any more: it is revoked.
+    auto replaced = std::exchange( token_, token );
+    if ( replaced != token ) {
+        revoke( std::move( replaced ) );
+    }
+    else {
+        wipeBytes( replaced );
+    }
     login_ = login;
     loadStarted_ = true;
-    setState( State::SignedIn );
-    auto stored = storedForm( token, login );
-    wipeBytes( token );
-    auto alive = alive_;
+    // The attempt counts as being stored before anyone hears of the sign-in: a sign-out, Cancel or
+    // 401 from a changed() handler below then ends it like one during the store write.
     persisting_ = true;
     const auto generation = generation_;
-    enqueueStore( [ this, alive, login, stored, generation ]( std::function<void()> next ) mutable {
-        store_->write( stored, [ this, alive, login, next, generation ]( TokenStore::Status status ) {
+    auto stored = storedForm( token, login );
+    wipeBytes( token );
+    setState( State::SignedIn );
+    if ( generation != generation_ ) {
+        // Ended from a changed() handler, which also reported its end: nothing is stored.
+        wipeBytes( stored );
+        return;
+    }
+    auto alive = alive_;
+    enqueueStore( [ this, alive, login, stored, generation ]( TokenStore& store,
+                                                              std::function<void()> next ) mutable {
+        store.write( stored, [ this, alive, login, next, generation ]( TokenStore::Status status ) {
             if ( !*alive ) {
+                next();
                 return;
             }
+            const EndingGuard ending( ending_ );
             if ( generation != generation_ ) {
-                // Cancelled or signed out while it was stored: the queued removal follows.
+                // Cancelled, signed out or expired while it was stored: the queued removal or
+                // expiry follows, and the attempt already reported its end (Codex review of
+                // #342: a late report here would end a newer sign-in).
                 LOG_INFO << "GitHub sign-in: superseded while it was stored";
                 Q_EMIT changed();
-                Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ) );
                 next();
                 return;
             }
@@ -335,11 +417,14 @@ void GitHubAccount::completeSignIn( QByteArray token, const QString& login )
                 LOG_WARNING << "GitHub sign-in was not stored: " << status.error;
             }
             LOG_INFO << "Signed in to GitHub; session-only=" << status.sessionOnly;
+            Q_EMIT changed();
             Q_EMIT signInFinished(
-                true, status.error.isEmpty()
-                          ? tr( "Signed in to GitHub as %1." ).arg( login )
-                          : tr( "Signed in to GitHub as %1 for this session only: %2" )
-                                .arg( login, status.error ) );
+                true,
+                status.error.isEmpty()
+                    ? tr( "Signed in to GitHub as %1." ).arg( login )
+                    : tr( "Signed in to GitHub as %1 for this session only: %2" )
+                          .arg( login, status.error ),
+                false );
             next();
         } );
         wipeBytes( stored );
@@ -349,40 +434,59 @@ void GitHubAccount::completeSignIn( QByteArray token, const QString& login )
 
 void GitHubAccount::signOut( std::function<void( const QString& error )> done )
 {
-    // A sign-in still being stored is undone by the sign-out below, not by cancelSignIn().
-    persisting_ = false;
-    cancelSignIn();
-    dropSignIn( std::move( done ) );
+    // The sign-out takes effect first; a sign-in still running then ends as cancelled, so whoever
+    // shows that end finds the account signed out and does not hold the sign-out up (Codex review
+    // of #342). A sign-in still being stored is undone by this sign-out, not by cancelSignIn().
+    // `done` runs last, once the store answers: a sign-in it starts is not cancelled here.
+    {
+        const EndingGuard ending( ending_ );
+        const bool wasPersisting = std::exchange( persisting_, false );
+        forgetSignIn();
+        cancelSignIn();
+        if ( wasPersisting ) {
+            Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ), true );
+        }
+    }
+    removeStoredSignIn( std::move( done ) );
 }
 
 void GitHubAccount::dropSignIn( std::function<void( const QString& error )> done )
 {
-    // A sign-in still confirming (GET /user) or being stored loses: it sees another generation.
+    forgetSignIn();
+    removeStoredSignIn( std::move( done ) );
+}
+
+void GitHubAccount::forgetSignIn()
+{
+    // A sign-in still being stored loses: it sees another generation.
     ++generation_;
-    if ( state_ == State::Loading ) {
-        // The stored token is not known yet; it is revoked once the store returns it.
+    if ( readPending_ ) {
+        // The stored token is not known yet, also when a new sign-in finished before the store
+        // answered: it is revoked once the store returns it.
         revokeStoredOnLoad_ = true;
     }
     auto token = std::exchange( token_, {} );
     login_.clear();
     loadStarted_ = true;
+    LOG_INFO << "Signed out of GitHub";
+    revoke( std::move( token ) );
     setState( State::SignedOut );
+}
+
+void GitHubAccount::removeStoredSignIn( std::function<void( const QString& error )> done )
+{
     auto alive = alive_;
-    enqueueStore( [ this, alive, done ]( std::function<void()> next ) {
-        store_->remove( [ alive, done, next ]( TokenStore::Status status ) {
+    enqueueStore( [ alive, done ]( TokenStore& store, std::function<void()> next ) {
+        store.remove( [ alive, done, next ]( TokenStore::Status status ) {
             if ( !status.error.isEmpty() ) {
                 LOG_WARNING << "GitHub sign-out: " << status.error;
             }
             if ( *alive && done ) {
                 done( status.error );
             }
-            if ( *alive ) {
-                next();
-            }
+            next();
         } );
     } );
-    LOG_INFO << "Signed out of GitHub";
-    revoke( std::move( token ) );
 }
 
 // DELETE /applications/{client_id}/token with the app's credentials. The token is gone from
@@ -419,7 +523,14 @@ void GitHubAccount::reportUnauthorized( const QByteArray& authorizationUsed )
          || authorizationUsed != authorization() ) {
         return;
     }
+    const EndingGuard ending( ending_ );
     LOG_WARNING << "GitHub refused the sign-in (401): GitHub sign-in expired";
+    // A sign-in still being stored ends here as failed; its pending write reports nothing
+    // (another generation), and the expiry written below follows it (Codex review of #342).
+    const bool wasPersisting = std::exchange( persisting_, false );
+    if ( wasPersisting ) {
+        ++generation_;
+    }
     // The refused token is dropped from memory and from the store, so a restart does not bring it
     // back; the store keeps only the login and that the sign-in expired.
     wipeBytes( token_ );
@@ -427,18 +538,29 @@ void GitHubAccount::reportUnauthorized( const QByteArray& authorizationUsed )
     auto expired = QJsonDocument( QJsonObject{ { QStringLiteral( "login" ), login_ },
                                                { QStringLiteral( "expired" ), true } } )
                        .toJson( QJsonDocument::Compact );
-    auto alive = alive_;
-    enqueueStore( [ this, alive, expired ]( std::function<void()> next ) {
-        store_->write( expired, [ alive, next ]( TokenStore::Status status ) {
-            if ( !status.error.isEmpty() ) {
-                LOG_WARNING << "GitHub sign-in expiry was not stored: " << status.error;
-            }
-            if ( *alive ) {
+    enqueueStore( [ expired ]( TokenStore& store, std::function<void()> next ) {
+        auto* target = &store; // stays while `next` is held
+        store.write( expired, [ target, next ]( TokenStore::Status status ) {
+            if ( status.error.isEmpty() ) {
                 next();
+                return;
             }
+            // The refused token must not come back at the next start: without the expiry, the
+            // entry goes, and the login with it (Codex review of #342).
+            LOG_WARNING << "GitHub sign-in expiry was not stored: " << status.error;
+            target->remove( [ next ]( TokenStore::Status removed ) {
+                if ( !removed.error.isEmpty() ) {
+                    LOG_WARNING << "GitHub sign-in expiry: the refused sign-in stays stored: "
+                                << removed.error;
+                }
+                next();
+            } );
         } );
     } );
     Q_EMIT signInExpired();
+    if ( wasPersisting ) {
+        Q_EMIT signInFinished( false, tr( "GitHub sign-in expired. Sign in again." ), false );
+    }
 }
 
 void GitHubAccount::noteRateLimit( const QNetworkReply& reply, bool authenticated )

@@ -21,6 +21,17 @@ QPointer<QProgressDialog>& waitingDialog()
     static QPointer<QProgressDialog> dialog;
     return dialog;
 }
+
+// The result, without a nested event loop: signInFinished() can come from inside a sign-out
+// (Commander, CLI) or a network handler, which must not wait for the user to close a message.
+void showResult( QWidget* owner, bool succeeded, const QString& message )
+{
+    auto* box = new QMessageBox( succeeded ? QMessageBox::Information : QMessageBox::Warning,
+                                 QObject::tr( "Sign in with GitHub" ), message, QMessageBox::Ok,
+                                 owner );
+    box->setAttribute( Qt::WA_DeleteOnClose );
+    box->open();
+}
 } // namespace
 
 bool startSignIn( QWidget* parent, github::GitHubAccount& account )
@@ -47,7 +58,8 @@ bool startSignIn( QWidget* parent, github::GitHubAccount& account )
     dialog->setAttribute( Qt::WA_DeleteOnClose );
     waitingDialog() = dialog;
 
-    // Cancel stops the sign-in; its signInFinished() then closes the dialog without a message.
+    // Cancel (here, or a sign-out from anywhere) stops the sign-in; its signInFinished() then
+    // closes the dialog without a message.
     auto cancelled = std::make_shared<bool>( false );
     auto reported = std::make_shared<bool>( false );
     QPointer<github::GitHubAccount> guardedAccount( &account );
@@ -62,23 +74,28 @@ bool startSignIn( QWidget* parent, github::GitHubAccount& account )
             guardedAccount->cancelSignIn();
         }
     } );
+    // The dialog gone before the result (its window closed) takes its attempt with it: only one
+    // attempt runs at a time, and it is still this one while nothing was reported.
+    QObject::connect( dialog, &QObject::destroyed, &account, [ guardedAccount, reported ] {
+        if ( std::exchange( *reported, true ) ) {
+            return;
+        }
+        if ( guardedAccount ) {
+            guardedAccount->cancelSignIn();
+        }
+    } );
     QObject::connect( &account, &github::GitHubAccount::signInFinished, dialog,
-                      [ dialog, cancelled, reported ]( bool succeeded, const QString& message ) {
+                      [ dialog, cancelled, reported ]( bool succeeded, const QString& message,
+                                                       bool wasCancelled ) {
                           if ( std::exchange( *reported, true ) ) {
                               return;
                           }
                           QPointer<QWidget> owner = dialog->parentWidget();
                           dialog->close();
-                          if ( *cancelled ) {
+                          if ( *cancelled || wasCancelled ) {
                               return;
                           }
-                          const auto title = QObject::tr( "Sign in with GitHub" );
-                          if ( succeeded ) {
-                              QMessageBox::information( owner, title, message );
-                          }
-                          else {
-                              QMessageBox::warning( owner, title, message );
-                          }
+                          showResult( owner, succeeded, message );
                       } );
     dialog->show();
     return true;

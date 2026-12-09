@@ -518,11 +518,12 @@ namespace {
 constexpr auto SignInToken = "gho_signin_token_339";
 
 // #339: an account signed in with GitHub, read from its (memory) store like at start.
-std::unique_ptr<cilogg::github::GitHubAccount> signedInGitHubAccount()
+std::unique_ptr<cilogg::github::GitHubAccount>
+signedInGitHubAccount( const char* token = SignInToken )
 {
     using namespace cilogg::github;
     auto store = std::make_unique<MemoryTokenStore>();
-    store->write( QJsonDocument( QJsonObject{ { "token", QString::fromLatin1( SignInToken ) },
+    store->write( QJsonDocument( QJsonObject{ { "token", QString::fromLatin1( token ) },
                                               { "login", "octo" } } )
                       .toJson( QJsonDocument::Compact ),
                   {} );
@@ -638,6 +639,51 @@ TEST_CASE( "A GitHub sign-in comes before the Git credential manager",
            == "Bearer gcm-token" );
     CHECK( waitUntil( [ & ] { return !git.verbs().isEmpty(); } ) );
     CHECK( git.verbs().first() == "fill" );
+#endif
+}
+
+TEST_CASE( "A 401 for a sign-in replaced meanwhile repeats the request with the new one",
+           "[plugins][github][https][signin]" )
+{
+#ifndef CILOGG_TEST_HTTPS_SERVER
+    WARN( "This Qt build has no TLS server" );
+    return;
+#else
+    GitHubFixture fixture;
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    FakeGit git( "fail" );
+    auto oldAccount = signedInGitHubAccount();
+    auto newAccount = signedInGitHubAccount( "gho_new_signin_token_339" );
+    fixture.manager->setGitHubAccount( oldAccount.get() );
+    const auto oldBearer = QByteArray( "Bearer " ) + SignInToken;
+    fixture.server.route( ContentsPath, { 200, catalogOf( {} ) } );
+    auto* manager = fixture.manager.get();
+    auto* replacement = newAccount.get();
+    // While the request with the old sign-in runs, the user signs out and in again.
+    fixture.server.handler = [ oldBearer, manager, replacement ](
+                                 const testhttps::RecordedRequest& request )
+        -> std::optional<testhttps::Route> {
+        if ( request.headers.value( "authorization" ) == oldBearer ) {
+            manager->setGitHubAccount( replacement );
+            return testhttps::Route{ 401, R"({"message":"Bad credentials"})", "application/json" };
+        }
+        return std::nullopt;
+    };
+    const auto id = fixture.add();
+
+    const auto job = fixture.fetch( id, "mcp" );
+    INFO( serialized( job ).toStdString() );
+    CHECK( job.value( "state" ) == "completed" );
+    const auto requests = requestsTo( fixture.server, ContentsPath );
+    REQUIRE( requests.size() == 2 );
+    CHECK( requests.at( 0 ).headers.value( "authorization" ) == oldBearer );
+    CHECK( requests.at( 1 ).headers.value( "authorization" ) == "Bearer gho_new_signin_token_339" );
+    // The new sign-in was not the one refused: it stays.
+    CHECK( newAccount->state() == cilogg::github::GitHubAccount::State::SignedIn );
+    CHECK( git.calls().isEmpty() );
 #endif
 }
 
