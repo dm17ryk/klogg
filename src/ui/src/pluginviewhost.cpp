@@ -1590,6 +1590,11 @@ void PluginViewHost::finishMessage( const QString& key, const QString& button, b
     }
 }
 
+PluginWindowNotices* PluginViewHost::notices() const
+{
+    return notices_.data();
+}
+
 void PluginViewHost::setTimeScale( double scale )
 {
     timeScale_ = scale;

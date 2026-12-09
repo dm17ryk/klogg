@@ -9,6 +9,7 @@
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -179,7 +180,10 @@ TEST_CASE( "E17g2 notifications stack in the corner and answer actions, close an
     result = fixture.waitReceived( "ui/notification_result", 2 );
     REQUIRE( result == QJsonObject{ { "notification_id", "n2" }, { "action", "closed" } } );
 
-    // A timeout answers "timed_out" (1 s at 100 times the speed).
+    // A timeout answers "timed_out" (1 s at 100 times the speed), also for a notification that
+    // appears under a resting pointer.
+    QCursor::setPos( fixture.window.mapToGlobal(
+        QPoint( fixture.window.width() - 30, fixture.window.height() - 30 ) ) );
     fixture.send( "ui/notify", notification( "n3", { { "timeout_ms", 1000 } } ) );
     result = fixture.waitReceived( "ui/notification_result", 3 );
     REQUIRE( result == QJsonObject{ { "notification_id", "n3" }, { "action", "timed_out" } } );
@@ -212,6 +216,29 @@ TEST_CASE( "E17g2 notifications stack in the corner and answer actions, close an
     for ( const auto& answer : fixture.received( "ui/notification_result" ).mid( 5 ) ) {
         REQUIRE( answer[ "action" ] == "closed" );
     }
+}
+
+TEST_CASE( "E17g2 a pointer moved onto a notification holds its countdown",
+           "[ui][workbench][E17]" )
+{
+    Window fixture;
+    fixture.host->setTimeScale( 0.01 );
+    QCursor::setPos( fixture.window.mapToGlobal( QPoint( 5, 5 ) ) );
+    fixture.send( "ui/notify", notification( "h1", { { "timeout_ms", 1000 } } ) );
+    REQUIRE( waitFor( [ & ] { return fixture.notification( "h1" ); } ) );
+    auto* frame = fixture.notification( "h1" );
+    // The user moves the pointer onto it: no answer while it stays there.
+    QCursor::setPos( frame->mapToGlobal( frame->rect().center() ) );
+    QEvent enter( QEvent::Enter );
+    QCoreApplication::sendEvent( frame, &enter );
+    QTest::qWait( 300 ); // 30 times the scaled timeout
+    REQUIRE( fixture.received( "ui/notification_result" ).isEmpty() );
+    REQUIRE( fixture.notification( "h1" ) );
+    // It leaves: the countdown goes on.
+    QEvent leave( QEvent::Leave );
+    QCoreApplication::sendEvent( frame, &leave );
+    const auto result = fixture.waitReceived( "ui/notification_result", 1 );
+    REQUIRE( result == QJsonObject{ { "notification_id", "h1" }, { "action", "timed_out" } } );
 }
 
 TEST_CASE( "E17g2 clipboard text reaches the system clipboard", "[ui][workbench][E17]" )

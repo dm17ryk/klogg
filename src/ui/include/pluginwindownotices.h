@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QPoint>
 #include <QPointer>
 #include <QStringList>
 #include <map>
@@ -65,4 +66,7 @@ private:
     std::map<QString, std::unique_ptr<Dialog>> dialogs_;
     double timeScale_ = 1.0;
     bool nativeDialogs_ = true;
+    // The pointer when the stack last moved: an Enter with the pointer still there comes from a
+    // notification appearing under it, not from the user, and holds no countdown.
+    QPoint restackCursor_;
 };

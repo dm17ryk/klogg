@@ -65,10 +65,8 @@ public:
     // seconds).
     void setTimeScale( double scale );
     // E17g2: the window's notifications, clipboard text and file dialogs.
-    PluginWindowNotices* notices() const
-    {
-        return notices_.data();
-    }
+    // Out of line: QPointer needs the complete type to convert.
+    PluginWindowNotices* notices() const;
     void setDialogs( PluginViewDialogs dialogs );
     void windowClosing();
 

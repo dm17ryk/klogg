@@ -1959,7 +1959,8 @@ uses all four in its row `notice_buttons`, which it shows only when CILogg has e
 - The answer `{notification_id, action}` holds one of:
   - the id of the clicked action;
   - `closed`: the close button, `ui/close_notification`, the window closing or an eviction;
-  - `timed_out`. Hovering over a notification pauses its countdown.
+  - `timed_out`. Moving the pointer onto a notification pauses its countdown until the pointer
+    leaves; a notification that appears under a resting pointer is not paused.
 - When the plugin stops or its views are revoked, its notifications close without an answer.
 - When the window is not active, CILogg asks for attention (`QApplication::alert`, a taskbar
   flash). When the window is minimized or hidden and CILogg shows a tray icon, the tray also shows

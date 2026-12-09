@@ -8,6 +8,7 @@
 #include "plugintablemodel.h"
 #include <QApplication>
 #include <QClipboard>
+#include <QCursor>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFrame>
@@ -255,6 +256,7 @@ void PluginWindowNotices::restack()
     if ( auto* status = window_->statusBar(); status && status->isVisible() ) {
         bottom -= status->height();
     }
+    restackCursor_ = QCursor::pos();
     // The newest at the bottom; older ones above it.
     for ( auto it = notifications_.rbegin(); it != notifications_.rend(); ++it ) {
         auto* frame = ( *it )->frame.data();
@@ -427,12 +429,15 @@ bool PluginWindowNotices::eventFilter( QObject* watched, QEvent* event )
         restack();
     }
     else if ( event->type() == QEvent::Enter || event->type() == QEvent::Leave ) {
-        // The pointer over a notification holds its countdown, so an action can be clicked.
+        // The pointer moved onto a notification holds its countdown, so an action can be
+        // clicked. A notification that appears (or moves) under a resting pointer also gets an
+        // Enter; that one holds nothing, or it would never time out.
+        const auto moved = QCursor::pos() != restackCursor_;
         for ( auto& notification : notifications_ ) {
             if ( notification->frame != watched ) {
                 continue;
             }
-            if ( event->type() == QEvent::Enter && notification->timer.isActive() ) {
+            if ( event->type() == QEvent::Enter && moved && notification->timer.isActive() ) {
                 notification->pausedMs = std::max( 1, notification->timer.remainingTime() );
                 notification->timer.stop();
             }
