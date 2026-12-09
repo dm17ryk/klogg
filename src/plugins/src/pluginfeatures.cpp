@@ -91,6 +91,8 @@ const std::vector<std::pair<QString, int>>& hostFeatures()
         { QStringLiteral( "layout" ), 1 }, { QStringLiteral( "text_view" ), 1 },
         { QStringLiteral( "images" ), 1 }, { QStringLiteral( "charts" ), 1 },
         { QStringLiteral( "view_dialogs" ), 1 },
+        // E17g: toolbars and status-bar items (docs/plugin-sdk-advanced.md 13.1 and 13.2).
+        { QStringLiteral( "toolbars" ), 1 }, { QStringLiteral( "status_items" ), 1 },
     };
     return features;
 }

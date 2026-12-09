@@ -5,6 +5,7 @@
 #include "plugincatalog.h"
 #include "pluginfeatures.h"
 #include "pluginmenuspec.h"
+#include "pluginwindowspec.h"
 #include "semanticversion.h"
 #include <QDir>
 #include <QFile>
@@ -373,6 +374,17 @@ Manifest Manifest::parse( const QByteArray& bytes, const QString& directory )
                          declaredIds( m.json.value( "views" ) ) );
     if ( !menuError.isEmpty() ) {
         m.error = menuError;
+    }
+    // E17g: toolbars and status-bar items (docs/plugin-sdk-advanced.md 13.1 and 13.2).
+    for ( const auto& windowError :
+          { validateToolbars( m.json.value( "toolbars" ), declaredIds( m.json.value( "actions" ) ),
+                              declaredIds( m.json.value( "views" ) ), m.json.value( "menus" ) ),
+            validateStatusItems( m.json.value( "status_items" ),
+                                 declaredIds( m.json.value( "actions" ) ),
+                                 declaredIds( m.json.value( "views" ) ), m.json.value( "menus" ) ) } ) {
+        if ( !windowError.isEmpty() ) {
+            m.error = windowError;
+        }
     }
     for ( const auto* key : { "actions", "views" } ) {
         for ( const auto& item : m.json.value( QLatin1String( key ) ).toArray() ) {

@@ -181,6 +181,14 @@ public:
     // trigger_plugin_menu: runs an entry as a click (without a form) on `context`.
     CommanderResult trigger( const QString& pluginId, const QString& menuId, const QString& itemId,
                              PluginMenuContext context, std::optional<bool> checked );
+    // E17g: a click on a toolbar or status item (`origin` "toolbar" or "status"), as a click on
+    // a menu entry: on the focused tab, with an action's form, a failure reported.
+    void click( const QString& pluginId, const QString& menuId, const QString& itemId,
+                const QString& origin );
+    // E17g: the click origin of an entry of `menuId`: "toolbar", "status" or "menu".
+    static QString originOf( const QString& menuId );
+    // The context a shortcut, a toolbar or a status item acts on (the focused tab).
+    PluginMenuContext currentContext( const QString& location ) const;
 
     // Registers this window's plugin shortcuts again; `host` are CILogg's keys with their owner.
     void registerShortcuts( const std::map<QString, QString>& host,

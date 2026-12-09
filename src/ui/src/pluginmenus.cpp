@@ -7,6 +7,7 @@
 #include "pluginicons.h"
 #include "plugintablemodel.h"
 #include "pluginviewhost.h"
+#include "pluginwindowspec.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QDateTime>
@@ -1070,6 +1071,9 @@ CommanderResult PluginMenus::dispatch( const Source& plugin, const QJsonObject& 
                             { "location", context.location },
                             { "window_id", context.windowId },
                             { "context", context.toJson( true ) } };
+        if ( definition.contains( "toolbar_id" ) ) {
+            params.insert( "toolbar_id", definition.value( "toolbar_id" ) ); // E17g
+        }
         if ( entry.value( "checkable" ).toBool() ) {
             params.insert( "checked", checked.value_or( entry.value( "checked" ).toBool() ) );
         }
@@ -1098,7 +1102,9 @@ QVariantList PluginMenus::resolve( const QString& location, const PluginMenuCont
         if ( !pluginId.isEmpty() && plugin.id != pluginId ) {
             continue;
         }
-        for ( const auto& value : plugin.manifest.value( "menus" ).toArray() ) {
+        // E17g: the toolbars and status items as their window menus, after the declared menus.
+        const auto definitions = cp::allMenus( plugin.manifest );
+        for ( const auto& value : definitions ) {
             const auto definition = value.toObject();
             if ( definition.value( "location" ).toString() != location ) {
                 continue;
@@ -1152,6 +1158,19 @@ QVariantList PluginMenus::resolve( const QString& location, const PluginMenuCont
                     };
                     if ( location == QLatin1String( "menubar" ) ) {
                         row.insert( "movedToPlugins", hiddenHere );
+                    }
+                    // E17g: what a toolbar or status item shows.
+                    if ( definition.contains( "toolbar_id" ) ) {
+                        row.insert( "toolbarId", definition.value( "toolbar_id" ).toString() );
+                    }
+                    for ( const auto* key : { "text", "menu", "tone", "align" } ) {
+                        if ( entry.contains( QLatin1String( key ) ) ) {
+                            row.insert( QLatin1String( key ),
+                                        entry.value( QLatin1String( key ) ).toString() );
+                        }
+                    }
+                    if ( entry.contains( "tooltip_provider" ) ) {
+                        row.insert( "tooltipProvider", entry.value( "tooltip_provider" ).toBool() );
                     }
                     if ( kind != QLatin1String( "section" ) ) {
                         result.append( row );
@@ -1209,6 +1228,10 @@ std::optional<PluginMenus::Picked> PluginMenus::pick( const QString& pluginId,
     if ( kind == QLatin1String( "submenu" ) || kind == QLatin1String( "dynamic" ) ) {
         return refuse( CommanderResultCode::InvalidRequest, tr( "This menu entry opens a submenu." ) );
     }
+    if ( kind == QLatin1String( "label" ) ) {
+        return refuse( CommanderResultCode::InvalidRequest,
+                       tr( "The status item does nothing when clicked." ) );
+    }
     if ( !entry.value( "visible" ).toBool( true )
          || !cp::menuConditionsHold( entry.value( "when" ), context.conditions() ) ) {
         return refuse( CommanderResultCode::InvalidRequest,
@@ -1248,7 +1271,44 @@ CommanderResult PluginMenus::trigger( const QString& pluginId, const QString& me
         return failure;
     }
     return dispatch( picked->plugin, picked->definition, picked->entry, picked->context,
-                     QStringLiteral( "menu" ), picked->checked, false );
+                     originOf( menuId ), picked->checked, false );
+}
+
+PluginMenuContext PluginMenus::currentContext( const QString& location ) const
+{
+    auto context = currentContext_ ? currentContext_( location ) : PluginMenuContext{};
+    context.location = location;
+    return context;
+}
+
+QString PluginMenus::originOf( const QString& menuId )
+{
+    if ( !cp::toolbarIdOf( menuId ).isEmpty() ) {
+        return QStringLiteral( "toolbar" );
+    }
+    return menuId == cp::statusMenuId() ? QStringLiteral( "status" ) : QStringLiteral( "menu" );
+}
+
+void PluginMenus::click( const QString& pluginId, const QString& menuId, const QString& itemId,
+                         const QString& origin )
+{
+    const auto plugin = source( pluginId );
+    if ( !plugin ) {
+        return;
+    }
+    const auto location = cp::findMenu( plugin->manifest, menuId ).value( "location" ).toString();
+    auto context = currentContext( location );
+    CommanderResult failure;
+    const auto picked
+        = pick( pluginId, menuId, itemId, std::move( context ), std::nullopt, &failure );
+    if ( !picked ) {
+        LOG_DEBUG << "Plugin " << origin.toStdString() << " click not applicable plugin="
+                  << pluginId.toStdString() << " item=" << itemId.toStdString()
+                  << " reason=" << failure.message.toStdString();
+        return;
+    }
+    activate( picked->plugin, picked->definition, picked->entry, picked->context, origin,
+              picked->checked );
 }
 
 void PluginMenus::registerShortcuts( const std::map<QString, QString>& host,

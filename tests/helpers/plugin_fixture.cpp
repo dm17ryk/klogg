@@ -261,6 +261,21 @@ int main( int argc, char** argv )
                                .toJson( QJsonDocument::Compact ) );
                 log.write( "\n" );
             }
+            // E17g: toolbar and status items change through their own notifications.
+            if ( params.value( "origin" ).toString() == "toolbar"
+                 && params.value( "item_id" ).toString() == "rename" ) {
+                plugin.updateToolbar(
+                    params.value( "toolbar_id" ).toString(),
+                    QJsonArray{ QJsonObject{
+                        { "id", "rename" },
+                        { "set", QJsonObject{ { "text", "Renamed" }, { "enabled", true } } } } } );
+                return;
+            }
+            if ( params.value( "origin" ).toString() == "status" ) {
+                plugin.updateStatus( params.value( "item_id" ).toString(),
+                                     QJsonObject{ { "text", "Clicked" }, { "tone", "ok" } } );
+                return;
+            }
             if ( params.value( "item_id" ).toString() == "rename" ) {
                 plugin.updateMenu(
                     params.value( "menu_id" ).toString(),
