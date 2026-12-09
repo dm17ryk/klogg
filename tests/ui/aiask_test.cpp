@@ -570,6 +570,18 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
                .toList()
            == QVariantList{ QVariant::fromValue( quint64{ 3 } ) } );
 
+    // Hiding ANSI colour sequences changes the texts the index was built from: it is stale until
+    // they are shown again.
+    const auto indexState = [ & ] {
+        return aiCommand( window, CommanderAction::AiIndex, {}, tabId ).payload.value( "state" );
+    };
+    QString requestError;
+    const auto logData = crawler->analysisRequest( "whole_file", &requestError )->source;
+    logData->setPrefilter( QStringLiteral( "\\x1b\\[[0-9;]*m" ) );
+    REQUIRE( QTest::qWaitFor( [ & ] { return indexState() == "stale"; }, 5000 ) );
+    logData->setPrefilter( {} );
+    REQUIRE( QTest::qWaitFor( [ & ] { return indexState() == "ready"; }, 5000 ) );
+
     // Deleting the index makes the queries refuse again.
     auto* remove = dock->findChild<QPushButton*>( "aiAskDeleteIndex" );
     REQUIRE( remove->isEnabled() );
@@ -578,4 +590,45 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
     CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "text", "x" } }, tabId )
                .payload.value( "reason" )
            == "index_missing" );
+
+    // A record larger than a read is never decoded: the index leaves it out and says so, and a
+    // query by that line is refused.
+    const auto bigPath = directory.filePath( "big.log" );
+    {
+        QFile file( bigPath );
+        REQUIRE( file.open( QIODevice::WriteOnly ) );
+        file.write( "first short line\n" );
+        file.write( QByteArray( static_cast<int>( AiEmbeddings::ReadChunkBytes ) + 1024, 'a' ) );
+        file.write( "\nlast short line\n" );
+    }
+    open.filePath = bigPath;
+    REQUIRE( window.executeCommanderRequest( open ).ok() );
+    auto* tabs = window.findChild<TabbedCrawlerWidget*>();
+    REQUIRE( tabs->count() == 2 );
+    const auto bigTab = tabs->tabIdAt( 1 );
+    auto* bigCrawler = qobject_cast<CrawlerWidget*>( tabs->widget( 1 ) );
+    REQUIRE( bigCrawler );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            QString error;
+            const auto request = bigCrawler->analysisRequest( "whole_file", &error );
+            return !bigCrawler->isLoadingInProgress() && request
+                   && request->snapshot.lineCount.get() == 3;
+        },
+        10000 ) );
+    REQUIRE( aiCommand( window, CommanderAction::AiIndex, { { "action", "build" } }, bigTab ).ok() );
+    REQUIRE( QTest::qWaitFor(
+        [ & ] {
+            return aiCommand( window, CommanderAction::AiIndex, {}, bigTab ).payload.value( "state" )
+                   != "building";
+        },
+        10000 ) );
+    const auto bigStatus = aiCommand( window, CommanderAction::AiIndex, {}, bigTab ).payload;
+    CHECK( bigStatus.value( "state" ) == "ready" );
+    CHECK( bigStatus.value( "texts" ).toInt() == 2 );
+    CHECK( bigStatus.value( "partial" ).toBool() );
+    CHECK( bigStatus.value( "partialNote" ).toString().contains( "larger than 8 MiB" ) );
+    CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "line", 2 } }, bigTab )
+               .payload.value( "reason" )
+           == "line_too_large" );
 }

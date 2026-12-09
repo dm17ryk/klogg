@@ -119,6 +119,8 @@ class LogData : public AbstractLogData {
     quint64 linesFittingBytes( quint64 first, quint64 maxLines, qint64 maxBytes ) const;
 
     void setPrefilter(const QString& prefilterPattern);
+    // The pattern removed from every decoded line (e.g. ANSI colour sequences), or empty.
+    QString prefilter() const;
 
     struct RawLines {
         LineNumber startLine;

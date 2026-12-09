@@ -12,6 +12,7 @@
 #include "logdata.h"
 #include "mainwindow.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
 
@@ -55,23 +56,31 @@ QString reasonMessage( const QString& reason )
     return MainWindow::tr( "Similar-lines search could not start (%1)." ).arg( reason );
 }
 
-QString encodingOf( const LogData& logData )
+// How the lines are decoded: the display encoding and the pattern removed from each line (hidden
+// ANSI colour sequences). Either one changes the texts the index was built from.
+QString decodingOf( const LogData& logData )
 {
     const auto* codec = logData.getDisplayEncoding();
-    return codec ? QString::fromLatin1( codec->name() ) : QString{};
+    const auto prefilter = logData.prefilter();
+    return ( codec ? QString::fromLatin1( codec->name() ) : QString{} ) + QLatin1Char( '|' )
+           + ( prefilter.isEmpty()
+                   ? QString{}
+                   : QString::fromLatin1(
+                         QCryptographicHash::hash( prefilter.toUtf8(), QCryptographicHash::Sha1 )
+                             .toHex()
+                             .left( 12 ) ) );
 }
 
-// The index stays valid while the file keeps its size, time, line count and the encoding it is
-// decoded with; a reopened file finds its index again, a changed or still-loading one reports it
-// stale.
-QString fileKeyFor( const QString& path, quint64 lineCount, const QString& encoding )
+// The index stays valid while the file keeps its size, time, line count and decoding; a reopened
+// file finds its index again, a changed or still-loading one reports it stale.
+QString fileKeyFor( const QString& path, quint64 lineCount, const QString& decoding )
 {
     const QFileInfo info( path );
     return QStringLiteral( "%1:%2:%3:%4" )
         .arg( info.exists() ? info.size() : -1 )
         .arg( info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0 )
         .arg( lineCount )
-        .arg( encoding );
+        .arg( decoding );
 }
 } // namespace
 
@@ -124,8 +133,8 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
         return embedFailure( error, tr( "The lines of this tab cannot be read (%1)." ).arg( error ) );
     }
     const auto lineCount = static_cast<quint64>( source->snapshot.lineCount.get() );
-    const auto encoding = encodingOf( *source->source );
-    const auto fileKey = fileKeyFor( path, lineCount, encoding );
+    const auto decoding = decodingOf( *source->source );
+    const auto fileKey = fileKeyFor( path, lineCount, decoding );
 
     if ( action == QLatin1String( "build" ) ) {
         AiEmbeddings::Source build;
@@ -134,10 +143,10 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
         build.lineCount = lineCount;
         build.owner = crawler; // closing the tab stops the build
         const auto logData = source->source;
-        build.read = [ logData, encoding ]( quint64 first, quint64 count ) {
-            // Another encoding gives other texts than the key says: nothing more is read, and
-            // the build fails as a file changed while it was read.
-            if ( first >= logData->getNbLine().get() || encodingOf( *logData ) != encoding ) {
+        build.read = [ logData, decoding ]( quint64 first, quint64 count ) {
+            // Another encoding or prefilter gives other texts than the key says: nothing more is
+            // read, and the build fails as a file changed while it was read.
+            if ( first >= logData->getNbLine().get() || decodingOf( *logData ) != decoding ) {
                 return std::vector<QString>{};
             }
             // Sized from the line index before anything is read; a single record larger than
@@ -195,7 +204,7 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
 
     AiEmbeddings::Query query;
     query.path = session_.getFilename( crawler );
-    query.fileKey = fileKeyFor( query.path, lineCount, encodingOf( *source->source ) );
+    query.fileKey = fileKeyFor( query.path, lineCount, decodingOf( *source->source ) );
     query.tabId = paneArea_->tabIdAt( index );
     query.tabName = paneArea_->tabDisplayNameAt( index );
     query.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );
@@ -216,6 +225,15 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
         if ( !lineOk || line == 0 || line > lineCount ) {
             return embedFailure( "invalid_line",
                                  tr( "line must be 1 to %1." ).arg( lineCount ) );
+        }
+        // Sized from the line index before it is read: a record the index leaves out as too
+        // large is not decoded here either.
+        if ( source->source->linesFittingBytes( line - 1, 1, AiEmbeddings::ReadChunkBytes ) == 0 ) {
+            return embedFailure( "line_too_large",
+                                 tr( "Line %1 is larger than %2 MiB: it is not indexed and cannot "
+                                     "be searched for." )
+                                     .arg( line )
+                                     .arg( AiEmbeddings::ReadChunkBytes / ( 1024 * 1024 ) ) );
         }
         query.text = source->source->getLineString(
             LineNumber( static_cast<LineNumber::UnderlyingType>( line - 1 ) ) );
