@@ -53,6 +53,15 @@ bool waitUntil( const std::function<bool()>& condition, int timeoutMs = 5000 )
     return true;
 }
 
+// True when nothing listens on 127.0.0.1:port any more: another server can take the port.
+// (A connect probe cannot tell: since Qt 6.12, QNativeSocketEngine checks a pending connect with
+// SO_ERROR, and on macOS a refused loopback connect can then be reported as connected.)
+bool portIsFree( quint16 port )
+{
+    QTcpServer server;
+    return server.listen( QHostAddress::LocalHost, port );
+}
+
 // Restores what tests_main.cpp configured, also when an assertion ends the test early.
 struct LoggingGuard {
     ~LoggingGuard()
@@ -400,9 +409,7 @@ TEST_CASE( "Sign in with GitHub stores the token and reports only the login", "[
     const QUrl redirect( browser.openedQuery( QStringLiteral( "redirect_uri" ) ) );
     CHECK( redirect.host() == QLatin1String( "127.0.0.1" ) );
     CHECK( redirect.path() == QLatin1String( "/callback" ) );
-    QTcpSocket probe;
-    probe.connectToHost( QHostAddress::LocalHost, static_cast<quint16>( redirect.port() ) );
-    CHECK_FALSE( probe.waitForConnected( 500 ) );
+    CHECK( portIsFree( static_cast<quint16>( redirect.port() ) ) );
 
     CHECK( account.state() == GitHubAccount::State::SignedIn );
     CHECK( account.login() == QLatin1String( Login ) );
@@ -515,9 +522,7 @@ TEST_CASE( "A GitHub sign-in ends on a forged state, a denial, a timeout or Canc
                         flow.cancel();
                     } )
                == LoopbackFlow::Outcome::Cancelled );
-        QTcpSocket probe;
-        probe.connectToHost( QHostAddress::LocalHost, port );
-        CHECK_FALSE( probe.waitForConnected( 500 ) );
+        CHECK( portIsFree( port ) );
     }
     SECTION( "no web browser could be opened" )
     {
