@@ -16,6 +16,9 @@
 #include <QMessageBox>
 #include <QVBoxLayout>
 
+#include <utility>
+#include <vector>
+
 #include "aiembedservice.h"
 #include "aiservice.h"
 #include "log.h"
@@ -26,6 +29,13 @@ namespace {
 constexpr int MaxTokensLimit = 128000;
 const QString CustomRulePrefix = QStringLiteral( "custom " );
 const QString CustomReplacement = QStringLiteral( "<REDACTED>" );
+
+// Embeddings sent to another server than the local endpoint use a key of their own.
+bool embeddingsHaveOwnKey( const ProviderSettings& settings )
+{
+    return AiKeyStore::embeddingSlotFor( settings )
+           != AiKeyStore::slotFor( settings, ProviderKind::LocalEndpoint );
+}
 
 // A key write or removal that failed, or a write that fell back to memory only, after the
 // preferences closed: logged and shown on the active window.
@@ -212,6 +222,11 @@ void AiSettingsWidget::build()
     embeddingUrlEdit_->setObjectName( QStringLiteral( "aiEmbeddingUrlEdit" ) );
     embeddingUrlEdit_->setPlaceholderText( tr( "empty: the local endpoint's address" ) );
     embeddingsLayout->addRow( tr( "Address:" ), embeddingUrlEdit_ );
+    // Another server than the local endpoint has its own key; the same server shares that key.
+    embeddingKeyEdit_ = new QLineEdit;
+    embeddingKeyEdit_->setObjectName( QStringLiteral( "aiEmbeddingKeyEdit" ) );
+    embeddingKeyEdit_->setEchoMode( QLineEdit::Password );
+    embeddingsLayout->addRow( tr( "Key (optional):" ), embeddingKeyEdit_ );
     embeddingStatus_ = new QLabel;
     embeddingStatus_->setObjectName( QStringLiteral( "aiEmbeddingStatus" ) );
     embeddingStatus_->setWordWrap( true );
@@ -292,6 +307,10 @@ void AiSettingsWidget::build()
     for ( auto* edit : { embeddingModelEdit_, embeddingUrlEdit_ } ) {
         connect( edit, &QLineEdit::textChanged, this, &AiSettingsWidget::updateState );
     }
+    // A key typed for one embeddings address is not kept for another (nor for the local one).
+    for ( auto* url : { embeddingUrlEdit_, localUrlEdit_ } ) {
+        connect( url, &QLineEdit::textChanged, embeddingKeyEdit_, &QLineEdit::clear );
+    }
     connect( deleteIndexesButton_, &QPushButton::clicked, this, [ this ] {
         const auto deleted = AiEmbeddings::instance().deleteAll();
         LOG_INFO << "AI vector indexes deleted from Preferences count=" << deleted;
@@ -323,6 +342,7 @@ void AiSettingsWidget::load( const ProviderSettings& settings )
     embeddingUrlEdit_->setText( settings.embeddingBaseUrl );
     cloudKeyEdit_->clear();
     localKeyEdit_->clear();
+    embeddingKeyEdit_->clear();
     refreshStoredKeys();
     updateState();
 }
@@ -401,8 +421,17 @@ void AiSettingsWidget::apply()
     configuration.setAskSettings( currentAsk() );
     configuration.save();
     AiService::instance().reloadSettings();
-    for ( const auto kind : { ProviderKind::Cloud, ProviderKind::LocalEndpoint } ) {
-        auto* edit = keyEditFor( kind );
+    std::vector<std::pair<QLineEdit*, QString>> keys{
+        { cloudKeyEdit_, AiKeyStore::slotFor( settings, ProviderKind::Cloud ) },
+        { localKeyEdit_, AiKeyStore::slotFor( settings, ProviderKind::LocalEndpoint ) } };
+    // The embeddings key only for a server of its own: on the local endpoint's server, the
+    // local key field is the one that applies.
+    if ( embeddingsHaveOwnKey( settings ) ) {
+        keys.emplace_back( embeddingKeyEdit_, AiKeyStore::embeddingSlotFor( settings ) );
+    }
+    for ( const auto& entry : keys ) {
+        auto* edit = entry.first;
+        const auto slot = entry.second; // a lambda below captures it: no structured binding
         auto key = edit->text().trimmed().toUtf8();
         if ( key.isEmpty() ) {
             continue;
@@ -411,7 +440,6 @@ void AiSettingsWidget::apply()
         // No ask builds a provider until the new key is stored (it would pair the new endpoint
         // with the previous key).
         AiService::instance().beginKeyUpdate();
-        const auto slot = AiKeyStore::slotFor( settings, kind );
         keyStore_->write( slot, key, [ this, alive, slot ]( auto status ) {
             AiService::instance().endKeyUpdate( slot, status.error );
             if ( !*alive ) {
@@ -497,6 +525,11 @@ void AiSettingsWidget::updateState()
     localSetupGroup_->setVisible( settings.kind != ProviderKind::Cloud );
     forgetKeyButton_->setEnabled( settings.kind != ProviderKind::Off );
 
+    const bool ownKey = embeddingsHaveOwnKey( settings );
+    embeddingKeyEdit_->setEnabled( ownKey );
+    embeddingKeyEdit_->setPlaceholderText(
+        ownKey ? tr( "for this address; stored in the credential store" )
+               : tr( "the local endpoint's key is used" ) );
     if ( settings.kind == ProviderKind::Off || settings.embeddingModel.isEmpty() ) {
         embeddingStatus_->setText( tr( "Similar-lines search is off: no embedding model is set." ) );
     }

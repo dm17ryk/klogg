@@ -31,7 +31,12 @@ public:
     static constexpr int MaxLimit = 200;
     static constexpr int MaxHitLines = 20;
 
-    // Reads `count` lines from the 0-based line `first`; called on a worker thread.
+    // Raw bytes one read may take: a reader returns fewer lines than asked to stay within it.
+    static constexpr qint64 ReadChunkBytes = 8 * 1024 * 1024;
+
+    // Reads up to `count` lines from the 0-based line `first` (at least one while lines are
+    // left), on a worker thread. A null string stands for a record larger than ReadChunkBytes:
+    // it is not read and is left out of the index. No lines: the file has fewer lines than asked.
     using LineSource = std::function<std::vector<QString>( quint64 first, quint64 count )>;
     struct Source {
         QString path;
@@ -59,7 +64,7 @@ public:
     bool startBuild( Source source, QString* error );
     bool cancelBuild( const QString& path );
     bool deleteIndex( const QString& path, QString* error );
-    // Deletes every stored index; the number deleted.
+    // Stops every build and deletes every stored index; the number deleted.
     int deleteAll();
 
     struct Query {
@@ -100,6 +105,7 @@ private:
         quint64 scannedLines = 0;
         quint64 groupedLines = 0;
         quint64 skippedLines = 0;
+        quint64 oversizedLines = 0;
         std::vector<LineGroup> groups;
         std::vector<QuantizedVector> vectors;
         int dimension = 0;
@@ -114,9 +120,12 @@ private:
     };
 
     QString indexPath( const QString& path ) const;
+    // A build writes here first; the index replaces the stored one only once the build is kept.
+    QString stagingPath( const QString& path ) const;
     std::shared_ptr<const VectorIndex> loadIndex( const QString& path, QString* error );
     void finishReading( const QString& path, quint64 id, std::vector<LineGroup> groups,
-                        quint64 groupedLines, quint64 skippedLines, quint64 scannedLines );
+                        quint64 groupedLines, quint64 skippedLines, quint64 oversizedLines,
+                        quint64 scannedLines );
     void keepLoaded( const QString& path, std::shared_ptr<const VectorIndex> index );
     void embedNext( const QString& path, quint64 id );
     void finishBuild( const QString& path, quint64 id, std::shared_ptr<VectorIndex> index,

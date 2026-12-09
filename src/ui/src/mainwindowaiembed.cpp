@@ -16,6 +16,7 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <limits>
 
 using namespace cilogg::ai;
 
@@ -54,15 +55,23 @@ QString reasonMessage( const QString& reason )
     return MainWindow::tr( "Similar-lines search could not start (%1)." ).arg( reason );
 }
 
-// The index stays valid while the file keeps its size, time and line count; a reopened file
-// finds its index again, a changed or still-loading one reports it stale.
-QString fileKeyFor( const QString& path, quint64 lineCount )
+QString encodingOf( const LogData& logData )
+{
+    const auto* codec = logData.getDisplayEncoding();
+    return codec ? QString::fromLatin1( codec->name() ) : QString{};
+}
+
+// The index stays valid while the file keeps its size, time, line count and the encoding it is
+// decoded with; a reopened file finds its index again, a changed or still-loading one reports it
+// stale.
+QString fileKeyFor( const QString& path, quint64 lineCount, const QString& encoding )
 {
     const QFileInfo info( path );
-    return QStringLiteral( "%1:%2:%3" )
+    return QStringLiteral( "%1:%2:%3:%4" )
         .arg( info.exists() ? info.size() : -1 )
         .arg( info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0 )
-        .arg( lineCount );
+        .arg( lineCount )
+        .arg( encoding );
 }
 } // namespace
 
@@ -115,7 +124,8 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
         return embedFailure( error, tr( "The lines of this tab cannot be read (%1)." ).arg( error ) );
     }
     const auto lineCount = static_cast<quint64>( source->snapshot.lineCount.get() );
-    const auto fileKey = fileKeyFor( path, lineCount );
+    const auto encoding = encodingOf( *source->source );
+    const auto fileKey = fileKeyFor( path, lineCount, encoding );
 
     if ( action == QLatin1String( "build" ) ) {
         AiEmbeddings::Source build;
@@ -124,10 +134,25 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
         build.lineCount = lineCount;
         build.owner = crawler; // closing the tab stops the build
         const auto logData = source->source;
-        build.read = [ logData ]( quint64 first, quint64 count ) {
+        build.read = [ logData, encoding ]( quint64 first, quint64 count ) {
+            // Another encoding gives other texts than the key says: nothing more is read, and
+            // the build fails as a file changed while it was read.
+            if ( first >= logData->getNbLine().get() || encodingOf( *logData ) != encoding ) {
+                return std::vector<QString>{};
+            }
+            // Sized from the line index before anything is read; a single record larger than
+            // the budget is not read at all (a null string marks it).
+            const auto fitting
+                = logData->linesFittingBytes( first, count, AiEmbeddings::ReadChunkBytes );
+            if ( fitting == 0 ) {
+                // No line at all (the source is unavailable) ends the read like a short file.
+                const bool lineThere
+                    = logData->linesFittingBytes( first, 1, std::numeric_limits<qint64>::max() ) > 0;
+                return lineThere ? std::vector<QString>{ QString{} } : std::vector<QString>{};
+            }
             const auto read = logData->getLines(
                 LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
-                LinesCount( static_cast<LinesCount::UnderlyingType>( count ) ) );
+                LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
             return std::vector<QString>( read.begin(), read.end() );
         };
         QString reason;
@@ -170,7 +195,7 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
 
     AiEmbeddings::Query query;
     query.path = session_.getFilename( crawler );
-    query.fileKey = fileKeyFor( query.path, lineCount );
+    query.fileKey = fileKeyFor( query.path, lineCount, encodingOf( *source->source ) );
     query.tabId = paneArea_->tabIdAt( index );
     query.tabName = paneArea_->tabDisplayNameAt( index );
     query.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );

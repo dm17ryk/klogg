@@ -91,6 +91,11 @@ QString AiEmbeddings::indexPath( const QString& path ) const
     return indexDirectory() + QLatin1Char( '/' ) + vectorIndexFileName( path );
 }
 
+QString AiEmbeddings::stagingPath( const QString& path ) const
+{
+    return indexPath( path ) + QStringLiteral( ".new" );
+}
+
 std::shared_ptr<const VectorIndex> AiEmbeddings::loadIndex( const QString& path, QString* error )
 {
     if ( const auto found = loaded_.value( path ) ) {
@@ -243,16 +248,22 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
         const Redactor redactor( rules );
         LineGrouper grouper( maxGroups );
         quint64 scanned = 0;
+        quint64 oversized = 0;
         while ( scanned < lineCount && !*cancelled ) {
             const auto count = std::min( ReadChunkLines, lineCount - scanned );
             const auto lines = ( *reader )( scanned, count );
             if ( lines.empty() ) {
                 break;
             }
-            for ( size_t i = 0; i < lines.size(); ++i ) {
+            const auto taken = std::min<quint64>( lines.size(), lineCount - scanned );
+            for ( quint64 i = 0; i < taken; ++i ) {
+                if ( lines[ i ].isNull() ) {
+                    ++oversized; // too large to read: left out
+                    continue;
+                }
                 grouper.add( scanned + i + 1, redactor.apply( lines[ i ], nullptr ) );
             }
-            scanned += lines.size();
+            scanned += taken;
             onServiceThread( [ path, id, scanned ] {
                 AiEmbeddings::instance().progress( path, id, scanned );
             } );
@@ -260,11 +271,11 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
         const auto grouped = grouper.groupedLines();
         const auto skipped = grouper.skippedLines();
         auto groups = std::make_shared<std::vector<LineGroup>>( grouper.take() );
-        onServiceThread( [ path, id, groups, grouped, skipped, scanned,
+        onServiceThread( [ path, id, groups, grouped, skipped, oversized, scanned,
                            released = std::move( reader ) ] {
             static_cast<void>( released ); // dropped here, on the GUI thread
             AiEmbeddings::instance().finishReading( path, id, std::move( *groups ), grouped,
-                                                    skipped, scanned );
+                                                    skipped, oversized, scanned );
         } );
     } );
     return true;
@@ -280,7 +291,8 @@ void AiEmbeddings::progress( const QString& path, quint64 id, quint64 scannedLin
 }
 
 void AiEmbeddings::finishReading( const QString& path, quint64 id, std::vector<LineGroup> groups,
-                                  quint64 groupedLines, quint64 skippedLines, quint64 scannedLines )
+                                  quint64 groupedLines, quint64 skippedLines,
+                                  quint64 oversizedLines, quint64 scannedLines )
 {
     if ( !builds_.contains( path ) || builds_[ path ].id != id ) {
         return;
@@ -308,6 +320,7 @@ void AiEmbeddings::finishReading( const QString& path, quint64 id, std::vector<L
     build.groups = std::move( groups );
     build.groupedLines = groupedLines;
     build.skippedLines = skippedLines;
+    build.oversizedLines = oversizedLines;
     build.phase = QStringLiteral( "embedding" );
     build.vectors.reserve( build.groups.size() );
     Q_EMIT indexChanged( path );
@@ -341,13 +354,20 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         index->fileKey = build.fileKey;
         index->totalLines = build.totalLines;
         index->groupedLines = build.groupedLines;
-        index->partial = build.skippedLines > 0;
-        if ( index->partial ) {
-            index->partialNote
-                = QStringLiteral( "%1 lines of new shapes were left out after %2 distinct texts." )
-                      .arg( build.skippedLines )
-                      .arg( build.groups.size() );
+        index->partial = build.skippedLines > 0 || build.oversizedLines > 0;
+        QStringList notes;
+        if ( build.skippedLines > 0 ) {
+            notes << QStringLiteral( "%1 lines of new shapes were left out after %2 distinct "
+                                     "texts." )
+                         .arg( build.skippedLines )
+                         .arg( build.groups.size() );
         }
+        if ( build.oversizedLines > 0 ) {
+            notes << QStringLiteral( "%1 lines larger than %2 MiB were left out." )
+                         .arg( build.oversizedLines )
+                         .arg( ReadChunkBytes / ( 1024 * 1024 ) );
+        }
+        index->partialNote = notes.join( QLatin1Char( ' ' ) );
         index->builtUtc = QDateTime::currentDateTimeUtc();
         index->buildMs = build.timer.elapsed();
         index->entries.reserve( build.groups.size() );
@@ -359,7 +379,7 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         }
         build.groups.clear();
         build.vectors.clear();
-        const auto file = indexPath( path );
+        const auto file = stagingPath( path );
         workers().start( [ path, id, index, file ] {
             QString error;
             QDir().mkpath( QFileInfo( file ).absolutePath() );
@@ -446,15 +466,25 @@ void AiEmbeddings::finishBuild( const QString& path, quint64 id, std::shared_ptr
     if ( !builds_.contains( path ) || builds_[ path ].id != id ) {
         return;
     }
+    const auto staged = stagingPath( path );
     if ( !error.isEmpty() ) {
+        QFile::remove( staged );
         failBuild( path, QStringLiteral( "failed" ), error );
         return;
     }
-    // Stopped while the file was written: the new index is not kept.
+    // Stopped while the file was written: the new index is dropped, the stored one stays.
     if ( *builds_[ path ].cancelled ) {
-        QFile::remove( indexPath( path ) );
-        loaded_.remove( path );
+        QFile::remove( staged );
         failBuild( path, QStringLiteral( "cancelled" ), QStringLiteral( "Cancelled." ) );
+        return;
+    }
+    const auto file = indexPath( path );
+    QFile::remove( file );
+    loaded_.remove( path );
+    if ( !QFile::rename( staged, file ) ) {
+        QFile::remove( staged );
+        failBuild( path, QStringLiteral( "failed" ),
+                   QStringLiteral( "The index could not be stored at %1." ).arg( file ) );
         return;
     }
     builds_.remove( path );
@@ -513,6 +543,11 @@ bool AiEmbeddings::deleteIndex( const QString& path, QString* error )
 
 int AiEmbeddings::deleteAll()
 {
+    // A running build would write its index again after this: every build stops first (one in
+    // its writing phase drops its staged file when the write ends).
+    for ( const auto& path : builds_.keys() ) {
+        cancelBuild( path );
+    }
     int deleted = 0;
     QDir directory( indexDirectory() );
     const auto files = directory.entryList( { QStringLiteral( "*.vidx" ) }, QDir::Files );

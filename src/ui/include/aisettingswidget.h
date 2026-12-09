@@ -116,6 +116,7 @@ private:
     QLabel* machineLabel_ = nullptr;
     QLineEdit* embeddingModelEdit_ = nullptr;
     QLineEdit* embeddingUrlEdit_ = nullptr;
+    QLineEdit* embeddingKeyEdit_ = nullptr;
     QLabel* embeddingStatus_ = nullptr;
     QPushButton* deleteIndexesButton_ = nullptr;
 };

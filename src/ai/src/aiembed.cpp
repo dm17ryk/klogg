@@ -82,7 +82,8 @@ QuantizedVector quantize( const std::vector<float>& vector )
     double norm = 0.0;
     float largest = 0.0f;
     for ( const auto value : vector ) {
-        norm += static_cast<double>( value ) * value;
+        const auto wide = static_cast<double>( value );
+        norm += wide * wide;
         largest = std::max( largest, std::abs( value ) );
     }
     if ( vector.empty() || norm <= 0.0 || !std::isfinite( norm ) ) {
@@ -248,7 +249,8 @@ std::vector<SimilarHit> rankSimilar( const VectorIndex& index, const std::vector
     }
     double norm = 0.0;
     for ( const auto value : query ) {
-        norm += static_cast<double>( value ) * value;
+        const auto wide = static_cast<double>( value );
+        norm += wide * wide;
     }
     if ( norm <= 0.0 || !std::isfinite( norm ) ) {
         return hits;

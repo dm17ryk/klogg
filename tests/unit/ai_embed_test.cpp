@@ -3,6 +3,7 @@
 // and the index builder and similar-lines queries of the service with a fake provider.
 #include <catch2/catch.hpp>
 
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -14,6 +15,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
+#include <memory>
 
 #include "aiembed.h"
 #include "aiembedservice.h"
@@ -57,9 +60,11 @@ double cosine( const std::vector<float>& a, const std::vector<float>& b )
 {
     double dot = 0, na = 0, nb = 0;
     for ( size_t i = 0; i < a.size(); ++i ) {
-        dot += static_cast<double>( a[ i ] ) * b[ i ];
-        na += static_cast<double>( a[ i ] ) * a[ i ];
-        nb += static_cast<double>( b[ i ] ) * b[ i ];
+        const auto x = static_cast<double>( a[ i ] );
+        const auto y = static_cast<double>( b[ i ] );
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
     }
     return dot / std::sqrt( na * nb );
 }
@@ -630,5 +635,74 @@ TEST_CASE( "ai embeddings builds stop on a cap, an endpoint error and a cancel",
         REQUIRE( embeddings.startBuild( std::move( source ), &error ) );
         owner.reset();
         CHECK( fixture.state( path, "k" ) == QLatin1String( "cancelled" ) );
+    }
+    SECTION( "a record too large to read is left out and noted" )
+    {
+        auto lines = captureLines();
+        lines.insert( lines.begin() + 2, QString{} ); // the reader's mark for an oversized record
+        REQUIRE( fixture.build( sourceOf( path, "k", lines ) ) );
+        const auto status = embeddings.status( path, "k" );
+        CHECK( status.value( "state" ).toString() == QLatin1String( "ready" ) );
+        CHECK( status.value( "totalLines" ).toULongLong() == lines.size() );
+        CHECK( status.value( "partial" ).toBool() );
+        CHECK( status.value( "partialNote" ).toString().startsWith( "1 lines larger than" ) );
+    }
+}
+
+TEST_CASE( "ai embeddings keep the stored index when a rebuild stops and delete all stops builds",
+           "[ai]" )
+{
+    EmbeddingFixture fixture;
+    auto& embeddings = fixture.embeddings;
+    const auto path = QStringLiteral( "C:/logs/rebuild.log" );
+    QString error;
+    const auto indexFiles = [ &fixture ] {
+        return QDir( fixture.directory.path() )
+            .entryList( { QStringLiteral( "*.vidx*" ) }, QDir::Files );
+    };
+    // Runs `action` once, when the build reaches its writing phase.
+    const auto atWriting = [ & ]( std::function<void()> action ) {
+        auto connection = std::make_shared<QMetaObject::Connection>();
+        *connection = QObject::connect(
+            &embeddings, &AiEmbeddings::indexChanged, [ &, connection, action ]( const QString& p ) {
+                if ( p == path
+                     && embeddings.status( path, "k" ).value( "phase" ).toString() == "writing" ) {
+                    QObject::disconnect( *connection );
+                    action();
+                }
+            } );
+    };
+
+    SECTION( "a rebuild stopped while it writes leaves the previous index" )
+    {
+        REQUIRE( fixture.build( sourceOf( path, "k", captureLines() ) ) );
+        REQUIRE( fixture.state( path, "k" ) == QLatin1String( "ready" ) );
+        atWriting( [ & ] { embeddings.cancelBuild( path ); } );
+        REQUIRE( embeddings.startBuild( sourceOf( path, "k", captureLines() ), &error ) );
+        REQUIRE( waitFor( [ & ] { return fixture.state( path, "k" ) != "building"; } ) );
+        const auto status = embeddings.status( path, "k" );
+        CHECK( status.value( "state" ).toString() == QLatin1String( "ready" ) );
+        CHECK( status.value( "lastBuild" ).toString() == QLatin1String( "cancelled" ) );
+        embeddings.setIndexDirectory( fixture.directory.path() ); // read it back from its file
+        CHECK( fixture.state( path, "k" ) == QLatin1String( "ready" ) );
+        CHECK( indexFiles().size() == 1 );
+    }
+    SECTION( "delete all stops a build that is reading" )
+    {
+        REQUIRE( embeddings.startBuild(
+            sourceOf( path, "k", std::vector<QString>( 50000, "same message" ) ), &error ) );
+        embeddings.deleteAll();
+        CHECK( fixture.state( path, "k" ) != QLatin1String( "building" ) );
+        waitFor( [] { return false; }, 200 );
+        CHECK( fixture.state( path, "k" ) != QLatin1String( "ready" ) );
+        CHECK( indexFiles().isEmpty() );
+    }
+    SECTION( "delete all while a build writes leaves no index behind" )
+    {
+        atWriting( [ & ] { embeddings.deleteAll(); } );
+        REQUIRE( embeddings.startBuild( sourceOf( path, "k", captureLines() ), &error ) );
+        REQUIRE( waitFor( [ & ] { return fixture.state( path, "k" ) != "building"; } ) );
+        CHECK( fixture.state( path, "k" ) == QLatin1String( "cancelled" ) );
+        CHECK( indexFiles().isEmpty() );
     }
 }

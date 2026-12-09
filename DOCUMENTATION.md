@@ -403,8 +403,10 @@ the background, redacts every line with the Ask AI rules, groups lines that diff
 numbers, hex values and spacing, and sends each distinct text once to the embedding model. The
 panel shows the progress (lines read, texts embedded) and can stop the build. The index is kept
 on this PC (one file per log, compact 8-bit vectors), so opening the same file again finds it;
-if the file or the embedding model changed, the panel says the index is out of date. A file with
-more than 100,000 distinct texts is indexed partially, and the index says so.
+if the file, its display encoding or the embedding model changed, the panel says the index is out
+of date. A file with more than 100,000 distinct texts is indexed partially, and so is one with
+lines larger than 8 MiB (they are not read); the index says so. Stopping a rebuild keeps the
+previous index.
 
 Type a line or a description and press **Send**, or right-click a line and choose **Find similar
 lines...**. The result lists the closest texts with their similarity score and links to the lines
@@ -1300,8 +1302,10 @@ The timeout and the longest answer (in tokens) apply to every request.
 **Similar lines (embeddings).** Enter an embedding model (e.g. `nomic-embed-text`) to enable
 [similar-lines search](#ask-ai); leave it empty to keep it off. The address defaults to the local
 endpoint's (an OpenAI-compatible `/v1/embeddings`); set another one only if embeddings are served
-elsewhere, and with private mode on it must be on this PC. The page says whether the lines stay on
-this PC. *Delete all vector indexes* removes every stored index.
+elsewhere, and with private mode on it must be on this PC. Another server than the local
+endpoint's takes its own optional key, kept in the credential store; on the same server the local
+endpoint's key is used. The page says whether the lines stay on this PC. *Delete all vector
+indexes* stops any index build and removes every stored index.
 
 **Local setup help.** With the provider *Off* or *Local endpoint*, press *Find
 local servers*. *CILogg* looks for colibri, llama.cpp `llama-server`, Ollama and
