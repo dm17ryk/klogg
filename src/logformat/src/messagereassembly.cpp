@@ -223,9 +223,13 @@ bool MessageReassembler::drainClosing( int& budget, std::vector<AssembledMessage
                 return false;
         }
         if ( !closing.flow.pending.isEmpty() ) {
+            // The framer stopped inside the budget (it needs more bytes), so one message is left
+            // for the incomplete rest; it counts against the budget like any other.
             pendingBytes_ -= closing.flow.pending.size();
             publish( closing.key, MessageStatus::Incomplete, closing.reason,
                      std::move( closing.flow.pending ), closing.flow.missingBytes, out );
+            if ( budget > 0 )
+                --budget;
         }
         closing_.pop_front();
     }

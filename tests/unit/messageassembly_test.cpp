@@ -944,6 +944,47 @@ TEST_CASE( "MD02 assembly is bounded and never invents bytes or completeness",
         CHECK( paced.pendingBytes() == 0 );
     }
 
+    SECTION( "incomplete messages of ended flows count against the budget" )
+    {
+        ReassemblyLimits twoPerFeed;
+        twoPerFeed.maxMessagesPerFeed = 2;
+        auto paced = reassembler( twoPerFeed );
+        const auto source = QUuid::createUuid();
+        const auto feedSourced = [ & ]( quint64 line, const QByteArray& bytes, quint64 generation,
+                                        const QString& endpoint ) {
+            return paced.feed(
+                extractFragment( sourcedRecord( line, hexText( bytes ), source, generation ),
+                                 hexProfile() ),
+                endpoint );
+        };
+        for ( const auto* endpoint : { "dev1", "dev2", "dev3" } )
+            CHECK( feedSourced( 0, frame.left( 40 ), 1, QString::fromLatin1( endpoint ) )
+                       .messages.empty() );
+        // The rewrite ends three partial flows; only two messages fit in this feed.
+        const auto rewritten = feedSourced( 1, frame, 2, QStringLiteral( "dev1" ) );
+        CHECK( rewritten.accepted );
+        REQUIRE( rewritten.messages.size() == 2u );
+        CHECK( rewritten.deferred );
+        for ( const auto& message : rewritten.messages ) {
+            CHECK( message.status == MessageStatus::Incomplete );
+            CHECK( message.reason == QStringLiteral( "source_rewritten" ) );
+            CHECK( message.missingBytes == 59 );
+        }
+        // The next feed lets out the third incomplete message first, then the new frame.
+        const auto next = feedSourced( 2, frame, 2, QStringLiteral( "dev2" ) );
+        REQUIRE( next.messages.size() == 2u );
+        CHECK( next.messages[ 0 ].status == MessageStatus::Incomplete );
+        CHECK( next.messages[ 0 ].flow.generation == 1u );
+        CHECK( next.messages[ 1 ].status == MessageStatus::Complete );
+        CHECK( next.messages[ 1 ].flow.endpoint == QStringLiteral( "dev2" ) );
+        CHECK_FALSE( next.deferred );
+        const auto rest = paced.finish();
+        REQUIRE( rest.size() == 1u );
+        CHECK( rest[ 0 ].status == MessageStatus::Complete );
+        CHECK( rest[ 0 ].flow.endpoint == QStringLiteral( "dev1" ) );
+        CHECK( paced.pendingBytes() == 0 );
+    }
+
     SECTION( "limits are validated" )
     {
         CHECK( invalidReassemblyLimit( {} ).isEmpty() );
