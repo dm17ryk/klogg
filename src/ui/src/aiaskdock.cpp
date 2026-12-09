@@ -14,6 +14,7 @@
 #include <QVBoxLayout>
 
 #include "aiask.h"
+#include "aisearch.h"
 #include "aiservice.h"
 
 using namespace cilogg::ai;
@@ -40,6 +41,46 @@ QString redactionText( const QVariantMap& redactions )
     return parts.isEmpty() ? AiAskDock::tr( "nothing redacted" )
                            : AiAskDock::tr( "redacted: %1" ).arg( parts.join( ", " ) );
 }
+
+// A search proposal for review: the pattern and its options, what the model says it finds, and
+// whether it compiles and what it matched among the lines that were sent.
+QString proposalHtml( const QVariantMap& proposal )
+{
+    QStringList options;
+    options << ( proposal.value( "regex" ).toBool() ? AiAskDock::tr( "regular expression" )
+                                                    : AiAskDock::tr( "plain text" ) );
+    if ( proposal.value( "boolean" ).toBool() ) {
+        options << AiAskDock::tr( "boolean combination" );
+    }
+    options << ( proposal.value( "caseSensitive" ).toBool() ? AiAskDock::tr( "case sensitive" )
+                                                            : AiAskDock::tr( "ignore case" ) );
+    if ( proposal.value( "exclude" ).toBool() ) {
+        options << AiAskDock::tr( "lines that do not match" );
+    }
+    options << proposal.value( "matchMode" ).toString();
+    QString html = AiAskDock::tr( "<p>Proposed search:</p><pre>%1</pre><p><i>%2</i></p>" )
+                       .arg( proposal.value( "pattern" ).toString().toHtmlEscaped(),
+                             options.join( ", " ).toHtmlEscaped() );
+    const auto explanation = proposal.value( "explanation" ).toString();
+    if ( !explanation.isEmpty() ) {
+        html += QStringLiteral( "<p>%1</p>" ).arg( explanation.toHtmlEscaped() );
+    }
+    if ( !proposal.value( "valid" ).toBool() ) {
+        html += AiAskDock::tr( "<p><b>Not a valid search:</b> %1</p>" )
+                    .arg( proposal.value( "validationError" ).toString().toHtmlEscaped() );
+        return html;
+    }
+    QStringList lines;
+    for ( const auto& line : proposal.value( "matchedLines" ).toList() ) {
+        lines << QStringLiteral( "L%1" ).arg( line.toULongLong() );
+    }
+    html += AiAskDock::tr( "<p>Matches %1 of the %2 lines sent%3.</p>" )
+                .arg( proposal.value( "sampleMatches" ).toInt() )
+                .arg( proposal.value( "sampleLines" ).toInt() )
+                .arg( lines.isEmpty() ? QString{}
+                                      : QStringLiteral( ": " ) + lines.join( ", " ).toHtmlEscaped() );
+    return html;
+}
 } // namespace
 
 AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, CurrentTab currentTab,
@@ -53,6 +94,16 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     setObjectName( QStringLiteral( "aiAskDock" ) );
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout( content );
+
+    auto* modeRow = new QHBoxLayout;
+    mode_ = new QComboBox;
+    mode_->setObjectName( QStringLiteral( "aiAskMode" ) );
+    mode_->addItem( tr( "Answer a question" ), kind::Ask );
+    mode_->addItem( tr( "Find lines (proposes a search)" ), kind::Search );
+    modeRow->addWidget( new QLabel( tr( "Mode:" ) ) );
+    modeRow->addWidget( mode_ );
+    modeRow->addStretch();
+    layout->addLayout( modeRow );
 
     question_ = new QPlainTextEdit;
     question_->setObjectName( QStringLiteral( "aiAskQuestion" ) );
@@ -106,6 +157,19 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     cancelButton_ = new QPushButton( tr( "Cancel" ) );
     cancelButton_->setObjectName( QStringLiteral( "aiAskCancel" ) );
     cancelButton_->setEnabled( false );
+    openLabButton_ = new QPushButton( tr( "Open in Regex Lab" ) );
+    openLabButton_->setObjectName( QStringLiteral( "aiAskOpenLab" ) );
+    openLabButton_->setToolTip(
+        tr( "Put the proposed search into Regex Lab, to run, check and apply it there." ) );
+    runSearchButton_ = new QPushButton( tr( "Search" ) );
+    runSearchButton_->setObjectName( QStringLiteral( "aiAskRunSearch" ) );
+    runSearchButton_->setToolTip( tr( "Run the proposed search in its tab." ) );
+    for ( auto* button : { openLabButton_, runSearchButton_ } ) {
+        button->setEnabled( false );
+        button->setVisible( false );
+    }
+    buttons->addWidget( openLabButton_ );
+    buttons->addWidget( runSearchButton_ );
     buttons->addStretch();
     buttons->addWidget( sendButton_ );
     buttons->addWidget( cancelButton_ );
@@ -125,6 +189,20 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
     } );
     connect( sendButton_, &QPushButton::clicked, this, &AiAskDock::send );
     connect( cancelButton_, &QPushButton::clicked, this, &AiAskDock::cancel );
+    connect( mode_, QOverload<int>::of( &QComboBox::currentIndexChanged ), this,
+             [ this ] { modeChanged(); } );
+    connect( openLabButton_, &QPushButton::clicked, this, [ this ] {
+        const auto result = openProposalInLab();
+        if ( !result.ok() ) {
+            summary_->setText( result.message );
+        }
+    } );
+    connect( runSearchButton_, &QPushButton::clicked, this, [ this ] {
+        const auto result = runProposalSearch();
+        if ( !result.ok() ) {
+            summary_->setText( result.message );
+        }
+    } );
     connect( answer_, &QTextBrowser::anchorClicked, this, [ this ]( const QUrl& url ) {
         if ( url.scheme() != LineScheme ) {
             return;
@@ -150,6 +228,27 @@ AiAskDock::AiAskDock( QWidget* parent, Executor execute, LineOpener openLine, Cu
             refreshHistory();
         }
     } );
+}
+
+CommanderAction AiAskDock::askAction() const
+{
+    return mode_->currentData() == kind::Search ? CommanderAction::AiSearch : CommanderAction::AiAsk;
+}
+
+void AiAskDock::modeChanged()
+{
+    const bool search = askAction() == CommanderAction::AiSearch;
+    question_->setPlaceholderText(
+        search ? tr( "Describe the lines to find, e.g. \"the socket closes right after a failed "
+                     "send\"" )
+               : tr( "Ask about the log, e.g. \"Why did the modem reset?\"" ) );
+    // The sample lines show the model the log's format: the visible lines by default.
+    const auto visible = scope_->findData( scope::Visible );
+    if ( search && scope_->currentData() == scope::Selection && visible >= 0 ) {
+        scope_->setCurrentIndex( visible ); // previews
+        return;
+    }
+    refreshPreview();
 }
 
 CommanderRequest AiAskDock::request( CommanderAction action, const QVariantMap& arguments ) const
@@ -183,7 +282,7 @@ void AiAskDock::refreshPreview()
     sendButton_->setEnabled( false );
     previewTabId_ = currentTab_();
     CommanderRequest preview = request(
-        CommanderAction::AiAsk,
+        askAction(),
         { { "question", question_->toPlainText() }, { "scope", scope_->currentData() } } );
     preview.tabId = previewTabId_;
     const auto result = execute_( preview );
@@ -216,7 +315,7 @@ void AiAskDock::refreshPreview()
 
 void AiAskDock::send()
 {
-    CommanderRequest ask = request( CommanderAction::AiAsk,
+    CommanderRequest ask = request( askAction(),
                                     { { "question", question_->toPlainText() },
                                       { "scope", scope_->currentData() },
                                       { "send", true },
@@ -251,10 +350,12 @@ void AiAskDock::refreshHistory()
     history_->clear();
     for ( const auto& value : entries ) {
         const auto entry = value.toMap();
-        auto* item = new QListWidgetItem( QStringLiteral( "[%1] %2 - %3" )
-                                              .arg( entry.value( "state" ).toString(),
-                                                    entry.value( "tabName" ).toString(),
-                                                    entry.value( "question" ).toString() ) );
+        const auto label = entry.value( "kind" ) == kind::Search
+                               ? tr( "[%1, find] %2 - %3" )
+                               : QStringLiteral( "[%1] %2 - %3" );
+        auto* item = new QListWidgetItem( label.arg( entry.value( "state" ).toString(),
+                                                     entry.value( "tabName" ).toString(),
+                                                     entry.value( "question" ).toString() ) );
         item->setData( EntryIdRole, entry.value( "id" ) );
         history_->addItem( item );
         if ( entry.value( "id" ).toString() == shownId_ ) {
@@ -271,6 +372,18 @@ void AiAskDock::showEntry( const QString& id )
                            .toMap();
     const auto state = entry.value( "state" ).toString();
     cancelButton_->setEnabled( state == QLatin1String( "running" ) );
+    const bool isSearch = entry.value( "kind" ) == kind::Search;
+    const auto proposal = entry.value( "proposal" ).toMap();
+    shownTabId_ = entry.value( "tabId" ).toString();
+    // Without its tab a proposal would run on whichever tab is current: it is not offered.
+    shownProposal_ = state == QLatin1String( "completed" ) && proposal.value( "valid" ).toBool()
+                             && !shownTabId_.isEmpty()
+                         ? proposal
+                         : QVariantMap{};
+    for ( auto* button : { openLabButton_, runSearchButton_ } ) {
+        button->setVisible( isSearch );
+        button->setEnabled( !shownProposal_.isEmpty() );
+    }
     QString html = QStringLiteral( "<p><b>%1</b><br><i>%2, %3 of %4 lines, %5</i></p>" )
                        .arg( entry.value( "question" ).toString().toHtmlEscaped(),
                              entry.value( "tabName" ).toString().toHtmlEscaped(),
@@ -289,6 +402,9 @@ void AiAskDock::showEntry( const QString& id )
     if ( state == QLatin1String( "running" ) ) {
         html += tr( "Waiting for the answer..." );
     }
+    else if ( state == QLatin1String( "completed" ) && isSearch ) {
+        html += proposalHtml( proposal );
+    }
     else if ( state == QLatin1String( "completed" ) ) {
         html += answerHtml( entry.value( "answer" ).toString(),
                             numbers( entry.value( "sentLines" ) ) );
@@ -296,6 +412,11 @@ void AiAskDock::showEntry( const QString& id )
     else {
         html += tr( "No answer (%1): %2" )
                     .arg( state.toHtmlEscaped(), entry.value( "error" ).toString().toHtmlEscaped() );
+        // A search answer that is no proposal: what the model wrote instead.
+        const auto written = entry.value( "answer" ).toString();
+        if ( isSearch && !written.isEmpty() ) {
+            html += tr( "<p>The model wrote:</p><pre>%1</pre>" ).arg( written.toHtmlEscaped() );
+        }
     }
     answer_->setHtml( html );
 }
@@ -308,9 +429,57 @@ void AiAskDock::entryChanged( const QString& id )
     }
 }
 
+CommanderResult AiAskDock::openProposalInLab()
+{
+    if ( shownProposal_.isEmpty() ) {
+        return { CommanderResultCode::InvalidRequest,
+                 tr( "No valid search proposal is shown." ),
+                 { { "reason", QStringLiteral( "no_proposal" ) } } };
+    }
+    // Only the draft changes: the Lab runs it on the proposal's tab when the user presses Run,
+    // and nothing reaches the tab's search before Apply.
+    CommanderRequest lab;
+    lab.action = CommanderAction::SetRegexLab;
+    lab.origin = CommanderOriginGui;
+    lab.definitionPayload = {
+        { "pattern", shownProposal_.value( "pattern" ).toString() },
+        { "source", QStringLiteral( "tab:%1" ).arg( shownTabId_ ) },
+        { "scope", QStringLiteral( "whole_file" ) },
+        { "options",
+          QVariantMap{ { "caseSensitive", shownProposal_.value( "caseSensitive" ).toBool() },
+                       { "boolean", shownProposal_.value( "boolean" ).toBool() },
+                       { "plainText", !shownProposal_.value( "regex" ).toBool() },
+                       { "exclude", shownProposal_.value( "exclude" ).toBool() },
+                       { "matchMode", shownProposal_.value( "matchMode" ).toString() } } },
+        { "visible", true } };
+    return execute_( lab );
+}
+
+CommanderResult AiAskDock::runProposalSearch()
+{
+    if ( shownProposal_.isEmpty() ) {
+        return { CommanderResultCode::InvalidRequest,
+                 tr( "No valid search proposal is shown." ),
+                 { { "reason", QStringLiteral( "no_proposal" ) } } };
+    }
+    CommanderRequest search;
+    search.action = CommanderAction::Search;
+    search.origin = CommanderOriginGui;
+    search.tabId = shownTabId_;
+    search.searchText = shownProposal_.value( "pattern" ).toString();
+    search.searchUseRegex = shownProposal_.value( "regex" ).toBool();
+    search.searchUseBoolean = shownProposal_.value( "boolean" ).toBool();
+    search.searchCaseSensitive = shownProposal_.value( "caseSensitive" ).toBool();
+    search.searchInverseMatch = shownProposal_.value( "exclude" ).toBool();
+    search.matchMode = shownProposal_.value( "matchMode" ).toString();
+    return execute_( search );
+}
+
 QVariantMap AiAskDock::state() const
 {
     return { { "visible", isVisible() },
+             { "mode", mode_->currentData() },
+             { "proposal", shownProposal_ },
              { "scope", scope_->currentData() },
              { "question", question_->toPlainText() },
              { "summary", summary_->text() },

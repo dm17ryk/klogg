@@ -133,14 +133,18 @@ struct AskPreview {
     QMap<QString, int> redactions; // rule name -> replacements
     QStringList redactionRules;     // the enabled rule names (the redaction profile)
     QStringList invalidRules;
+    QString kind = QStringLiteral( "ask" ); // ask, or search (#340): part of the digest
     // SHA-256 of the scope, tab and text: Send can require that it sends exactly what was shown.
     QString digest;
 };
 
 // `destination` names where Send would go (AiService::destination()); it is part of the digest,
 // so a preview approved for one provider is not valid for another.
+// kind: "ask" (empty) or "search"; a search preview's digest differs from an ask preview's of the
+// same lines, so one is never sent as the other.
 AskPreview buildPreview( const ScopeLines& scope, const QString& question,
-                         const AskSettings& settings, const QString& destination = {} );
+                         const AskSettings& settings, const QString& destination = {},
+                         const QString& kind = {} );
 QVariantMap previewToVariantMap( const AskPreview& preview, bool includeText );
 
 // The chat request for a preview: the system prompt asks for answers grounded in the lines with
@@ -177,6 +181,13 @@ struct HistoryEntry {
     QString error;
     std::vector<quint64> citedLines;
     std::vector<quint64> sentLines;
+    QString kind = QStringLiteral( "ask" ); // ask, or search (#340)
+    QVariantMap proposal; // search: the proposal and its check (aisearch.h), empty otherwise
+    // How long the provider took and the tokens it reported (-1: not reported), so latency and
+    // tokens/s can be read per run.
+    qint64 elapsedMs = -1;
+    int inputTokens = -1;
+    int outputTokens = -1;
 
     QVariantMap toVariantMap() const;
     static HistoryEntry fromVariantMap( const QVariantMap& map );

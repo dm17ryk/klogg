@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonValue>
 #include <QMap>
 #include <QRegularExpression>
 #include <QString>
@@ -122,6 +123,12 @@ struct ResponseMatchDefinition {
 enum class ResponseStepKind { Action, Inline, Process, Unknown };
 QString responseStepKindToString( ResponseStepKind kind );
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok = nullptr );
+// #323: a response step's delay_ms, read the same way for every step kind and from every source
+// (the actions file, a definition map; the pack check uses the same rule): a whole number of
+// milliseconds from 0 up to the largest int. An absent value (undefined) is 0 and fine. Anything
+// else (text such as "500", a fraction, a negative number, null, a boolean) puts 0 in `delayMs`
+// and returns false.
+bool readResponseStepDelay( const QJsonValue& value, int* delayMs );
 
 // Which lines of a process step's output are kept (#259b): every line while the pattern is empty;
 // else the lines it matches (or, inverted, those it does not), each whole or, with a group (its

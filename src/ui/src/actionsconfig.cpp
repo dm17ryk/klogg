@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include <QCryptographicHash>
@@ -1581,6 +1582,24 @@ ResponseStepKind responseStepKindFromString( const QString& text, bool* ok )
     return ResponseStepKind::Action;
 }
 
+bool readResponseStepDelay( const QJsonValue& value, int* delayMs )
+{
+    int delay = 0;
+    bool ok = value.isUndefined();
+    if ( value.isDouble() ) {
+        const auto number = value.toDouble();
+        ok = number >= 0 && number <= std::numeric_limits<int>::max()
+             && number == std::floor( number );
+        if ( ok ) {
+            delay = static_cast<int>( number );
+        }
+    }
+    if ( delayMs != nullptr ) {
+        *delayMs = delay;
+    }
+    return ok;
+}
+
 QVector<ResponseActionStep> effectiveResponseSteps( const ResponseActionDefinition& response )
 {
     if ( !response.hasInlineAction ) {
@@ -1920,7 +1939,16 @@ QVariantMap responseDefinitionToVariantMap( const ResponseDefinition& response )
             processStepToVariantMap( step.process, &fields );
             if ( !step.process.source.isEmpty() && fields == step.process.sourceFields ) {
                 auto kept = step.process.source;
-                if ( kept.value( QStringLiteral( "delay_ms" ), 0 ).toInt() != step.delayMs ) {
+                // #323: the kept delay is read as a load reads it, so an unchanged step (a bad
+                // delay, read as 0, included) is written back as it was, and a changed one is
+                // written as it is now.
+                int keptDelay = 0;
+                if ( kept.contains( QStringLiteral( "delay_ms" ) ) ) {
+                    readResponseStepDelay(
+                        QJsonValue::fromVariant( kept.value( QStringLiteral( "delay_ms" ) ) ),
+                        &keptDelay );
+                }
+                if ( keptDelay != step.delayMs ) {
                     kept.insert( QStringLiteral( "delay_ms" ), step.delayMs );
                 }
                 steps.push_back( kept );
@@ -2122,7 +2150,16 @@ ResponseDefinition responseDefinitionFromVariantMap( const QVariantMap& map,
         if ( !kindOk ) {
             setError( errorMessage, QStringLiteral( "Invalid response step kind." ) );
         }
-        step.delayMs = stepMap.value( QStringLiteral( "delay_ms" ), 0 ).toInt();
+        // #323: one reader for every step kind, the one the actions file uses; "500" is not 500.
+        if ( stepMap.contains( QStringLiteral( "delay_ms" ) )
+             && !readResponseStepDelay(
+                 QJsonValue::fromVariant( stepMap.value( QStringLiteral( "delay_ms" ) ) ),
+                 &step.delayMs ) ) {
+            stepProblems.push_back(
+                QStringLiteral( "Invalid delay_ms in step %1 (it must be a whole number of "
+                                "milliseconds from 0)." )
+                    .arg( QString::number( stepIndex + 1 ) ) );
+        }
         if ( step.isInline() ) {
             const auto sequenceMap = stepMap.value( QStringLiteral( "action" ) ).toMap();
             bool typeOk = false;
