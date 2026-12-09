@@ -5,12 +5,15 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTest>
+#include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -135,6 +138,75 @@ TEST_CASE( "UI commands refuse user-only controls and their contents", "[ui][com
     CHECK( clicks.count() == 0 );
     CHECK( grants.count() == 0 );
     CHECK_FALSE( grant->isChecked() );
+}
+
+TEST_CASE( "UI commands refuse user-only actions shown in menus and tool bars",
+           "[ui][commander][UT03a]" )
+{
+    QWidget owner;
+    auto* layout = new QVBoxLayout( &owner );
+    auto* grant = new QAction( "Grant", &owner );
+    grant->setObjectName( "userOnlyGrant" );
+    grant->setProperty( kUiUserOnlyProperty, true );
+    auto* plain = new QAction( "Plain", &owner );
+    plain->setObjectName( "plainAction" );
+    auto* toolBar = new QToolBar( &owner );
+    toolBar->setObjectName( "testToolBar" );
+    toolBar->addAction( grant );
+    toolBar->addAction( plain );
+    auto* toolButton = new QToolButton( &owner );
+    toolButton->setObjectName( "grantButton" );
+    toolButton->setDefaultAction( grant );
+    layout->addWidget( toolBar );
+    layout->addWidget( toolButton );
+    owner.resize( 400, 200 );
+    owner.show();
+    REQUIRE( QTest::qWaitForWindowExposed( &owner ) );
+    // Both rows are on the bar itself, not in its overflow menu.
+    REQUIRE( toolBar->actionGeometry( grant ).isValid() );
+    REQUIRE( toolBar->actionGeometry( plain ).isValid() );
+    QMenu menu( &owner );
+    menu.setObjectName( "testMenu" );
+    menu.addAction( plain );
+    menu.addAction( grant );
+    menu.popup( owner.mapToGlobal( QPoint( 0, 0 ) ) );
+    REQUIRE( QTest::qWaitForWindowExposed( &menu ) );
+    REQUIRE( menu.actionGeometry( grant ).isValid() );
+    QSignalSpy grants( grant, &QAction::triggered );
+    QSignalSpy plains( plain, &QAction::triggered );
+
+    CommanderRequest request;
+    request.action = CommanderAction::ActivateUi;
+    const auto clickAt = [ & ]( const QString& name, const QPoint& point ) {
+        request.objectName = name;
+        request.searchText.clear();
+        request.definitionPayload
+            = { { "event", "click" }, { "x", point.x() }, { "y", point.y() } };
+        return executeUiAutomation( &owner, request ).code;
+    };
+    CHECK( clickAt( "testMenu", menu.actionGeometry( grant ).center() )
+           == CommanderResultCode::ExecutionFailed );
+    CHECK( clickAt( "testToolBar", toolBar->actionGeometry( grant ).center() )
+           == CommanderResultCode::ExecutionFailed );
+    CHECK( clickAt( "grantButton", toolButton->rect().center() )
+           == CommanderResultCode::ExecutionFailed );
+    // Keys that would trigger a row are refused; moving between rows is not.
+    request.objectName = "testMenu";
+    request.definitionPayload.clear();
+    request.searchText = "Return";
+    CHECK( executeUiAutomation( &owner, request ).code == CommanderResultCode::ExecutionFailed );
+    request.searchText = "Down";
+    CHECK( executeUiAutomation( &owner, request ).ok() );
+    QTest::qWait( 10 );
+    CHECK( grants.count() == 0 );
+    // Rows that are not user-only still work: a click on the bar is accepted, and a click on a
+    // plain menu row triggers it (a menu acts on its own mouse events).
+    CHECK( clickAt( "testToolBar", toolBar->actionGeometry( plain ).center() )
+           == CommanderResultCode::Success );
+    CHECK( clickAt( "testMenu", menu.actionGeometry( plain ).center() )
+           == CommanderResultCode::Success );
+    REQUIRE( ( plains.count() == 1 || plains.wait( 1000 ) ) );
+    CHECK( grants.count() == 0 );
 }
 
 TEST_CASE( "UI paths distinguish duplicate names and password inspection is redacted",

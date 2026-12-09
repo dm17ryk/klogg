@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QClipboard>
+#include <QCoreApplication>
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -21,6 +22,23 @@
 #include <QVBoxLayout>
 
 namespace {
+// The modifiers as the keyboard means them. On macOS Qt reports Command as Control and the
+// physical Control key as Meta (unless the application asked it not to swap them); the device
+// wants the physical Control key, and Command chords stay with the application.
+Qt::KeyboardModifiers physicalModifiers( Qt::KeyboardModifiers modifiers )
+{
+    modifiers &= ~Qt::KeypadModifier;
+#ifdef Q_OS_MACOS
+    if ( !QCoreApplication::testAttribute( Qt::AA_MacDontSwapCtrlAndMeta ) ) {
+        const bool command = modifiers.testFlag( Qt::ControlModifier );
+        const bool control = modifiers.testFlag( Qt::MetaModifier );
+        modifiers.setFlag( Qt::ControlModifier, control );
+        modifiers.setFlag( Qt::MetaModifier, command );
+    }
+#endif
+    return modifiers;
+}
+
 // Text a key may send as typed: no C0 controls and no DEL (those come from the key map).
 bool printable( const QString& text )
 {
@@ -405,7 +423,8 @@ bool TerminalScreenView::isPasteChord( const QKeyEvent& key )
 
 std::optional<TerminalScreenView::Input> TerminalScreenView::inputForKey( const QKeyEvent& key ) const
 {
-    const auto modifiers = key.modifiers() & ~Qt::KeypadModifier;
+    // Meta here is the Windows/Super key, or Command on macOS: application chords.
+    const auto modifiers = physicalModifiers( key.modifiers() );
     if ( modifiers.testFlag( Qt::MetaModifier ) )
         return std::nullopt;
     const bool shift = modifiers.testFlag( Qt::ShiftModifier );

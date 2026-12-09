@@ -571,6 +571,25 @@ TEST_CASE( "Generic UI automation cannot arm or type", "[ui][terminal][UT03a]" )
     CHECK_FALSE( run( CommanderAction::SetUi, QStringLiteral( "terminalInputArmed" ), {},
                       { { QStringLiteral( "checked" ), true } } )
                      .ok() );
+    // Nor through the rows of the View menu that shows them.
+    QMenu* viewMenu = nullptr;
+    for ( auto* menu : fixture.window.menuBar()->findChildren<QMenu*>() )
+        if ( menu->actions().contains( fixture.arm ) )
+            viewMenu = menu;
+    REQUIRE( viewMenu != nullptr );
+    viewMenu->popup( fixture.window.mapToGlobal( QPoint( 0, 0 ) ) );
+    REQUIRE( waitUiState( [ & ] { return viewMenu->isVisible(); } ) );
+    for ( auto* action : { fixture.arm, fixture.permission } ) {
+        const auto row = viewMenu->actionGeometry( action ).center();
+        CHECK_FALSE( run( CommanderAction::ActivateUi, viewMenu->objectName(), {},
+                          { { QStringLiteral( "event" ), QStringLiteral( "click" ) },
+                            { QStringLiteral( "x" ), row.x() },
+                            { QStringLiteral( "y" ), row.y() } } )
+                         .ok() );
+    }
+    viewMenu->hide();
+    // The offscreen platform leaves the closed popup as the active window.
+    activateForKeys( &fixture.window );
     QTest::qWait( 100 );
     CHECK( fixture.inputState() == QStringLiteral( "disarmed" ) );
     CHECK_FALSE( fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool() );
@@ -787,8 +806,17 @@ TEST_CASE( "CtrlC reaches terminal", "[ui][terminal][UT03a]" )
 {
     InputTerminalFixture fixture;
     fixture.armInput();
-    // Ctrl+C is the device's interrupt, not the application's Copy.
+    // Ctrl+C is the device's interrupt, not the application's Copy. Qt reports the physical
+    // Control key as Meta on macOS, where Command (Qt's Control there) keeps Copy.
+#ifdef Q_OS_MACOS
+    const auto physicalControl = Qt::MetaModifier;
     fixture.press( Qt::Key_C, Qt::ControlModifier );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+#else
+    const auto physicalControl = Qt::ControlModifier;
+#endif
+    fixture.press( Qt::Key_C, physicalControl );
     REQUIRE( fixture.sentBecomes( "\x03" ) );
     // Alt+key is ESC then the key; Tab stays in the viewport.
     fixture.press( Qt::Key_X, Qt::AltModifier );
