@@ -130,8 +130,8 @@ std::optional<DetectRequest> parseDetectRequest( const QVariantMap& arguments,
         qint64 maximum;
     };
     const Bound bounds[] = {
-        { "maxLines", 1, RecognitionPolicy::MaxLinesCeiling },
-        { "maxDecodedBytes", 1, RecognitionPolicy::MaxDecodedBytesCeiling },
+        { "maxLines", 1, DetectRequest::MaxLinesCeiling },
+        { "maxDecodedBytes", 1, DetectRequest::MaxDecodedBytesCeiling },
         { "minMatchBasisPoints", 1, RecognitionPolicy::BasisPointsScale },
         { "minWinnerMarginBasisPoints", 0, RecognitionPolicy::BasisPointsScale },
         { "firstLine", 1, MaxFirstLine },
@@ -152,6 +152,15 @@ std::optional<DetectRequest> parseDetectRequest( const QVariantMap& arguments,
         applyBound( request, key, *number );
     }
     return request;
+}
+
+std::optional<FormatCommandResult> checkDetectStart( const DetectRequest& request,
+                                                     quint64 sourceLines )
+{
+    if ( request.firstLine <= std::max<quint64>( sourceLines, 1 ) )
+        return std::nullopt;
+    return formatCommandFailure( QStringLiteral( "invalid_request" ), QStringLiteral( "firstLine" ),
+                                 QStringLiteral( "past the last line (%1)" ).arg( sourceLines ) );
 }
 
 SourceSample readDetectionSample( quint64 sourceLines, const DetectRequest& request,

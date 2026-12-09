@@ -62,16 +62,21 @@ cilogg command --action set_source_format --analysis-json "{\"clear\":true}"
 | `set_source_format` | `{id, revision?}` or `{clear: true}` | `{"format", "source"}` |
 | `get_source_format` | `{}` (or no JSON) | `{"format", "source"}` |
 
-- `detect_format` reports and never changes the tab's profile, whatever the outcome. Its bounds are
-  the detection policy's (integers; `maxLines` 1 to 100000, `maxDecodedBytes` 1 to 64 MiB,
-  basis points 1 to 10000 and 0 to 10000); `firstLine` (1-based, default 1) moves the sample down
-  the file. The report is the one described under Detection, with 1-based line numbers:
+- `detect_format` reports and never changes the tab's profile, whatever the outcome. It reads on
+  the GUI thread, so its sample is smaller than detection allows elsewhere: integers, `maxLines` 1
+  to 20000, `maxDecodedBytes` 1 to 16 MiB, basis points 1 to 10000 and 0 to 10000. `firstLine`
+  (1-based, default 1) moves the sample down the file; past the last line it is
+  `invalid_request`. The report is the one described under Detection, with 1-based line numbers:
   `outcome`, `confidence`, `reason`, `selected` (`{id, revision, name}` of a detected winner),
   `candidates` (`id`, `revision`, `name`, `evaluated`, `filenameHintMatched`, and for evaluated
   ones `matched`, `failed`, `matchBasisPoints`, `matchFraction`, `eligible`, `matchedLines`,
   `failedLines` as `{line, reason}`, otherwise `notEvaluatedReason`) and `coverage`. `source` gives
   the window, tab, file name, source id and generation, line count and the first line read;
-  `current` is the tab's chosen profile as `get_source_format` reports it.
+  `current` is the tab's chosen profile as `get_source_format` reports it. Revisions, the
+  generation, the line count and the first line are decimal strings, as revisions are everywhere;
+  counts in the report are JSON numbers.
+- Lines are read only from the snapshot the request saw: a tab closed or reloaded while it is
+  sampled ends the sample without a budget stop.
 - Lines are read straight from the tab, sized from the line index before anything is loaded: at
   most `maxLines` plus one, and no more raw bytes than four per decoded byte left plus the line
   terminators, which covers any text encoding. A line too long to read within the budget ends the

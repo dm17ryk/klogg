@@ -2481,6 +2481,9 @@ private:
                    || *action == CommanderAction::GetSourceFormat )
                  && !parser.isSet( "analysis-json" )
                  && !parser.isSet( jsonFileOption ) ) {
+                // The tab selector still applies (detect_format and get_source_format name a tab).
+                if ( !validateTabSelector( commanderActionToString( *action ), false, true ) )
+                    return result;
                 break;
             }
             auto json = readAnalysisJson();

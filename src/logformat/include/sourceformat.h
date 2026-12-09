@@ -18,15 +18,22 @@
 namespace cilogg::logformat {
 
 // detect_format {maxLines?, maxDecodedBytes?, minMatchBasisPoints?, minWinnerMarginBasisPoints?,
-// firstLine?}. Integers are JSON numbers; firstLine is 1-based. The bounds are RecognitionPolicy's
-// (validateRecognitionPolicy), so the command's limits are detection's limits.
+// firstLine?}. Integers are JSON numbers; firstLine is 1-based. The command reads on the GUI
+// thread, so its sample is bounded below RecognitionPolicy's ceilings; larger samples wait for the
+// analysis-job path.
 struct DetectRequest {
+    static constexpr int MaxLinesCeiling = 20000;
+    static constexpr qint64 MaxDecodedBytesCeiling = 16LL * 1024 * 1024;
+
     RecognitionPolicy policy;
     quint64 firstLine = 1;
 };
 // nullopt with *failure set when an argument is unknown or out of range.
 std::optional<DetectRequest> parseDetectRequest( const QVariantMap& arguments,
                                                  FormatCommandResult* failure );
+// invalid_request at firstLine when it is past the last line (line 1 of an empty source is fine).
+std::optional<FormatCommandResult> checkDetectStart( const DetectRequest& request,
+                                                     quint64 sourceLines );
 
 // Reads up to `count` lines from 0-based `first`, never more raw bytes than `maxRawBytes` (sized
 // from the line index before anything is read). Fewer lines may come back; none means the line at

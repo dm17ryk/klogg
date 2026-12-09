@@ -222,6 +222,22 @@ def source_format_parity(cli, command, artifacts: Path, profile_id: str) -> None
     cleared = through_mcp("set_source_format", {"clear": True})
     assert cleared["format"] is None and through_cli("get_source_format")["format"] is None, cleared
 
+    # A tab selector names the tab with or without JSON, whatever tab is current.
+    tab = detected["source"]["tabId"]
+    other = directory / "other.log"
+    other.write_text("not a profile line\n", encoding="utf-8")
+    cli("open_file", "--file", str(other))
+    by_tab = cli("set_source_format", "--tab-id", tab, "--analysis-json", json.dumps({"id": profile_id}))
+    assert by_tab["source"]["tabId"] == tab and by_tab["format"]["revision"] == "2", by_tab
+    assert cli("get_source_format", "--tab-id", tab)["format"] == by_tab["format"]
+    assert command("get_source_format", {"tab_id": tab})["format"] == by_tab["format"]
+    assert cli("get_source_format", "--source", "file:" + str(other))["format"] is None
+    sampled = command("detect_format", {"tab_id": tab})
+    assert sampled["source"]["tabId"] == tab and sampled["outcome"] == "detected", sampled
+    through_cli("set_source_format", {"clear": True})
+
+    past = both("detect_format", {"firstLine": 22}, success=False)
+    assert past["reason"] == "invalid_request" and past["fieldId"] == "firstLine", past
     unknown = both("set_source_format", {"id": str(uuid.uuid4())}, success=False)
     assert unknown["reason"] == "unknown_format" and unknown["fieldId"] == "id", unknown
     invalid = both("detect_format", {"maxLines": 0}, success=False)

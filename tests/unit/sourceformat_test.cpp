@@ -97,8 +97,16 @@ TEST_CASE( "detect_format arguments are bounded integers", "[data][F02]" )
 
     CHECK( parseFailure( { { "colour", 1 } } ) == "invalid_request@colour" );
     CHECK( parseFailure( { { "maxLines", 0 } } ) == "invalid_request@maxLines" );
-    CHECK( parseFailure( { { "maxLines", RecognitionPolicy::MaxLinesCeiling + 1 } } )
+    // The command reads on the GUI thread: its ceilings are below detection's own.
+    CHECK( parseDetectRequest( { { "maxLines", DetectRequest::MaxLinesCeiling },
+                                 { "maxDecodedBytes", DetectRequest::MaxDecodedBytesCeiling } },
+                               &failure ) );
+    CHECK( parseFailure( { { "maxLines", DetectRequest::MaxLinesCeiling + 1 } } )
            == "invalid_request@maxLines" );
+    CHECK( parseFailure( { { "maxDecodedBytes", DetectRequest::MaxDecodedBytesCeiling + 1 } } )
+           == "invalid_request@maxDecodedBytes" );
+    CHECK( DetectRequest::MaxLinesCeiling <= RecognitionPolicy::MaxLinesCeiling );
+    CHECK( DetectRequest::MaxDecodedBytesCeiling <= RecognitionPolicy::MaxDecodedBytesCeiling );
     CHECK( parseFailure( { { "maxLines", true } } ) == "invalid_request@maxLines" );
     CHECK( parseFailure( { { "maxLines", "5" } } ) == "invalid_request@maxLines" );
     CHECK( parseFailure( { { "maxLines", 2.5 } } ) == "invalid_request@maxLines" );
@@ -110,6 +118,17 @@ TEST_CASE( "detect_format arguments are bounded integers", "[data][F02]" )
     CHECK( parseFailure( { { "firstLine", 0 } } ) == "invalid_request@firstLine" );
     CHECK( parseFailure( { { "firstLine", std::numeric_limits<double>::infinity() } } )
            == "invalid_request@firstLine" );
+
+    // A start past the last line is a bad request, not an empty sample.
+    DetectRequest start;
+    start.firstLine = 10;
+    CHECK_FALSE( checkDetectStart( start, 10 ) );
+    REQUIRE( checkDetectStart( start, 9 ) );
+    CHECK( reason( *checkDetectStart( start, 9 ) ) == "invalid_request@firstLine" );
+    start.firstLine = 1;
+    CHECK_FALSE( checkDetectStart( start, 0 ) ); // an empty source is an empty sample
+    start.firstLine = 2;
+    CHECK( checkDetectStart( start, 0 ) );
 }
 
 TEST_CASE( "The detection sample stops at the line and byte bounds", "[data][F02]" )

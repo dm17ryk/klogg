@@ -95,12 +95,16 @@ CommanderResult sourceFormatFailure( const QString& reason, const QString& messa
 }
 
 // Every line read for detection is sized from the line index first, so a huge line or file is
-// never loaded beyond the request's budget.
-ReadSourceLines readerFor( std::shared_ptr<LogData> logData )
+// never loaded beyond the request's budget. Lines come only from the snapshot the request
+// describes: a source closed, replaced (another id or generation) or shrunk below `first` is
+// unreadable, never a budget stop.
+ReadSourceLines readerFor( std::shared_ptr<LogData> logData, SourceSnapshot snapshot )
 {
-    return [ logData ]( quint64 first, quint64 count,
-                        qint64 maxRawBytes ) -> std::optional<std::vector<QString>> {
-        if ( first >= logData->sourceSnapshot().lineCount.get() )
+    return [ logData, snapshot ]( quint64 first, quint64 count,
+                                  qint64 maxRawBytes ) -> std::optional<std::vector<QString>> {
+        const auto current = logData->sourceSnapshot();
+        if ( !current.available || !current.isOpen() || current.sourceId != snapshot.sourceId
+             || current.generation != snapshot.generation || first >= current.lineCount.get() )
             return std::nullopt;
         const auto fitting = logData->linesFittingBytes( first, count, maxRawBytes );
         if ( fitting == 0 )
@@ -184,8 +188,11 @@ CommanderResult MainWindow::commanderSourceFormat( const CommanderRequest& reque
     const auto selected = crawler->analysisRequest( QStringLiteral( "sample" ), &error );
     if ( !selected )
         return sourceFormatFailure( error );
-    const auto sample = readDetectionSample( selected->snapshot.lineCount.get(), *detect,
-                                             readerFor( selected->source ) );
+    const auto sourceLines = selected->snapshot.lineCount.get();
+    if ( auto refused = checkDetectStart( *detect, sourceLines ) )
+        return sourceFormatFailure( CommanderResultCode::InvalidRequest, refused->payload );
+    const auto sample
+        = readDetectionSample( sourceLines, *detect, readerFor( selected->source, selected->snapshot ) );
     const auto report = detectSourceFormat( sample, detect->policy, formats.registry,
                                             source.value( QStringLiteral( "fileName" ) ).toString() );
     auto payload = detectionReportMap( report );
