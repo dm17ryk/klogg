@@ -225,6 +225,12 @@ private:
     // many rows are selected (all of them, without building their paths).
     int visitSelected( const std::function<bool( const QString& path )>& visit ) const;
     void applyColumns();
+    // The name column fills what the other columns leave, but never goes below
+    // readableNameWidth(): a narrower view scrolls sideways instead of hiding nested names (#354).
+    void fitNameColumn();
+    int readableNameWidth() const;
+    // Recounts deepestShown_ after a folder closed (opening one only adds a level).
+    void countDeepestShown();
     void applySelectionMode();
     void emitSelected();
     void activate( const QModelIndex& index );
@@ -239,4 +245,5 @@ private:
     std::unique_ptr<QFileIconProvider> icons_;
     QPersistentModelIndex selectionAnchor_; // the last clicked item (toggle selection ranges)
     bool configured_ = false;
+    int deepestShown_ = 0; // the depth of the deepest shown row; the roots are at 0
 };

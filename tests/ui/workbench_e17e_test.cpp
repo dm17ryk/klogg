@@ -20,6 +20,7 @@
 #include <QHeaderView>
 #include <QJsonDocument>
 #include <QMenu>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QStyle>
 #include <QStyleOption>
@@ -839,6 +840,71 @@ TEST_CASE( "E17e file trees: roots, filters, selection, value and events", "[ui]
     fixture.patch( QJsonObject{ { "id", "files" }, { "set", QJsonObject{ { "select", "files" } } } } );
     REQUIRE_FALSE( model->flags( model->indexOfPath( rootPath + "/sub" ) ).testFlag( Qt::ItemIsSelectable ) );
     REQUIRE( model->flags( model->indexOfPath( rootPath + "/a.bin" ) ).testFlag( Qt::ItemIsSelectable ) );
+}
+
+TEST_CASE( "E17e a narrow file tree keeps nested names readable and scrolls sideways",
+           "[ui][workbench][E17]" )
+{
+    // #354: the name column used to take only what the other columns left, so in a narrow view
+    // the indentation of a nested row took all of it and the row had no name and no rectangle.
+    QTemporaryDir temp;
+    const auto root = QDir::fromNativeSeparators( QDir::cleanPath( temp.path() ) ) + "/root";
+    REQUIRE( QDir().mkpath( root + "/one/two/three" ) );
+    View fixture( QJsonObject{ { "type", "file_tree" }, { "id", "files" }, { "roots", QJsonArray{ root } } } );
+    auto* tree = fixture.tree( "files" );
+    REQUIRE( tree );
+    auto* model = tree->findChild<PluginFileTreeBehaviour*>()->model();
+    auto* header = tree->header();
+    const auto child = [ & ]( const QModelIndex& parent, const QString& name ) {
+        for ( int row = 0; row < model->rowCount( parent ); ++row ) {
+            if ( model->index( row, 0, parent ).data().toString() == name ) {
+                return QPersistentModelIndex( model->index( row, 0, parent ) );
+            }
+        }
+        return QPersistentModelIndex{};
+    };
+    const QPersistentModelIndex top( model->index( 0, 0 ) );
+    tree->expand( top );
+    REQUIRE( waitFor( [ & ] { return child( top, "one" ).isValid(); }, FileSystemWait ) );
+    tree->expand( child( top, "one" ) );
+    REQUIRE( waitFor( [ & ] { return child( child( top, "one" ), "two" ).isValid(); }, FileSystemWait ) );
+    const auto two = child( child( top, "one" ), "two" );
+    tree->expand( two );
+    REQUIRE( waitFor( [ & ] { return child( two, "three" ).isValid(); }, FileSystemWait ) );
+    const auto three = child( two, "three" );
+    // The default columns (size, modified) are wider than the view.
+    fixture.view.resize( 160, 300 );
+    REQUIRE( waitFor( [ & ] { return tree->viewport()->width() < 160; } ) );
+    QCoreApplication::processEvents();
+    const auto readable = 12 * QFontMetrics( tree->font() ).averageCharWidth();
+    tree->scrollTo( three );
+    QCoreApplication::processEvents();
+    INFO( "viewport " << tree->viewport()->width() << ", name column " << header->sectionSize( 0 )
+                      << ", deepest row " << tree->visualRect( three ).width() << " wide, readable "
+                      << readable );
+    // The deepest shown row keeps room for about 12 characters; the view scrolls sideways.
+    REQUIRE( tree->visualRect( three ).isValid() );
+    REQUIRE( tree->visualRect( three ).width() >= readable );
+    REQUIRE( header->length() > tree->viewport()->width() );
+    REQUIRE( tree->horizontalScrollBar()->maximum() > 0 );
+    const auto deep = header->sectionSize( 0 );
+    // With only the root shown, less room is kept for the name.
+    tree->collapse( top );
+    QCoreApplication::processEvents();
+    REQUIRE( header->sectionSize( 0 ) < deep );
+    REQUIRE( tree->visualRect( top ).width() >= readable );
+    // In a wide view the name column fills what the other columns leave, as before.
+    fixture.view.resize( 1200, 300 );
+    REQUIRE( waitFor( [ & ] { return tree->viewport()->width() > 1000; } ) );
+    QCoreApplication::processEvents();
+    REQUIRE( header->length() == tree->viewport()->width() );
+    REQUIRE( tree->horizontalScrollBar()->maximum() == 0 );
+    // A wider size column takes its room from the name column.
+    const auto wide = header->sectionSize( 0 );
+    header->resizeSection( 1, header->sectionSize( 1 ) + 50 );
+    QCoreApplication::processEvents();
+    REQUIRE( header->sectionSize( 0 ) == wide - 50 );
+    REQUIRE( header->length() == tree->viewport()->width() );
 }
 
 TEST_CASE( "E17e file tree check boxes, greyed files and network roots", "[ui][workbench][E17]" )
