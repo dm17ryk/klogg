@@ -238,6 +238,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewdecodeutils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewmanager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewmessagetab.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/legacypreviewdecoder.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewassembly.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewassemblycarriers.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewservice.cpp

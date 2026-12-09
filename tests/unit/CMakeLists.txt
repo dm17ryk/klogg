@@ -52,6 +52,8 @@ add_executable(cilogg_tests
     configurationexport_test.cpp
     encodingdetector_test.cpp
     importpreviewsdialog_test.cpp
+    decoderresult_test.cpp
+    legacypreviewdecode_test.cpp
     linepositionarray_test.cpp
     matchlabeler_test.cpp
     patternmatcher_test.cpp

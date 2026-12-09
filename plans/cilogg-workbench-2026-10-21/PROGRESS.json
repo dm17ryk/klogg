@@ -2993,13 +2993,14 @@
       "slices": [
         {
           "id": "MD02a",
-          "status": "in_progress",
+          "status": "completed",
           "scope": "Decoding core in src/logformat (issue https://github.com/dm17ryk/klogg/issues/61): record envelope extraction (whole record, timestamp + RX/TX direction) with literal, hex, Base64 and escape codecs that map every payload byte to its line, UTF-16 units and file bytes; bounded per-flow reassembly keyed by source, generation, endpoint, direction and profile revision behind a framer interface (Complete/NeedMore/NotFrame) that pack decoders implement; the preview's EHCI body accumulation moved onto the same mapped bytes with no behaviour change",
           "evidence": [
             "../../src/logformat/include/logrecordextractor.h",
             "../../src/logformat/include/messagereassembly.h",
             "../../tests/unit/messageassembly_test.cpp",
-            "../../tests/unit/previewassembly_test.cpp"
+            "../../tests/unit/previewassembly_test.cpp",
+            "Merged 2026-12-09 (https://github.com/dm17ryk/klogg/pull/347, squash commit ff10fdbf); recorded by MD03c1, which follows it."
           ],
           "limitations": [
             "C++ owns envelopes, codecs, bounded flow state, limits and provenance only; protocol framing stays in the TShark/Lua packs, and the tests use a synthetic test-only length-prefix framer.",
@@ -3007,7 +3008,9 @@
             "Fixtures are synthetic only; no pack files or captured panel payloads are added.",
             "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
           ],
-          "localVerification": "2026-12-09 Windows MSVC RelWithDebInfo cilogg_tests after the fifth review round's fix (pending-limit cut charged to the budget; stale, unmapped and provisional fragments refused before anything drains; overflow-free NeedMore limit check): [MD02],[logformat],[previewassembly],[F02] 55 cases / 596563 assertions pass; full cilogg_tests 905 cases / 662100 assertions pass (in round three one full run under heavy machine load had 1 failed assertion that was not captured; every later run passed); GCC 13.2 syntax pass with the project's GCC warnings plus -Wdangling-reference and a clang syntax pass clean on the changed sources"
+          "localVerification": "2026-12-09 Windows MSVC RelWithDebInfo cilogg_tests after the fifth review round's fix (pending-limit cut charged to the budget; stale, unmapped and provisional fragments refused before anything drains; overflow-free NeedMore limit check): [MD02],[logformat],[previewassembly],[F02] 55 cases / 596563 assertions pass; full cilogg_tests 905 cases / 662100 assertions pass (in round three one full run under heavy machine load had 1 failed assertion that was not captured; every later run passed); GCC 13.2 syntax pass with the project's GCC warnings plus -Wdangling-reference and a clang syntax pass clean on the changed sources",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/347",
+          "commit": "ff10fdbfd33f3f0c389eccffdf9ca88d2fa6ea1e"
         }
       ]
     },
@@ -3055,6 +3058,47 @@
             "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
           ],
           "commit": "52e21ee734526ada056c0fd51ec070bdb768dd6b"
+        },
+        {
+          "id": "MD03c1",
+          "status": "in_progress",
+          "scope": "Decoded-message result contract and the legacy JSON preview decoding out of the widget (issue https://github.com/dm17ryk/klogg/issues/61): versioned DecodedMessage/DecodedField in src/logformat with exact offsets and widths, optional F01 values, per-field status and independent completeness/integrity/assembly/fidelity states, and a strict QVariantMap codec; the legacy decoding moved from previewmessagetab.cpp to a GUI-free legacypreviewdecoder.cpp that returns a DecodedMessage, with the preview worker reading it directly and its result v1 output unchanged",
+          "evidence": [
+            "tasks/MD03.md",
+            "../../src/logformat/include/decoderresult.h",
+            "../../src/ui/src/legacypreviewdecoder.cpp",
+            "../../tests/unit/decoderresult_test.cpp",
+            "../../tests/unit/legacypreviewdecode_test.cpp",
+            "../../tests/unit/golden/legacy_preview_decode.txt"
+          ],
+          "limitations": [
+            "The equivalence golden was written by the decoding before the move and is compared byte for byte; it covers the synthetic definitions in the test, not every preview pack.",
+            "Legacy JSON fields carry display text only; typed F01 values come with the decoders that know them.",
+            "The contract test lives in tests/unit (cilogg_tests), not the tests/ui/decodercontract_test.cpp named in the task, because it needs no GUI.",
+            "Fixtures are synthetic only; no pack files or captured panel payloads are added.",
+            "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
+          ]
+        },
+        {
+          "id": "MD03c2",
+          "status": "planned",
+          "scope": "Decode job on AnalysisJobService running the JSON decoders over a dataset, with list/validate decoder operations across GUI, CLI and MCP and their parity cases",
+          "evidence": [],
+          "limitations": []
+        },
+        {
+          "id": "MD03c3",
+          "status": "planned",
+          "scope": "Job-owned TShark/Lua and Python decoder sessions that decode a batch of messages per request instead of a process per message (DEC09)",
+          "evidence": [],
+          "limitations": []
+        },
+        {
+          "id": "MD03c4",
+          "status": "planned",
+          "scope": "GUI dock for decode jobs",
+          "evidence": [],
+          "limitations": []
         }
       ]
     },
