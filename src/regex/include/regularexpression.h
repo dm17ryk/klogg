@@ -47,6 +47,10 @@ class RegularExpression {
     bool isValid() const;
     QString errorString() const;
 
+    // True when Hyperscan compiled this Boolean expression as one logical combination, so it
+    // matches the leaves itself instead of leaving all of them to Qt (#350).
+    bool hasHsCombination() const;
+
   private:
     bool isInverse_ = false;
     bool isBooleanCombination_ = false;

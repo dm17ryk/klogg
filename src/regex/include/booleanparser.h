@@ -15,4 +15,11 @@ klogg::vector<RegularExpressionPattern> parseBooleanExpressions( QString& expres
 // The parsed expression as the evaluator (exprtk) compiles it: each negation (`!x`, `not x`,
 // `!(x)`, `not(x)`) is written `not(x)`, the only negation exprtk knows (#341).
 std::string booleanExpressionForEvaluator( const std::string& expression );
+
+// The parsed expression as a Hyperscan logical combination (HS_FLAG_COMBINATION) over the
+// positions of `leaves`, or an empty string when it cannot be written as one. Operators keep
+// the evaluator's (exprtk) precedence and left-to-right grouping; xor, nand, nor and xnor are
+// written with &, | and ! because Hyperscan has no other operators (#350).
+std::string booleanExpressionForHsCombination(
+    const QString& expression, const klogg::vector<RegularExpressionPattern>& leaves );
 #endif
