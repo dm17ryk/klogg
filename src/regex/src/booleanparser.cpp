@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "booleanparser.h"
 #include "log.h"
+#include <QStringList>
 #include <algorithm>
+#include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
@@ -12,21 +15,36 @@
 namespace {
 
 // xor and xnor repeat both operands, so a long chain of them doubles the text each time.
-// Past this length the expression gets no combination and the evaluator answers alone.
+// Past its target's length an expression is not rewritten: it gets no Hyperscan combination,
+// and the evaluator compiles it as typed (and reports what it cannot compile).
 constexpr qsizetype MaxHsCombinationLength = 4096;
+constexpr qsizetype MaxEvaluatorExpressionLength = 65536;
+
+// How one target writes a leaf, a negation, `and` and `or`. Every other operator is written
+// with these, so no target needs nand, nor, xor or xnor of its own: Hyperscan has none, and
+// the exprtk build fails to compile them next to a variable-op-variable node (#356).
+struct BooleanSyntax {
+    std::function<std::optional<QString>( const QString& )> leaf;
+    QString negation; // %1 is the operand
+    QString both;     // %1 and %2 are the operands
+    QString either;
+    qsizetype maxLength;
+};
+
+bool isBooleanKeyword( const QString& token )
+{
+    static const QStringList keywords{ "and", "or", "not", "nand", "nor", "xor", "xnor" };
+    return keywords.contains( token );
+}
 
 // Recursive descent over the parsed expression with exprtk's precedence: or, |, nor, xor and
 // xnor bind loosest, then and, & and nand, then the negations ! and not. Every binary result
-// is wrapped in parentheses, so Hyperscan's own precedence never decides the grouping.
-class HsCombinationBuilder {
+// is wrapped in parentheses, so the target's own precedence never decides the grouping.
+class BooleanExpressionWriter {
   public:
-    HsCombinationBuilder( const QString& expression,
-                          const klogg::vector<RegularExpressionPattern>& leaves )
+    BooleanExpressionWriter( const QString& expression, BooleanSyntax syntax )
+        : syntax_( std::move( syntax ) )
     {
-        for ( size_t index = 0; index < leaves.size(); ++index ) {
-            leafIndex_.emplace( QString::fromStdString( leaves[ index ].id() ), index );
-        }
-
         const auto isWordChar
             = []( QChar ch ) { return ch.isLetterOrNumber() || ch == QChar( '_' ); };
         for ( qsizetype pos = 0; pos < expression.size(); ) {
@@ -48,13 +66,14 @@ class HsCombinationBuilder {
         }
     }
 
-    std::string build()
+    // The whole expression in the target's syntax, or an empty string if it does not parse.
+    std::string write()
     {
-        const auto combination = orLevel();
-        if ( !combination || position_ != tokens_.size() ) {
+        const auto written = orLevel();
+        if ( !written || position_ != tokens_.size() ) {
             return {};
         }
-        return combination->toStdString();
+        return written->toStdString();
     }
 
   private:
@@ -118,17 +137,13 @@ class HsCombinationBuilder {
             return inner;
         }
 
-        const auto leaf = leafIndex_.find( token );
-        if ( leaf == leafIndex_.end() ) {
-            return {};
-        }
-        return QString::number( leaf->second );
+        return syntax_.leaf( token );
     }
 
-    static Part combine( const QString& op, const QString& a, const QString& b )
+    Part combine( const QString& op, const QString& a, const QString& b ) const
     {
-        const auto both = QStringLiteral( "(%1&%2)" ).arg( a, b );
-        const auto either = QStringLiteral( "(%1|%2)" ).arg( a, b );
+        const auto both = syntax_.both.arg( a, b );
+        const auto either = syntax_.either.arg( a, b );
 
         if ( op == QLatin1String( "and" ) || op == QLatin1String( "&" ) ) {
             return limited( both );
@@ -143,27 +158,24 @@ class HsCombinationBuilder {
             return limited( negated( either ) );
         }
 
-        const auto exactlyOne = QStringLiteral( "(%1&%2)" ).arg( either, negated( both ) );
+        const auto exactlyOne = syntax_.both.arg( either, negated( both ) );
         if ( op == QLatin1String( "xor" ) ) {
             return limited( exactlyOne );
         }
         return limited( negated( exactlyOne ) ); // xnor
     }
 
-    // Hyperscan gives two ! in a row the same priority and pops the first before its operand
-    // is read, so `!!0` is rejected and `0&!!1` compiles as `!0&!1`. A negation in its own
-    // parentheses is never followed by another !.
-    static QString negated( const QString& operand )
+    QString negated( const QString& operand ) const
     {
-        return QStringLiteral( "(!%1)" ).arg( operand );
+        return syntax_.negation.arg( operand );
     }
 
-    static Part limited( const QString& part )
+    Part limited( const QString& part ) const
     {
-        return part.size() <= MaxHsCombinationLength ? Part{ part } : Part{};
+        return part.size() <= syntax_.maxLength ? Part{ part } : Part{};
     }
 
-    std::unordered_map<QString, size_t> leafIndex_;
+    BooleanSyntax syntax_;
     klogg::vector<QString> tokens_;
     size_t position_ = 0;
 };
@@ -173,7 +185,48 @@ class HsCombinationBuilder {
 std::string booleanExpressionForHsCombination(
     const QString& expression, const klogg::vector<RegularExpressionPattern>& leaves )
 {
-    return HsCombinationBuilder{ expression, leaves }.build();
+    auto leafIndex = std::make_shared<std::unordered_map<QString, size_t>>();
+    for ( size_t index = 0; index < leaves.size(); ++index ) {
+        leafIndex->emplace( QString::fromStdString( leaves[ index ].id() ), index );
+    }
+
+    // Hyperscan gives two ! in a row the same priority and pops the first before its operand
+    // is read, so `!!0` is rejected and `0&!!1` compiles as `!0&!1`. A negation in its own
+    // parentheses is never followed by another !.
+    BooleanSyntax syntax{
+        [ leafIndex ]( const QString& token ) -> std::optional<QString> {
+            const auto leaf = leafIndex->find( token );
+            if ( leaf == leafIndex->end() ) {
+                return std::nullopt;
+            }
+            return QString::number( leaf->second );
+        },
+        QStringLiteral( "(!%1)" ),
+        QStringLiteral( "(%1&%2)" ),
+        QStringLiteral( "(%1|%2)" ),
+        MaxHsCombinationLength,
+    };
+    return BooleanExpressionWriter{ expression, std::move( syntax ) }.write();
+}
+
+std::string booleanExpressionWithAndOrNot( const std::string& expression )
+{
+    BooleanSyntax syntax{
+        []( const QString& token ) -> std::optional<QString> {
+            const auto isWord = !token.isEmpty()
+                                && ( token[ 0 ].isLetterOrNumber() || token[ 0 ] == QChar( '_' ) );
+            if ( !isWord || isBooleanKeyword( token ) ) {
+                return std::nullopt;
+            }
+            return token; // a leaf variable; exprtk reports one it does not know
+        },
+        QStringLiteral( "not(%1)" ),
+        QStringLiteral( "(%1 and %2)" ),
+        QStringLiteral( "(%1 or %2)" ),
+        MaxEvaluatorExpressionLength,
+    };
+    return BooleanExpressionWriter{ QString::fromStdString( expression ), std::move( syntax ) }
+        .write();
 }
 
 klogg::vector<RegularExpressionPattern> parseBooleanExpressions( QString& pattern,
