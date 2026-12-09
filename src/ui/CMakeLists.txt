@@ -114,6 +114,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowaiembed.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/githubsigninui.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/overview.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/overviewwidget.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/previewconfig.h
@@ -147,6 +148,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/recentfiles.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/responseeditdialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/responsestablemodel.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/responseslog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/scenariorunner.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/scenariorunnerwindow.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/savedsearches.h
@@ -229,6 +231,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/optionsdialog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/updatedialog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/updateuicontroller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/githubsigninui.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/overview.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/overviewwidget.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/previewconfig.cpp
@@ -259,6 +262,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/recentfiles.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/responseeditdialog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/responsestablemodel.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/responseslog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/scenariorunner.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/scenariorunnerwindow.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/savedsearches.cpp

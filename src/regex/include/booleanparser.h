@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef CILOGG_BOOLEAN_PARSER_H
 #define CILOGG_BOOLEAN_PARSER_H
+#include <string>
+
 #include "containers.h"
 #include "regularexpressionpattern.h"
 
@@ -9,4 +11,8 @@
 klogg::vector<RegularExpressionPattern> parseBooleanExpressions( QString& expression,
                                                                  bool caseSensitive, bool plainText,
                                                                  MatchMode matchMode );
+
+// The parsed expression as the evaluator (exprtk) compiles it: each negation (`!x`, `not x`,
+// `!(x)`, `not(x)`) is written `not(x)`, the only negation exprtk knows (#341).
+std::string booleanExpressionForEvaluator( const std::string& expression );
 #endif

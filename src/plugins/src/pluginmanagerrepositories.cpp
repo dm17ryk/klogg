@@ -1,6 +1,7 @@
 // Plugin repositories, the merged catalog, package downloads and Azure DevOps sign-in of
 // PluginManager (docs/plugin-repositories.md sections 3.1-3.6 and 3.8, tasks E15a and E15b).
 #include "configpack.h"
+#include "githubaccount.h"
 #include "log.h"
 #include "pluginmanager.h"
 #include "semanticversion.h"
@@ -16,6 +17,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtConcurrent>
+#include <memory>
+#include <utility>
 
 namespace cilogg::plugins {
 namespace {
@@ -23,6 +26,8 @@ constexpr int MaxParallelCatalogs = 4;
 constexpr int DownloadTimeoutMs = 30000;
 constexpr int MaxRedirects = 5;
 constexpr int MaxTokenLength = 1024;
+// #339: how long a GitHub credential waits for the stored GitHub sign-in to be read.
+constexpr int GitHubAccountLoadWaitMs = 15000;
 constexpr qint64 MaxPackageDownloadBytes = 128LL * MaxMessageBytes;
 const QString SignInNeededText = QStringLiteral( "Sign-in needed." );
 // Store keys of removed repositories whose token is not deleted yet.
@@ -481,55 +486,111 @@ void PluginManager::acquireCredential( const RepositoryRecord& record,
         } );
 }
 
+void PluginManager::setGitHubAccount( cilogg::github::GitHubAccount* account )
+{
+    gitHubAccount_ = account;
+}
+
 void PluginManager::acquireGitHubCredential( const RepositoryRecord& record,
                                              const SignInRequest& request, CredentialDone done )
 {
     const auto method = request.method.isEmpty() ? record.credentialSource : request.method;
-    if ( method == CredentialSourcePersonalAccessToken ) {
-        if ( !request.token.isEmpty() ) {
-            done( std::make_shared<const Credential>( Credential::Source::PersonalAccessToken,
-                                                      authorizationForGitHubToken( request.token ) ),
-                  {} );
+    if ( method == CredentialSourcePersonalAccessToken && !request.token.isEmpty() ) {
+        done( std::make_shared<const Credential>( Credential::Source::PersonalAccessToken,
+                                                  authorizationForGitHubToken( request.token ) ),
+              {} );
+        return;
+    }
+    QPointer<PluginManager> self( this );
+    // After the repository's own token: the GitHub sign-in (#339), then the Git credential manager
+    // for that source, or no credential for the PAT source (a public repository still reads).
+    const auto afterRepositoryToken = [ self, method, interactive = request.interactive, done ] {
+        if ( !self ) {
             return;
         }
-        // The repository's own token (not Propose Changes' GitHub sign-in): Contents read on
-        // that repository is all it needs.
-        QPointer<PluginManager> self( this );
-        patStore_->read( tokenKeyFor( record ), [ self, done ]( std::optional<QByteArray> token,
-                                                                PatStore::Status status ) {
+        const auto useSignIn = [ self, method, interactive, done ] {
             if ( !self ) {
                 return;
             }
-            if ( !token || token->isEmpty() ) {
-                done( nullptr, status.error.isEmpty()
-                                   ? QStringLiteral( "Sign in with a personal access token." )
-                                   : status.error );
+            const auto signIn = self->gitHubAccount_ ? self->gitHubAccount_->authorization()
+                                                     : QByteArray{};
+            if ( !signIn.isEmpty() ) {
+                done( std::make_shared<const Credential>( Credential::Source::GitHubSignIn, signIn ),
+                      {} );
                 return;
             }
-            auto credential = std::make_shared<const Credential>(
-                Credential::Source::PersonalAccessToken, authorizationForGitHubToken( *token ) );
-            wipeSecret( *token );
-            done( credential, {} );
-        } );
+            if ( method == CredentialSourcePersonalAccessToken ) {
+                done( nullptr, {} );
+                return;
+            }
+            // The Git credential manager keeps one credential for github.com.
+            GitCredentialHelper::fill(
+                self->gitExecutable(), GitHubHost, interactive, self,
+                [ done ]( CredentialPtr credential, GitCredentialHelper::Outcome outcome ) {
+                    done( credential,
+                          credential ? QString{} : GitCredentialHelper::outcomeText( outcome ) );
+                } );
+        };
+        if ( self->gitHubAccount_ ) {
+            // A credential store that never answers must not hold the job: after a while it goes
+            // on without the sign-in (Git Credential Manager or no token). Runs once either way.
+            auto ran = std::make_shared<bool>( false );
+            const auto once = [ ran, useSignIn ] {
+                if ( !std::exchange( *ran, true ) ) {
+                    useSignIn();
+                }
+            };
+            self->gitHubAccount_->whenLoaded( self, once );
+            QTimer::singleShot( GitHubAccountLoadWaitMs, self, once );
+        }
+        else {
+            useSignIn();
+        }
+    };
+    if ( method != CredentialSourcePersonalAccessToken ) {
+        afterRepositoryToken();
         return;
     }
-    // The Git credential manager keeps one credential for github.com.
-    GitCredentialHelper::fill(
-        gitExecutable(), GitHubHost, request.interactive, this,
-        [ done ]( CredentialPtr credential, GitCredentialHelper::Outcome outcome ) {
-            done( credential, credential ? QString{} : GitCredentialHelper::outcomeText( outcome ) );
-        } );
+    // The repository's own token (not Propose Changes' GitHub sign-in): Contents read on that
+    // repository is all it needs. It overrides the GitHub sign-in for this repository.
+    patStore_->read( tokenKeyFor( record ), [ self, done, afterRepositoryToken ](
+                                                std::optional<QByteArray> token,
+                                                PatStore::Status status ) {
+        if ( !self ) {
+            return;
+        }
+        if ( !status.error.isEmpty() && ( !token || token->isEmpty() ) ) {
+            // The store could not say whether there is a token: never read without it then.
+            done( nullptr, status.error );
+            return;
+        }
+        if ( !token || token->isEmpty() ) {
+            afterRepositoryToken();
+            return;
+        }
+        auto credential = std::make_shared<const Credential>(
+            Credential::Source::PersonalAccessToken, authorizationForGitHubToken( *token ) );
+        wipeSecret( *token );
+        done( credential, {} );
+    } );
 }
 
 void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
                                          const DownloadAuth& base, bool interactive, bool retried,
                                          const std::function<void( CredentialDone )>& credentialFor,
-                                         const std::function<void()>& retry, DownloadHandler done )
+                                         const std::function<void( bool countsAsRetry )>& retry,
+                                         DownloadHandler done )
 {
     credentialFor( [ this, url, limit, jobId, base, interactive, retried, retry,
                      done ]( CredentialPtr credential, const QString& error ) {
         const auto it = jobs_.find( jobId );
         if ( it == jobs_.end() || it->second.cancelRequested || shuttingDown_ ) {
+            return;
+        }
+        if ( !credential && error.isEmpty() ) {
+            // No credential to use (#339: no repository token and no GitHub sign-in): read
+            // without one, as for a public repository.
+            download( url, limit, jobId, done, base );
             return;
         }
         if ( !credential ) {
@@ -543,6 +604,25 @@ void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const
             [ this, interactive, retried, retry, done,
               credential ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
                 const bool manager = credential->source() == Credential::Source::GitCredentialManager;
+                // "GitHub sign-in expired" (#339): a 401 for the GitHub sign-in marks it expired,
+                // and the request is repeated without it. An expired sign-in is not offered again,
+                // so this does not use up the one retry the credential manager's recovery below
+                // needs when it comes next (Codex review of #342). When the user signed in anew
+                // while the request ran, the refused token is not the sign-in any more: the
+                // request is repeated with what holds now.
+                if ( credential->source() == Credential::Source::GitHubSignIn
+                     && outcome.credentialRefused ) {
+                    if ( gitHubAccount_ ) {
+                        gitHubAccount_->reportUnauthorized( credential->authorization() );
+                    }
+                    if ( gitHubAccount_
+                         && gitHubAccount_->authorization() != credential->authorization() ) {
+                        retry( false );
+                        return;
+                    }
+                    done( bytes, outcome );
+                    return;
+                }
                 if ( outcome.error.isEmpty() ) {
                     if ( manager ) {
                         GitCredentialHelper::approve( gitExecutable(), *credential, this );
@@ -554,7 +634,9 @@ void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const
                 // in-scope 401 in an operation started in the GUI (design 3.5).
                 if ( manager && outcome.credentialRefused && interactive && !retried ) {
                     GitCredentialHelper::reject( gitExecutable(), *credential, this,
-                                                 [ retry ]( GitCredentialHelper::Outcome ) { retry(); } );
+                                                 [ retry ]( GitCredentialHelper::Outcome ) {
+                                                     retry( true );
+                                                 } );
                     return;
                 }
                 done( bytes, outcome );
@@ -582,8 +664,8 @@ void PluginManager::fetchRepositoryCatalog( const RepositoryRecord& record, cons
             [ this, record, request ]( CredentialDone credentialDone ) {
                 acquireGitHubCredential( record, request, std::move( credentialDone ) );
             },
-            [ this, record, jobId, request, done ] {
-                fetchRepositoryCatalog( record, jobId, request, done, true );
+            [ this, record, jobId, request, done, retried ]( bool countsAsRetry ) {
+                fetchRepositoryCatalog( record, jobId, request, done, retried || countsAsRetry );
             },
             done );
         return;
@@ -666,7 +748,7 @@ void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId
                 acquireGitHubCredential( source, SignInRequest{ interactive, {}, {} },
                                          std::move( credentialDone ) );
             },
-            [ this, entry, jobId, interactive, repositoryId ] {
+            [ this, entry, jobId, interactive, repositoryId, retried ]( bool countsAsRetry ) {
                 const auto running = jobs_.find( jobId );
                 if ( running == jobs_.end() || running->second.cancelRequested || shuttingDown_ ) {
                     return;
@@ -677,7 +759,7 @@ void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId
                     finishJob( jobId, QStringLiteral( "The repository was removed." ) );
                     return;
                 }
-                fetchPackage( entry, jobId, interactive, true );
+                fetchPackage( entry, jobId, interactive, retried || countsAsRetry );
             },
             [ this, entry, jobId ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
                 if ( !outcome.error.isEmpty() ) {

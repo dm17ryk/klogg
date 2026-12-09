@@ -225,6 +225,8 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::AiCancel: return QStringLiteral( "ai_cancel" );
     case CommanderAction::AiDetectLocal: return QStringLiteral( "ai_detect_local" );
     case CommanderAction::AiSearch: return QStringLiteral( "ai_search" );
+    case CommanderAction::GetGitHubAccount: return QStringLiteral( "get_github_account" );
+    case CommanderAction::GitHubAccountSignOut: return QStringLiteral( "github_account_sign_out" );
     case CommanderAction::AiIndex: return QStringLiteral( "ai_index" );
     case CommanderAction::AiSimilar: return QStringLiteral( "ai_similar" );
     case CommanderAction::ListReports: return QStringLiteral( "list_reports" );
@@ -302,6 +304,8 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
         if ( normalized == commanderActionToString( terminalAction ) )
             return terminalAction;
     }
+    if ( normalized == "get_github_account" ) { return CommanderAction::GetGitHubAccount; }
+    if ( normalized == "github_account_sign_out" ) { return CommanderAction::GitHubAccountSignOut; }
     if ( normalized == "list_reports" ) { return CommanderAction::ListReports; }
     if ( normalized == "create_report" ) { return CommanderAction::CreateReport; }
     if ( normalized == QStringLiteral( "open_file" ) ) {

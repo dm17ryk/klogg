@@ -330,9 +330,10 @@ QString inlineStepError( const QJsonObject& step )
 // Why a process step (#259b) is not one CILogg reads without a warning (a pack's warnings keep it
 // from loading), or an empty string, as parseProcessStep and validateResponseProcessStep read it:
 // a program that is text and not blank, arguments a list of texts, a working directory that is
-// text, wait / capture / capture_stderr / stop_on_failure booleans, timeout_ms a whole number from
-// 0, and a filter object of a valid regular expression pattern, invert and case_insensitive
-// booleans and a group that is a name or a whole number from 0. It names no action.
+// text, wait / capture / capture_stderr / stop_on_failure / output_marker booleans, timeout_ms a
+// whole number from 0, an output_tab that is a tab name (#259c), and a filter object of a valid
+// regular expression pattern, invert and case_insensitive booleans and a group that is a name or a
+// whole number from 0. It names no action.
 QString processStepError( const QJsonObject& step )
 {
     if ( step.contains( "action_id" ) || step.contains( "pack_action" )
@@ -395,10 +396,19 @@ QString processStepError( const QJsonObject& step )
                && value.toDouble() <= std::numeric_limits<int>::max()
                && value.toDouble() == std::floor( value.toDouble() );
     };
-    for ( const auto* key : { "wait", "capture", "capture_stderr", "stop_on_failure" } ) {
+    for ( const auto* key :
+          { "wait", "capture", "capture_stderr", "stop_on_failure", "output_marker" } ) {
         if ( step.contains( QLatin1String( key ) ) && !step.value( QLatin1String( key ) ).isBool() ) {
             return QStringLiteral( "whose %1 is not true or false" ).arg( QLatin1String( key ) );
         }
+    }
+    // #259c: the tab the kept output goes to, by the rule CILogg reads it with.
+    if ( step.contains( "output_tab" )
+         && ( !step.value( "output_tab" ).isString()
+              || !processstep::validOutputTabName( step.value( "output_tab" ).toString() ) ) ) {
+        return QStringLiteral( "whose output_tab is not a tab name (text of at most %1 characters, "
+                               "not only spaces, without a control character)" )
+            .arg( processstep::MaxOutputTabNameChars );
     }
     if ( step.contains( "timeout_ms" ) && !wholeFromZero( step.value( "timeout_ms" ) ) ) {
         return QStringLiteral( "whose timeout_ms is not a whole number from 0" );
@@ -444,8 +454,8 @@ QString processStepError( const QJsonObject& step )
 // so no step names another's ("pack_action"). Each step holds only the properties of its kind
 // (trimmed and lowercased; none means "action"): an action step kind, action_id, pack_action,
 // delay_ms and parameters; an inline step kind, action and delay_ms; a process step kind, delay_ms,
-// program, arguments, working_directory, wait, timeout_ms, capture, capture_stderr, filter and
-// stop_on_failure. Every delay_ms is a whole number from 0, and "skip_if_running" is a boolean.
+// program, arguments, working_directory, wait, timeout_ms, capture, capture_stderr, filter,
+// stop_on_failure, output_tab and output_marker. Every delay_ms is a whole number from 0, and "skip_if_running" is a boolean.
 QString responseLinkError( int id, const QJsonObject& response, const QSet<int>& actions )
 {
     const auto run = response.value( "response" ).toObject();
@@ -493,8 +503,8 @@ QString responseLinkError( int id, const QJsonObject& response, const QSet<int>&
             static const QStringList processKeys{
                 "kind",           "delay_ms",       "program",     "arguments",
                 "working_directory", "wait",        "timeout_ms",  "capture",
-                "capture_stderr", "filter",         "stop_on_failure", "action_id",
-                "pack_action",    "parameters" };
+                "capture_stderr", "filter",         "stop_on_failure", "output_tab",
+                "output_marker",  "action_id",      "pack_action", "parameters" };
             const auto& allowed = stepKind == QLatin1String( "inline" )    ? inlineKeys
                                   : stepKind == QLatin1String( "process" ) ? processKeys
                                                                            : actionKeys;

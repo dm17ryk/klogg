@@ -416,6 +416,10 @@ private:
             "row of an element entry (a menu button's entries take none).\n"
             "  get_plugin_job --plugin-job-id <id>\n"
             "  cancel_plugin_job --plugin-job-id <id>\n"
+            "  get_github_account [--pretty]  (Sign in with GitHub: available, state, login and "
+            "the API rate limit; never the token)\n"
+            "  github_account_sign_out  (deletes the GitHub sign-in and asks GitHub to revoke "
+            "it)\n"
             "  list_reports [--pretty]  (diagnostic report bundles, newest first)\n"
             "  create_report [--text <note>]  (write a diagnostic report bundle now)\n"
             "  regex_evaluate [--analysis-json <json> | --json-file <request.json>] [tab "
@@ -560,8 +564,10 @@ private:
             "(move_tab: the tab's window).\n"
             "  get_terminal_state [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "    Read-only terminal inspection of a serial session tab: mode (log|inspect), "
-            "endpointId, connectionGeneration, automationPermitted and the attachment (lifecycle, "
-            "revision, size, coverage, suppressed replies).\n"
+            "endpointId, connectionGeneration, automationPermitted, the typing state (inputState "
+            "disarmed|arming|armed|disarming, inputPermitted, lastInputRefusal, "
+            "discardedInputBytes) and the attachment (lifecycle, revision, size, coverage, "
+            "suppressed replies).\n"
             "  set_terminal_mode --terminal-mode log|inspect --endpoint-id <id> "
             "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "    Needs the session's automation permission (set in the GUI or with "
@@ -3067,6 +3073,8 @@ private:
             break;
         case CommanderAction::ListReports:
         case CommanderAction::CreateReport:
+        case CommanderAction::GetGitHubAccount:
+        case CommanderAction::GitHubAccountSignOut:
             if ( hasTabId || hasWindowIndex || hasTabIndex || parser.isSet( allOption ) ) {
                 result.output_message = formatParserError(
                     parser, QStringLiteral( "%1 does not accept tab selectors or --all." )

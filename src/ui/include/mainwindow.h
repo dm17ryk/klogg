@@ -381,6 +381,9 @@ class MainWindow : public QMainWindow,
     CommanderResult runTerminalGuiRequest( CrawlerWidget* crawler, CommanderRequest request );
     QAction* terminalInspectAction_ = nullptr;
     QAction* terminalAutomationAction_ = nullptr;
+    // UT03a: "Type into device" (arms the viewport) and "Allow automation to type".
+    QAction* terminalInputAction_ = nullptr;
+    QAction* terminalInputPermissionAction_ = nullptr;
     QString capturePaneLayout( const std::map<const QWidget*, int>& savedIndexByWidget ) const;
     bool applySavedPaneLayout( PaneLayout& layout, std::map<int, LogPane*>& paneBySavedIndex );
     void restorePaneSelection( const PaneLayout& layout, const OpenedFilesList& openedFiles );
@@ -460,6 +463,11 @@ class MainWindow : public QMainWindow,
     CommanderResult commanderGetCommStatus( const CommanderRequest& request ) const;
     CommanderResult commanderSetLogging( const CommanderRequest& request, bool enabled );
     CommanderResult commanderAddComment( const CommanderRequest& request );
+    // #259c: opens and reloads the tabs process steps write their kept output to.
+    void connectResponseOutputTabs();
+    // #259c review round 3: applies ResponseOutputViews::retire to the view of `filePath`, in
+    // whichever window shows it.
+    void retireResponseOutputView( const QString& filePath );
     CommanderResult commanderGetResponseCounter( const CommanderRequest& request ) const;
     CommanderResult commanderResetResponseCounter( const CommanderRequest& request );
     CommanderResult commanderClearComm( const CommanderRequest& request );

@@ -267,6 +267,9 @@ private:
     // build it REPLACES the hand-off to the worker's sendData; with KLOGG_SHARED_SERIAL_WRITER it
     // OBSERVES each write the checked writer admitted (the real path continues).
     std::function<void( const QByteArray&, bool )> transportSinkForTests_;
+    // Test-only, never set in production: OBSERVES what appendToFile is asked to add to the
+    // capture file (a response's comment or marker), worker or not; the real path continues.
+    std::function<void( const QByteArray& )> appendSinkForTests_;
 
     SerialCaptureSettings settings_;
     quint64 actionsGeneration_ = 0;

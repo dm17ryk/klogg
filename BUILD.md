@@ -154,11 +154,12 @@ ctest --build-config RelWithDebInfo --verbose
 ctest --build-config Debug --verbose
 ```
 
-The unit tests run as five ctest entries: `cilogg_tests_plugins`, `cilogg_tests_packs_bridges`,
-`cilogg_tests_crashdumps`, `cilogg_tests_previewdecoder` and `cilogg_tests_other`. Each is a
-separate process with a 180 s timeout, run one at a time. Their Catch2 test specs together cover
-every case once, except the hidden `[.]` ones, which run only when named
-(`tests/unit/CMakeLists.txt`). `ctest -L cilogg_unit` runs all five. Before #240 the unit
+The unit tests run as six ctest entries: `cilogg_tests_plugins`, `cilogg_tests_packs_bridges`,
+`cilogg_tests_crashdumps`, `cilogg_tests_previewdecoder`, `cilogg_tests_process` (automatic-response
+process steps, which start real programs) and `cilogg_tests_other`. Each is a separate process with a
+180 s timeout, run one at a time. Their Catch2 test specs together cover every case once, except the
+hidden `[.]` ones, which run only when named (`tests/unit/CMakeLists.txt`). `ctest -L cilogg_unit`
+runs all six. Before #240 the unit
 tests were the single entry `cilogg_tests`, and no entry has that name now. A script that selects
 tests by name or label should pass `--no-tests=error` (CMake 3.17 or newer), so that a selection
 matching nothing fails instead of passing.
@@ -213,6 +214,11 @@ Other useful options:
 - `-DKLOGG_USE_MIMALLOC=OFF` to disable mimalloc where applicable
 - `-DKLOGG_USE_LTO=OFF` to disable link-time optimization
 - `-DKLOGG_GENERIC_CPU=ON` for more conservative CPU targeting
+- `-DCILOGG_GITHUB_OAUTH_CLIENT_ID=<id>` to use another GitHub OAuth App for Sign in with GitHub
+  (#339). Its client secret is read at configure time from the environment variable
+  `CILOGG_GITHUB_OAUTH_SECRET` (CI sets it from the Actions secret of the same name) and is never
+  committed, cached or printed. A build without it hides *Sign in with GitHub*; GitHub plugin
+  repositories still work with a personal access token or the Git Credential Manager.
 
 ## Linux and macOS Notes
 

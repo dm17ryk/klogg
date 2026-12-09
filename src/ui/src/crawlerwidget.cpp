@@ -873,10 +873,14 @@ void CrawlerWidget::setTerminalView( QWidget* view )
         replaceWidget( at, view );
         logMainView_->setParent( view );
         logMainView_->hide();
+        // A parked log view hands focus to the terminal that took its place: code that focuses
+        // the log (first load, Escape, window activation) must not take keys from an armed screen.
+        logMainView_->setFocusProxy( view );
         view->show();
     }
     else {
         const auto at = indexOf( previous );
+        logMainView_->setFocusProxy( nullptr );
         logMainView_->setParent( nullptr );
         replaceWidget( at, logMainView_ );
         logMainView_->show();
@@ -1422,7 +1426,11 @@ void CrawlerWidget::loadingFinishedHandler( LoadingStatus status )
         for ( const auto& m : savedMarkedLines_ ) {
             logFilteredData_->addMark( m );
         }
-        logMainView_->setFocus();
+        // Only the shown tab takes the keys: a file that finishes loading in a background tab
+        // must not move focus away from what the user is typing into (an armed terminal included).
+        if ( !isHidden() ) {
+            logMainView_->setFocus();
+        }
     }
 
     loadingInProgress_ = false;

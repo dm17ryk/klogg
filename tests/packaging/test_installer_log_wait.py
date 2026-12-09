@@ -68,6 +68,15 @@ class InstallerLogWaitTest(unittest.TestCase):
         text = run_pwsh(f"@{{ text = Read-LogText '{self.log}' }} | ConvertTo-Json -Compress")
         self.assertEqual(text["text"], "a started b\n")
 
+    def test_an_offset_past_a_shorter_later_read_gives_empty_text(self):
+        # #348: an earlier read of the log can be longer than a later one; slicing the later read
+        # at the earlier length must give '' instead of throwing ArgumentOutOfRange.
+        result = run_pwsh(
+            "@{ inside = Get-LogTextSince 'abc started d' 4; at = Get-LogTextSince 'abc' 3; "
+            "past = Get-LogTextSince 'abc' 10; negative = Get-LogTextSince 'abc' -1 } "
+            "| ConvertTo-Json -Compress")
+        self.assertEqual(result, {"inside": "started d", "at": "", "past": "", "negative": "abc"})
+
     def test_a_late_first_start_is_watched_for_the_full_window(self):
         # The first start comes 1 s into the watch, a start fails 1 s after it; with a 2 s window
         # the watch lasts until at least 3 s and sees the failure.

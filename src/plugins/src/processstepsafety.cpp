@@ -467,4 +467,28 @@ bool resolvedParsesOwnArguments( const QString& resolvedPath )
 #endif
 }
 
+qsizetype codePointCount( const QString& text )
+{
+    // A surrogate pair is one code point, as the schema's maxLength counts; a lone surrogate is
+    // one too.
+    qsizetype count = 0;
+    for ( qsizetype index = 0; index < text.size(); ++index ) {
+        if ( text.at( index ).isHighSurrogate() && index + 1 < text.size()
+             && text.at( index + 1 ).isLowSurrogate() ) {
+            ++index;
+        }
+        ++count;
+    }
+    return count;
+}
+
+bool validOutputTabName( const QString& name )
+{
+    if ( name.isEmpty() ) {
+        return true;
+    }
+    return !name.trimmed().isEmpty() && codePointCount( name ) <= MaxOutputTabNameChars
+           && !holdsControlCharacter( name );
+}
+
 } // namespace cilogg::plugins::processstep

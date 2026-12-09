@@ -135,12 +135,14 @@ never through a shell (unless the program is one), with its arguments as a list:
 {"kind": "process", "program": "C:/Tools/notify.exe", "arguments": ["${port}", "got ${1}"],
  "working_directory": "", "wait": true, "timeout_ms": 30000, "capture": true,
  "capture_stderr": false, "filter": {"pattern": "^OK (\\d+)", "invert": false,
- "case_insensitive": false, "group": "1"}, "stop_on_failure": false, "delay_ms": 0}
+ "case_insensitive": false, "group": "1"}, "stop_on_failure": false,
+ "output_tab": "Process output", "output_marker": false, "delay_ms": 0}
 ```
 
 - In each argument, `${line}` (the matched line), `${match}` (the matched text; for a hex match, the matched bytes as Latin-1 text), `${1}`.. and
   named captures, `${port}` (the tab's port or source), `${tab}` (the tab's capture file name) and
-  `${timestamp}` (local time, ISO 8601) are replaced. Each argument stays one argument, spaces
+  `${timestamp}` (local time, ISO 8601) are replaced, and after a process step that waits its
+  `${output}` and `${exit_code}` (below). Each argument stays one argument, spaces
   included. A placeholder with no value runs nothing. Edit Response takes one argument per line;
   arguments that form cannot show (an empty one, or one with a line break, from a file or
   Commander) are shown quoted and read only, with a note, and kept exactly as they are when the
@@ -191,9 +193,9 @@ never through a shell (unless the program is one), with its arguments as a list:
   response's form and the pack edit prompt read a process step with the same reader as the
   actions file, so a step means the same in each. A property it does not know (in the step or in
   its `filter`) or one of the wrong type is an error that names it, and nothing is saved or
-  approved: a string where `true`/`false` belongs (`"wait": "false"`), a `timeout_ms` that is not
-  a whole number from 0 (`"abc"`, `"5000"`), arguments that are not all strings (`["a", 5]`), a
-  program that is not text. Write `5000`, not `"5000"`. Only the actions file is lenient, as
+  approved: a string where `true`/`false` belongs (`"wait": "false"`, `"output_marker": "yes"`), a
+  `timeout_ms` that is not a whole number from 0 (`"abc"`, `"5000"`), arguments that are not all
+  strings (`["a", 5]`), a program that is not text, an `output_tab` that is not a tab name. Write `5000`, not `"5000"`. Only the actions file is lenient, as
   above: it keeps such a step as written, with a warning. **Edit as JSON…** opens whatever the
   form holds, a refused step included, so the step can be fixed there; **Apply** checks the text,
   and **OK** checks the form.
@@ -232,14 +234,86 @@ never through a shell (unless the program is one), with its arguments as a list:
   timeout is a failure: it is logged (debug log and the diagnostic activity journal,
   `process_failed`) and ends the run only with **Stop on failure** (`stop_on_failure`).
 - **Capture output** (`capture`, stdout; `capture_stderr` adds stderr): the lines the **Filter**
-  keeps go to the debug log at DEBUG level, each cut to 200 characters, as they come. An empty
-  pattern keeps every line; `invert` keeps the lines it does not match; `group` (a number from 0
-  or a name) keeps only that capture group's text. Without capture the output is discarded. A run
-  holds the last 1000 kept lines of each step; the earlier ones are counted. The diagnostic
-  activity journal gets one entry per step when it ends (`process_exited` / `process_failed`):
-  the kept and dropped line counts (`keptLines`, `droppedLines`), the exit code and the last 5
-  kept lines, each cut to 200 characters (`lastLines`), so a chatty program does not push the
-  crash-diagnostics history out of the journal.
+  keeps go to the **Responses log** as they come (below). An empty pattern keeps every line;
+  `invert` keeps the lines it does not match; `group` (a number from 0 or a name) keeps only that
+  capture group's text. Without capture the output is discarded. A run holds the last 1000 kept
+  lines of each step; the earlier ones are counted. The diagnostic activity journal gets one
+  entry per step when it ends (`process_exited` / `process_failed`): the kept and dropped line
+  counts (`keptLines`, `droppedLines`), the exit code and the last 5 kept lines, each cut to 200
+  characters (`lastLines`), so a chatty program does not push the crash-diagnostics history out
+  of the journal.
+- **Responses log.** The Responses window shows, under the responses, what automatic responses
+  did as it happens: each run (fired, skipped while its program still runs, not run and why),
+  each step (a send, a program started, its exit code and its kept and dropped line counts, a
+  failure and whether the run stops) and every output line a step kept. It keeps the last 5000
+  entries in memory (an entry is one line, cut to 1000 characters) and is not saved; **Clear**
+  empties it. Each entry also goes to the debug log: an output line at DEBUG level, the rest at
+  INFO.
+- **Where the kept lines also go** (only while the output is captured; Edit Response: **Kept
+  output**):
+  - **Output tab** (`output_tab`): the name of a CILogg tab the kept lines are written to; empty
+    (the default) for none. Edit Response offers no tab, the **"Process output"** tab (the name
+    `Process output`) or a **named tab** (at most 100 characters, not only spaces, no control or
+    invisible format character). The tab is a file CILogg writes and follows, as a COM capture
+    is: `<name>_<date>_<time>.log` (characters a file name may not hold become `_`), made on the
+    first write to that name from a capture file in a run of CILogg, in the folder of the capture
+    file of the tab whose line fired; the window that shows that tab opens it. Every step that
+    names the same tab (any letter case) from the same capture file writes to the same file: each
+    program's lines come between a line saying which response and step started it and a line with
+    how it ended. Each capture file gets its own: two boards writing to "Process output" get a
+    file each, beside their own captures, and a reconnect, which starts a new capture file, starts
+    a new tab file too. CILogg follows at most 64 such files at once (past that, the one written
+    to longest ago gets a new file on its next write), and a file that was deleted is made again
+    on the next write. The tabs CILogg opened for them are bounded the same way: when CILogg stops
+    following a file (past the 64, or because it was deleted), it closes the tab it opened of it,
+    unless that tab is the one its pane shows (in any pane of the window, active or not), which
+    stays open and stops following; a tab you
+    opened yourself is left as it is, and a file that is open already is shown in its tab, never
+    opened twice. CILogg also never keeps more than 64 tabs it opened this way: opening one more
+    closes (or stops following) the one it opened longest ago. Lines are written in
+    batches about every 100 ms. Closing the tab does not stop the writes; open the file again to
+    see them. A write that fails (a full disk, a quota, a file that cannot be opened) is not
+    shown as written: it is logged as a warning in the debug log and once in the Responses log
+    (naming the tab and the file) until the file can be written again, which the Responses log
+    also says. Its lines are kept, the last 5000 of them, and written again every 2 seconds and
+    with each later write to the tab; when lines were dropped past those 5000, the file gets one
+    line saying how many. Past the 64, when no tab is idle, a tab whose file cannot be written is
+    forgotten, with the lines it kept, so the bound holds.
+  - **Marker** (`output_marker`): the kept lines are added to the tab whose line fired, as
+    markers (lines of the capture file, as `add_comment` adds them), each after
+    `[<response name> step <n>] `. After a program that is waited for, they come in one block
+    when it ends: its kept lines and how it ended, or when there are more than 20 lines or more
+    than 2000 characters, a summary (how it ended, the line count) with the last 5 lines. After
+    one that is not waited for, its first 20 lines come as they arrive, then how it ended (and how
+    many lines were not shown). Each marker line is cut to 500 characters.
+- **`${output}` and `${exit_code}`.** The steps after a process step that **waits** can use its
+  `${output}` (its kept lines joined with a line break; past 8192 characters only the last ones,
+  from the first whole line among them, so a program's command line stays within the 32767
+  characters Windows allows) and its `${exit_code}` (the code it exited with; `-1` when
+  it was refused, did not start, timed out or crashed). Several `${output}` arguments can still
+  add up to more than Windows allows: a program whose command line, counted with room for its
+  quoting (each argument twice its length plus 2, plus the program and the spaces), would pass
+  32000 characters is not started. That step fails as a refused program does (its `${exit_code}`
+  is `-1`, and the run stops only with **Stop on failure**), on every platform, so a response
+  behaves the same everywhere. They work in a later program's arguments
+  (each still one argument; cmd.exe and batch files still take no placeholder, and the program
+  and the working directory none at all), in an inline step's payload, and in a saved action
+  step's parameter bindings (`${output}` in a capture or expression binding); they never become
+  parameters by themselves. A step gets them from the nearest process step before it, and only
+  when that step waits: after a step that does not wait (or before any process step) they are
+  unknown placeholders, as any other, so a program argument with one refuses the whole response
+  and an inline payload sends it as written. With **Stop on failure** off, the steps after a
+  failed program still run and see its `${exit_code}`. A named capture called `output` or
+  `exit_code` keeps its own value, as named captures do over the other built-in placeholders.
+  When the response fires, a step after a waiting step is only checked for placeholders without
+  a value (one refuses the whole response); it is resolved with the real values when its turn
+  comes, and an expression binding that uses `${output}` or `${exit_code}` (or a parameter that
+  does) is evaluated only then, so `int(${output})` works after a program that prints a number.
+  Every other expression binding is evaluated when the response fires, so one that cannot
+  evaluate (say `int(${1})` with a capture that is not a number) refuses the whole response
+  before any program starts. That includes one whose `${output}` or `${exit_code}` is a named
+  capture of the match: its value is known then, so `int(${output})` with a capture `output`
+  of `abc` refuses the whole response before anything is sent or started.
 - The program belongs to the tab: a new match never kills it, and turning automatic responses off
   (or a new connection, or a pack change) stops only the run's further steps, not the program.
   Closing the tab ends it. **Skip if still running** (`response.skip_if_running`) makes a match
