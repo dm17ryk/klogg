@@ -159,10 +159,11 @@ class HsRegularExpression {
     bool isValid() const;
     QString errorString() const;
 
-    MatcherVariant createMatcher() const;
-
-  private:
+    // True when the Hyperscan database and scratch were built. isValid() only says the
+    // patterns are valid; without a database every pattern is matched by Qt.
     bool isHsValid() const;
+
+    MatcherVariant createMatcher() const;
 
   private:
     HsDatabase database_;
@@ -212,6 +213,11 @@ class HsRegularExpression {
     QString errorString() const
     {
         return errorString_;
+    }
+
+    bool isHsValid() const
+    {
+        return false;
     }
 
     MatcherVariant createMatcher() const

@@ -392,6 +392,7 @@ class MainWindow : public QMainWindow,
     void createAiAsk();
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
+    CommanderResult commanderFormats( const CommanderRequest& request );
     // Semantic search with local embeddings (#351), mainwindowaiembed.cpp.
     CommanderResult commanderAiIndex( const CommanderRequest& request );
     CommanderResult commanderAiSimilar( const CommanderRequest& request );

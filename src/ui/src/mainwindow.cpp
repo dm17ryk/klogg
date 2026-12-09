@@ -857,6 +857,11 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::AiIndex:
     case CommanderAction::AiSimilar:
         return commanderAi( request );
+    case CommanderAction::ListFormats:
+    case CommanderAction::GetFormat:
+    case CommanderAction::ValidateFormat:
+    case CommanderAction::PutFormat:
+        return commanderFormats( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
                    ? commanderSuccess()

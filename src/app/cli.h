@@ -490,6 +490,14 @@ private:
             "127.0.0.1 (default ports and the configured address) with the models they serve, and "
             "recommends models for this PC. The first call starts a detection; repeat until state "
             "is done. refresh true starts a new one.\n"
+            "  list_formats [--analysis-json <json> | --json-file <request.json>]\n"
+            "    Format profiles (latest revision of each): id, revision, name, parser, source.\n"
+            "  get_format [--analysis-json <json> | --json-file <request.json>]  (id, revision?)\n"
+            "  validate_format [--analysis-json <json> | --json-file <request.json>]  (format: a "
+            "profile; checks it and its sample lines without storing it)\n"
+            "  put_format [--analysis-json <json> | --json-file <request.json>]  (format, "
+            "expectedRevision? to update; a new revision is stored, a stale one is "
+            "revision_conflict)\n"
             "  start_comm [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  play_comm  [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  pause_comm [--tab-id <id> | --window-index <n> --tab-index <n>] [--wait "
@@ -2456,14 +2464,18 @@ private:
         case CommanderAction::AiCancel:
         case CommanderAction::AiDetectLocal:
         case CommanderAction::AiSearch:
+        case CommanderAction::ListFormats:
+        case CommanderAction::GetFormat:
+        case CommanderAction::ValidateFormat:
+        case CommanderAction::PutFormat:
         case CommanderAction::AiIndex:
         case CommanderAction::AiSimilar: {
-            // ai_history takes no JSON for the whole list, ai_detect_local none for a first run,
-            // ai_index none for the status (of the selected tab).
+            // ai_history and list_formats take no JSON for the whole list, ai_detect_local none for
+            // a first run, ai_index none for the status (of the selected tab).
             const bool noJson = !parser.isSet( "analysis-json" ) && !parser.isSet( jsonFileOption );
             if ( noJson
-                 && ( *action == CommanderAction::AiHistory
-                      || *action == CommanderAction::AiDetectLocal ) ) {
+                 && ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal
+                      || *action == CommanderAction::ListFormats ) ) {
                 break;
             }
             if ( noJson && *action == CommanderAction::AiIndex ) {
