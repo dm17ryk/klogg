@@ -297,7 +297,11 @@ QJsonArray windowMenus( const QJsonObject& manifest )
     if ( !status.isEmpty() ) {
         QJsonArray items;
         for ( const auto& item : status ) {
-            items.append( asEntry( item.toObject() ) );
+            // A status item has no `enabled` (docs/plugin-sdk-advanced.md 30): a declared one is
+            // dropped here so the button, dispatch and trigger_plugin_menu all ignore it.
+            auto entry = asEntry( item.toObject() );
+            entry.remove( "enabled" );
+            items.append( entry );
         }
         menus.append( QJsonObject{
             { "id", statusMenuId() }, { "location", "status" }, { "items", items } } );

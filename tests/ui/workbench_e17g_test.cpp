@@ -75,7 +75,9 @@ QJsonObject e17gManifest( const QString& executable )
         { "status_items",
           QJsonArray{ item( "board", { { "text", "No board" }, { "align", "right" },
                                        { "event", true }, { "tooltip", "Board" },
-                                       { "tooltip_provider", true } } ),
+                                       { "tooltip_provider", true },
+                                       // Ignored for status items: clicks still dispatch.
+                                       { "enabled", false } } ),
                       item( "count", { { "text", "0 lines" } } ),
                       // No text and an icon that cannot be shown: the button shows its title.
                       item( "blank", { { "icon", "image:none" }, { "tooltip", "<b>not bold</b>" } } ) } } };
@@ -296,6 +298,11 @@ TEST_CASE( "E17g get_plugin_menus and trigger_plugin_menu reach toolbars and sta
     const auto label = fixture.run( trigger );
     REQUIRE_FALSE( label.ok() );
     REQUIRE( label.message.contains( "does nothing" ) );
+    // `board` declares enabled: false, which status items ignore.
+    trigger.pluginArguments = { { "menuId", "status/items" }, { "itemId", "board" } };
+    REQUIRE( fixture.run( trigger ).ok() );
+    REQUIRE( waitFor( [ & ] { return commands( fixture.folder ).size() == 2; } ) );
+    REQUIRE( commands( fixture.folder ).back().value( "origin" ) == "status" );
     trigger.pluginArguments = { { "menuId", "toolbar/device" }, { "itemId", "mode" } };
     REQUIRE_FALSE( fixture.run( trigger ).ok() );
 }
@@ -329,4 +336,64 @@ TEST_CASE( "E17g hidden locations remove toolbars and status items; the toolbar 
                  .ok() );
     REQUIRE( waitFor( [ & ] { return fixture.toolbar() != nullptr; } ) );
     REQUIRE( fixture.window->toolBarArea( fixture.toolbar() ) == Qt::LeftToolBarArea );
+}
+
+TEST_CASE( "E17g a reinstall that changes only a toolbar shortcut rebinds it", "[ui][workbench][E17]" )
+{
+    PluginMenuRegistry::instance().forgetPlugin( PluginId );
+    QTemporaryDir temp;
+    const auto source = QDir( temp.path() ).filePath( "source/" + PluginId );
+    REQUIRE( QDir().mkpath( source ) );
+    const auto executable = QFileInfo( QString::fromUtf8( PLUGIN_FIXTURE_PATH ) ).fileName();
+    REQUIRE( QFile::copy( QString::fromUtf8( PLUGIN_FIXTURE_PATH ),
+                          QDir( source ).filePath( executable ) ) );
+    const auto writeManifest = [ & ]( const QString& shortcut ) {
+        auto manifest = e17gManifest( executable );
+        auto toolbars = manifest.value( "toolbars" ).toArray();
+        auto toolbar = toolbars.first().toObject();
+        auto items = toolbar.value( "items" ).toArray();
+        auto rename = items.first().toObject();
+        rename.insert( "shortcut", shortcut );
+        items.replace( 0, rename );
+        toolbar.insert( "items", items );
+        toolbars.replace( 0, toolbar );
+        manifest.insert( "toolbars", toolbars );
+        QFile file( QDir( source ).filePath( "plugin.json" ) );
+        return file.open( QIODevice::WriteOnly ) && file.write( QJsonDocument( manifest ).toJson() ) > 0;
+    };
+    const auto shipped = QDir( temp.path() ).filePath( "shipped" );
+    REQUIRE( QDir().mkpath( shipped ) );
+    PluginManager manager( QDir( temp.path() ).filePath( "data" ), shipped );
+    const auto install = [ & ] {
+        const auto started = manager.manage( "install", PluginId, { { "path", source } } );
+        REQUIRE( started.ok() );
+        const auto job = started.payload.value( "jobId" ).toString();
+        REQUIRE( waitFor( [ & ] { return manager.job( job ).payload.value( "state" ) == "completed"; },
+                          10000 ) );
+    };
+    REQUIRE( writeManifest( "Ctrl+Alt+Shift+F9" ) );
+    install();
+    REQUIRE( manager.manage( "enable", PluginId, {} ).ok() );
+
+    auto session = std::make_shared<Session>();
+    MainWindow window( WindowSession{ session, "PluginSdkE17gReinstall", 0 } );
+    window.setPluginManager( manager, []( const CommanderRequest& ) { return CommanderResult{}; } );
+    window.show();
+    const auto shortcut = [ & ] {
+        return window.findChild<QShortcut*>( "pluginShortcut_plugin_" + PluginId
+                                             + "_toolbar_device_rename" );
+    };
+    REQUIRE( waitFor( [ & ] {
+        return shortcut() && shortcut()->key() == QKeySequence( "Ctrl+Alt+Shift+F9" );
+    } ) );
+
+    // The same version again with only the toolbar shortcut changed: the window binds the new
+    // key and drops the old one.
+    REQUIRE( writeManifest( "Ctrl+Alt+Shift+F10" ) );
+    install();
+    REQUIRE( waitFor( [ & ] {
+        return shortcut() && shortcut()->key() == QKeySequence( "Ctrl+Alt+Shift+F10" );
+    } ) );
+    Q_EMIT window.windowClosed();
+    QCoreApplication::processEvents();
 }

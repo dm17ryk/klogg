@@ -279,6 +279,16 @@ TEST_CASE( "E17g toolbars and status items become window menus", "[plugins][E17]
     REQUIRE( findMenuEntry( status, "board" ).value( "align" ) == "right" );
     // A status item that does nothing when clicked is a label.
     REQUIRE( menuEntryKind( findMenuEntry( status, "count" ) ) == "label" );
+    // A status item has no `enabled`: a declared one is dropped, so a click still dispatches.
+    auto disabled = manifest;
+    auto items = disabled.value( "status_items" ).toArray();
+    for ( auto&& value : items ) {
+        auto item = value.toObject();
+        item.insert( "enabled", false );
+        value = item;
+    }
+    disabled.insert( "status_items", items );
+    REQUIRE_FALSE( findMenuEntry( findMenu( disabled, "status/items" ), "board" ).contains( "enabled" ) );
     // Declared menus are found as before; no status menu without status items.
     REQUIRE( findMenu( manifest, "modes" ).value( "location" ) == "toolbar" );
     auto plain = manifest;

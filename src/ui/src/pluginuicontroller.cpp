@@ -575,6 +575,9 @@ void PluginUiController::refreshActions()
                 { "views", QJsonArray::fromVariantList( p.value( "views" ).toList() ) },
                 // E17b: declared menus and the locations the user hides.
                 { "menus", QJsonArray::fromVariantList( p.value( "menus" ).toList() ) },
+                // E17g: toolbar items carry shortcuts too, and status items join the window menus.
+                { "toolbars", QJsonArray::fromVariantList( p.value( "toolbars" ).toList() ) },
+                { "status_items", QJsonArray::fromVariantList( p.value( "status_items" ).toList() ) },
                 { "hidden", QJsonArray::fromStringList(
                                 p.value( "hiddenMenuLocations" ).toStringList() ) },
                 { "icons", iconFiles( p ) },
