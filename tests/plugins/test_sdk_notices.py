@@ -124,6 +124,27 @@ class NoticesSdk(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.plugin.file_dialog("folder")
 
+    def test_ids_over_the_host_limit_are_refused_before_sending(self):
+        with self.assertRaises(ValueError):
+            self.plugin.show_notification("Build", notification_id="n" * 129)
+        with self.assertRaises(ValueError):
+            self.plugin.file_dialog(request_id="r" * 129)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.plugin.notifications, {})
+        self.assertEqual(self.plugin.file_dialogs, {})
+        self.assertIsNotNone(self.plugin.show_notification("Build", notification_id="n" * 128))
+
+    def test_file_dialog_id_still_open_is_refused_locally(self):
+        first = self.plugin.file_dialog("open", request_id="pick")
+        with self.assertRaises(ValueError):
+            self.plugin.file_dialog("save", request_id="pick")
+        self.assertEqual(len(self.sent), 1)  # the second request never reached the host
+        self.answer("ui/file_dialog_result", {"request_id": "pick", "paths": ["C:/a.log"],
+                                              "cancelled": False})
+        self.assertEqual(first.wait(1)["paths"], ["C:/a.log"])
+        again = self.plugin.file_dialog("open", request_id="pick")  # answered: the id is free
+        self.assertIsNot(again, first)
+
     def test_older_host_gets_none_of_it(self):
         self.plugin.host_features = ["views"]
         self.plugin.host_feature_versions = {"views": 1}

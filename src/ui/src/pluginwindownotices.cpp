@@ -56,7 +56,8 @@ struct PluginWindowNotices::Notification {
     QString pluginId;
     QString id;
     QPointer<QFrame> frame;
-    QTimer timer;
+    // A child of the frame, so it is deleted later with it, never inside its own timeout.
+    QPointer<QTimer> timer;
     int pausedMs = 0; // the countdown left while the pointer is over the notification
 };
 
@@ -186,15 +187,17 @@ void PluginWindowNotices::showNotification( const QString& pluginId, const QJson
     notification->pluginId = pluginId;
     notification->id = id;
     notification->frame = frame;
-    notification->timer.setSingleShot( true );
-    connect( &notification->timer, &QTimer::timeout, this, [ this, key ] {
-        // Finishing destroys this timer: do it outside the timer's own timeout slot.
-        QTimer::singleShot( 0, this, [ this, key ] { finishNotification( key, "timed_out", true ); } );
-    } );
+    auto* timer = new QTimer( frame );
+    timer->setSingleShot( true );
+    notification->timer = timer;
+    // Finishing stops this timer and deletes it later with the frame, so the timeout finishes at
+    // once: a replacement under the same key has its own timer and can never be hit by this one.
+    connect( timer, &QTimer::timeout, this,
+             [ this, key ] { finishNotification( key, "timed_out", true ); } );
     const auto timeoutMs = params.value( "timeout_ms" ).toVariant().toLongLong();
     if ( timeoutMs > 0 ) {
         // timeScale_ multiplies like the message box countdowns: 0.01 in tests makes 1 s 10 ms.
-        notification->timer.start( std::max(
+        timer->start( std::max(
             1, static_cast<int>( std::lround( static_cast<double>( timeoutMs ) * timeScale_ ) ) ) );
     }
     frame->installEventFilter( this );
@@ -236,7 +239,9 @@ void PluginWindowNotices::finishNotification( const QString& key, const QString&
     }
     auto notification = std::move( *it );
     notifications_.erase( it );
-    notification->timer.stop();
+    if ( notification->timer ) {
+        notification->timer->stop();
+    }
     if ( answer && manager_ ) {
         manager_->finishNotification( notification->pluginId, notification->id, action );
     }
@@ -439,12 +444,15 @@ bool PluginWindowNotices::eventFilter( QObject* watched, QEvent* event )
             if ( notification->frame != watched ) {
                 continue;
             }
-            if ( event->type() == QEvent::Enter && moved && notification->timer.isActive() ) {
-                notification->pausedMs = std::max( 1, notification->timer.remainingTime() );
-                notification->timer.stop();
+            if ( !notification->timer ) {
+                continue;
+            }
+            if ( event->type() == QEvent::Enter && moved && notification->timer->isActive() ) {
+                notification->pausedMs = std::max( 1, notification->timer->remainingTime() );
+                notification->timer->stop();
             }
             else if ( event->type() == QEvent::Leave && notification->pausedMs > 0 ) {
-                notification->timer.start( notification->pausedMs );
+                notification->timer->start( notification->pausedMs );
                 notification->pausedMs = 0;
             }
         }

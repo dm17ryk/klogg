@@ -241,6 +241,26 @@ TEST_CASE( "E17g2 a pointer moved onto a notification holds its countdown",
     REQUIRE( result == QJsonObject{ { "notification_id", "h1" }, { "action", "timed_out" } } );
 }
 
+TEST_CASE( "E17g2 the countdown of a replaced notification never closes its replacement",
+           "[ui][workbench][E17]" )
+{
+    Window fixture;
+    fixture.host->setTimeScale( 0.01 );
+    QCursor::setPos( fixture.window.mapToGlobal( QPoint( 5, 5 ) ) );
+    fixture.send( "ui/notify", notification( "p1", { { "timeout_ms", 30000 } } ) );
+    REQUIRE( waitFor( [ & ] { return fixture.notification( "p1" ); } ) );
+    auto* first = fixture.notification( "p1" );
+    // Replaced by a persistent one before its 300 ms run out.
+    fixture.send( "ui/notify", notification( "p1", { { "timeout_ms", 0 }, { "text", "Stays" } } ) );
+    REQUIRE( waitFor( [ & ] {
+        auto* shown = fixture.notification( "p1" );
+        return shown && shown != first;
+    } ) );
+    QTest::qWait( 900 ); // three times the first countdown
+    REQUIRE( fixture.received( "ui/notification_result" ).isEmpty() );
+    REQUIRE( fixture.notification( "p1" ) );
+}
+
 TEST_CASE( "E17g2 clipboard text reaches the system clipboard", "[ui][workbench][E17]" )
 {
     Window fixture;

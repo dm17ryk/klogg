@@ -2202,6 +2202,13 @@ void PluginManager::handleNotice( const QString& pluginId, const QString& method
     if ( params.contains( "window_id" ) && !params.value( "window_id" ).isString() ) {
         LOG_WARNING << "Plugin " << method.toStdString()
                     << " with an invalid window_id plugin=" << pluginId.toStdString();
+        // A request with an id the plugin can match is answered, so its handle never waits.
+        const auto dialog = method == "ui/file_dialog";
+        const auto id
+            = params.value( dialog ? "request_id" : "notification_id" ).toString();
+        if ( ( dialog || method == "ui/notify" ) && !id.isEmpty() ) {
+            rejectNotice( pluginId, dialog, id, "window_id must be a string." );
+        }
         return;
     }
     if ( method == "ui/clipboard" ) {
@@ -2239,25 +2246,44 @@ void PluginManager::handleNotice( const QString& pluginId, const QString& method
 void PluginManager::showNotification( const QString& pluginId, const QJsonObject& params )
 {
     const auto id = params.value( "notification_id" ).toString();
-    if ( id.isEmpty() || id.size() > MaxNoticeIdChars ) {
+    if ( id.isEmpty() ) {
         LOG_WARNING << "Plugin notification without a valid notification_id plugin="
                     << pluginId.toStdString();
         return;
     }
-    QJsonObject notification;
-    const auto error = checkNotification( params, &notification );
-    if ( !error.isEmpty() ) {
-        rejectNotice( pluginId, false, id, error );
+    if ( id.size() > MaxNoticeIdChars ) {
+        rejectNotice( pluginId, false, id,
+                      QStringLiteral( "A notification_id is at most %1 characters." )
+                          .arg( MaxNoticeIdChars ) );
         return;
     }
     // The same id replaces the shown notification in its window.
     const auto open = findNotice( pluginId, false, id );
+    // A refused replacement also ends the shown notification: the refusal is the id's one answer,
+    // so a notification left on screen could never answer its actions.
+    const auto refuse = [ & ]( const QString& error ) {
+        if ( open != notices_.end() ) {
+            const auto shownWindow = open->windowId;
+            notices_.erase( open );
+            Q_EMIT viewRequest( pluginId, "ui/close_notification",
+                                { { "notification_id", id },
+                                  { "window_id", shownWindow },
+                                  { "silent", true } } );
+        }
+        rejectNotice( pluginId, false, id, error );
+    };
+    QJsonObject notification;
+    const auto error = checkNotification( params, &notification );
+    if ( !error.isEmpty() ) {
+        refuse( error );
+        return;
+    }
     const auto requested = params.value( "window_id" ).toString();
     const auto windowId = open != notices_.end() && requested.isEmpty()
                               ? open->windowId
                               : resolveWindow( requested );
     if ( windowId.isEmpty() ) {
-        rejectNotice( pluginId, false, id, "No CILogg window can show the notification." );
+        refuse( "No CILogg window can show the notification." );
         return;
     }
     if ( !clock_.isValid() ) {
@@ -2269,10 +2295,9 @@ void PluginManager::showNotification( const QString& pluginId, const QJsonObject
         shown.pop_front();
     }
     if ( static_cast<int>( shown.size() ) >= notificationRateCount_ ) {
-        rejectNotice( pluginId, false, id,
-                      QStringLiteral( "Notification rate limit: at most %1 per %2 ms." )
-                          .arg( notificationRateCount_ )
-                          .arg( notificationRateWindowMs_ ) );
+        refuse( QStringLiteral( "Notification rate limit: at most %1 per %2 ms." )
+                    .arg( notificationRateCount_ )
+                    .arg( notificationRateWindowMs_ ) );
         return;
     }
     shown.push_back( now );
@@ -2314,9 +2339,15 @@ void PluginManager::showNotification( const QString& pluginId, const QJsonObject
 void PluginManager::openFileDialog( const QString& pluginId, const QJsonObject& params )
 {
     const auto id = params.value( "request_id" ).toString();
-    if ( id.isEmpty() || id.size() > MaxNoticeIdChars ) {
+    if ( id.isEmpty() ) {
         LOG_WARNING << "Plugin file dialog without a valid request_id plugin="
                     << pluginId.toStdString();
+        return;
+    }
+    if ( id.size() > MaxNoticeIdChars ) {
+        rejectNotice( pluginId, true, id,
+                      QStringLiteral( "A request_id is at most %1 characters." )
+                          .arg( MaxNoticeIdChars ) );
         return;
     }
     QJsonObject dialog;

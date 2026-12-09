@@ -297,6 +297,60 @@ TEST_CASE( "E17g2 replaced and moved notifications keep the window limit and its
     fixture.send( "ui/clipboard", { { "text", "still here" } } );
 }
 
+TEST_CASE( "E17g2 a refused replacement also closes the shown notification", "[plugins][E17]" )
+{
+    Notices fixture;
+    fixture.manager->setNotificationRateLimit( 3, 60000 );
+    const auto closes = [ & ] { return fixture.shown( "ui/close_notification" ); };
+    // A replacement that fails a check answers the id once, with the error, and closes it.
+    fixture.send( "ui/notify", notification( "s", { { "window_id", "w1" } } ) );
+    fixture.send( "ui/notify", notification( "s", { { "tone", "purple" } } ) );
+    auto result = fixture.lastReceived( "ui/notification_result", 1 );
+    REQUIRE( result[ "notification_id" ] == "s" );
+    REQUIRE( result[ "action" ] == "" );
+    REQUIRE_FALSE( result[ "error" ].toString().isEmpty() );
+    REQUIRE( closes().size() == 1 );
+    REQUIRE( closes().last() == QJsonObject{ { "notification_id", "s" },
+                                             { "window_id", "w1" },
+                                             { "silent", true } } );
+
+    // So does a replacement over the rate limit; the closed one can no longer answer.
+    fixture.send( "ui/notify", notification( "r", { { "window_id", "w2" } } ) );
+    fixture.send( "ui/notify", notification( "r", { { "text", "Again" } } ) );
+    fixture.send( "ui/notify", notification( "r", { { "text", "Too often" } } ) );
+    result = fixture.lastReceived( "ui/notification_result", 2 );
+    REQUIRE( result[ "notification_id" ] == "r" );
+    REQUIRE( result[ "error" ].toString().contains( "rate", Qt::CaseInsensitive ) );
+    REQUIRE( closes().size() == 2 );
+    REQUIRE( closes().last() == QJsonObject{ { "notification_id", "r" },
+                                             { "window_id", "w2" },
+                                             { "silent", true } } );
+    fixture.manager->finishNotification( PluginId, "r", "closed" );
+    fixture.send( "ui/clipboard", { { "text", "sync" } } );
+    REQUIRE( fixture.received( "ui/notification_result" ).size() == 2 );
+
+    // An id the plugin can match is always answered: too long, or with a window_id not a string.
+    const QString longId( 129, QLatin1Char( 'L' ) );
+    fixture.send( "ui/notify", notification( longId ) );
+    result = fixture.lastReceived( "ui/notification_result", 3 );
+    REQUIRE( result[ "notification_id" ] == longId );
+    REQUIRE( result[ "error" ].toString().contains( "at most 128" ) );
+    fixture.send( "ui/notify", notification( "w", { { "window_id", 7 } } ) );
+    result = fixture.lastReceived( "ui/notification_result", 4 );
+    REQUIRE( result[ "notification_id" ] == "w" );
+    REQUIRE( result[ "error" ].toString().contains( "window_id" ) );
+    fixture.send( "ui/file_dialog", { { "request_id", longId } } );
+    result = fixture.lastReceived( "ui/file_dialog_result", 1 );
+    REQUIRE( result[ "request_id" ] == longId );
+    REQUIRE( result[ "cancelled" ] == true );
+    fixture.send( "ui/file_dialog", { { "request_id", "d" }, { "window_id", true } } );
+    result = fixture.lastReceived( "ui/file_dialog_result", 2 );
+    REQUIRE( result[ "request_id" ] == "d" );
+    REQUIRE( result[ "error" ].toString().contains( "window_id" ) );
+    REQUIRE( fixture.shown( "ui/notify" ).size() == 3 );
+    REQUIRE( fixture.shown( "ui/file_dialog" ).isEmpty() );
+}
+
 TEST_CASE( "E17g2 the C++ SDK helpers send notifications, clipboard text and file dialogs",
            "[plugins][E17]" )
 {

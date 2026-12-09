@@ -1953,7 +1953,14 @@ uses all four in its row `notice_buttons`, which it shows only when CILogg has e
   `window_id` names another window, which moves it there. A replaced or moved notification
   counts as the newest in its window, and a move into a full window closes that window's oldest.
   The host answers each id once, so the Python SDK keeps one pending handle per id: the replaced
-  and the replacing call return the same handle.
+  and the replacing call return the same handle. A refused replacement (a failed check, no
+  window, or the rate limit) also closes the shown notification, since the refusal is that id's
+  answer. A notification sent with the id of one whose answer is already on its way to the
+  plugin is a new notification with its own answer; the Python SDK then hands the first answer
+  to the handle and drops the second, so wait for a notification's answer before reusing its id.
+- An id that is a non-empty string is always answered, also when it is longer than 128
+  characters or `window_id` is not a string (the SDKs refuse such ids before sending); a
+  request without such an id is logged and dropped.
 - A window shows at most 3 notifications:
   - they are stacked in its bottom-right corner (above the status bar), 360 pixels wide, with the
     newest at the bottom;
@@ -2013,7 +2020,9 @@ input. A box whose window closes also answers with them.
   - `suggested_name` (for `save`): a name without slashes.
 - The dialog is window-modal (`open()`), with the object name `pluginFileDialog_<plugin>_<id>`.
 - A plugin can have at most one dialog open per window, and one per `request_id`. Another request
-  is answered at once as cancelled, with an `error`.
+  is answered at once as cancelled, with an `error`; for a repeated `request_id` the open dialog
+  answers again when it closes. The Python SDK raises `ValueError` for a `request_id` that is
+  still open instead of sending it.
 - `ui/file_dialog_result` `{request_id, paths, cancelled}`:
   - `paths` are absolute, with forward slashes;
   - `cancelled` comes with no paths when the user cancels, the window closes or the host refuses

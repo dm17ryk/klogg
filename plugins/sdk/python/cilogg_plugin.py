@@ -1525,6 +1525,16 @@ def _check_id(name: str, value: Any) -> None:
         raise ValueError(f"{name} is a non-empty string, not {value!r}")
 
 
+MAX_NOTICE_ID_CHARS = 128  # notification_id and request_id (the host's limit)
+
+
+def _check_notice_id(name: str, value: Any) -> None:
+    """Checked before sending: the host cannot answer an id it refuses to read."""
+    _check_id(name, value)
+    if len(value) > MAX_NOTICE_ID_CHARS:
+        raise ValueError(f"{name} is at most {MAX_NOTICE_ID_CHARS} characters")
+
+
 def _id_list(name: str, values: Any) -> List[str]:
     """A list of ids (or paths) from a sequence of strings."""
     if isinstance(values, (str, bytes)) or not isinstance(values, collections.abc.Iterable):
@@ -3892,6 +3902,7 @@ class Plugin:
         if not self.supports("notifications"):
             return None
         identifier = notification_id or str(uuid.uuid4())
+        _check_notice_id("A notification_id", identifier)
         with self.lock:
             pending = self.notifications.get(identifier)
             replaced = pending is not None and not pending.done.is_set()
@@ -3934,14 +3945,19 @@ class Plugin:
         """Ask the user for files (host feature file_dialogs): mode open, open_many, save or
         directory; `filter` like "Logs (*.log);;All files (*)"; `directory` absolute. The dialog
         does not block CILogg; wait() on the result or pass a callback. Returns None on a host
-        without file dialogs."""
+        without file dialogs. A request_id that is still waiting for its answer raises
+        ValueError: the host would refuse it, and the open dialog keeps its own handle."""
         if mode not in FILE_DIALOG_MODES:
             raise ValueError(f"A file dialog mode is one of {', '.join(FILE_DIALOG_MODES)}")
         if not self.supports("file_dialogs"):
             return None
         identifier = request_id or str(uuid.uuid4())
+        _check_notice_id("A request_id", identifier)
         handle = FileDialog(self, identifier, callback)
         with self.lock:
+            pending = self.file_dialogs.get(identifier)
+            if pending is not None and not pending.done.is_set():
+                raise ValueError(f"The file dialog {identifier!r} is still open")
             self.file_dialogs[identifier] = handle
         params = _element("file_dialog", None, request_id=identifier, mode=mode,
                           title=title or None, filter=filter or None,
