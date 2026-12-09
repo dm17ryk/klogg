@@ -157,6 +157,79 @@ def format_parity(cli, command, artifacts: Path) -> None:
     (artifacts / "formats.json").write_text(
         json.dumps({"latest": latest, "first": first}, ensure_ascii=False, indent=2), encoding="utf-8")
     print("PASS: format profile list/get/validate/put parity through CLI and native MCP")
+    source_format_parity(cli, command, artifacts, profile_id)
+
+
+def source_format_parity(cli, command, artifacts: Path, profile_id: str) -> None:
+    """detect_format, set_source_format and get_source_format on one open file (F02b2).
+
+    The profile published by format_parity (revision 2, requiredKeys ts) is the only json
+    profile, so detection on JSON lines selects it. Detection reports; only set_source_format
+    changes the tab's choice, and both transports see the same choice.
+    """
+    directory = artifacts / "formats"
+    directory.mkdir(exist_ok=True)
+    fixture = directory / "lines.jsonl"
+    fixture.write_text("".join('{"ts":"%d"}\n' % i for i in range(20)) + "plain\n", encoding="utf-8")
+    source = "file:" + str(fixture)
+    cli("open_file", "--file", str(fixture))
+
+    def through_cli(action: str, request=None, success=True) -> dict:
+        arguments = ["--source", source]
+        if request is not None:
+            arguments += ["--analysis-json", json.dumps(request, ensure_ascii=False)]
+        return cli(action, *arguments, success=success)
+
+    def through_mcp(action: str, request=None, success=True) -> dict:
+        arguments = {"source": source}
+        if request is not None:
+            arguments["analysis_json"] = request
+        return command(action, arguments, success=success)
+
+    def both(action: str, request=None, success=True) -> dict:
+        first = through_cli(action, request, success)
+        second = through_mcp(action, request, success)
+        assert canonical(first) == canonical(second), (action, first, second)
+        return first
+
+    deadline = time.monotonic() + 30
+    while True:
+        detected = through_cli("detect_format", success=None)
+        if detected.get("reason") != "source_not_ready":
+            break
+        assert time.monotonic() < deadline, "Format fixture did not finish loading"
+        time.sleep(0.05)
+    detected = both("detect_format")
+    assert detected["outcome"] == "detected" and detected["confidence"] in ("medium", "high"), detected
+    assert detected["selected"] == {"id": profile_id, "revision": "2", "name": "Parity JSON lines"}, detected
+    assert detected["current"] is None and detected["source"]["fileName"] == fixture.name, detected
+    coverage = detected["coverage"]
+    assert coverage["consideredLines"] == 21 and coverage["stoppedBy"] == "none", coverage
+    winner = detected["candidates"][0]
+    assert winner["matched"] == 20 and winner["failedLines"] == [{"line": 21, "reason": "not_json_object"}], winner
+    bounded = both("detect_format", {"maxLines": 5})
+    assert bounded["coverage"]["consideredLines"] == 5 and bounded["coverage"]["stoppedBy"] == "max_lines", bounded
+
+    assert both("get_source_format")["format"] is None
+    chosen = through_cli("set_source_format", {"id": profile_id, "revision": "1"})
+    assert chosen["format"] == {"id": profile_id, "revision": "1", "available": True,
+                                "name": "Parity JSON lines", "latestRevision": "2"}, chosen
+    assert both("get_source_format")["format"] == chosen["format"]
+    # Detection still reports revision 2 and leaves the chosen revision 1 in place.
+    again = both("detect_format")
+    assert again["selected"]["revision"] == "2" and again["current"] == chosen["format"], again
+    assert through_mcp("get_source_format")["format"] == chosen["format"]
+    cleared = through_mcp("set_source_format", {"clear": True})
+    assert cleared["format"] is None and through_cli("get_source_format")["format"] is None, cleared
+
+    unknown = both("set_source_format", {"id": str(uuid.uuid4())}, success=False)
+    assert unknown["reason"] == "unknown_format" and unknown["fieldId"] == "id", unknown
+    invalid = both("detect_format", {"maxLines": 0}, success=False)
+    assert invalid["reason"] == "invalid_request" and invalid["fieldId"] == "maxLines", invalid
+    (artifacts / "source-format.json").write_text(
+        json.dumps({"detected": detected, "chosen": chosen}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+    print("PASS: detect/set/get_source_format parity through CLI and native MCP")
 
 
 def wait_for_commander(isolated: Path, environment: dict, host, deadline: float) -> None:

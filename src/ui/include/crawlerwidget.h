@@ -69,6 +69,7 @@
 #include "overview.h"
 #include "predefinedfilterscombobox.h"
 #include "signalmux.h"
+#include "sourceformat.h"
 #include "viewinterface.h"
 
 class InfoLine;
@@ -108,6 +109,13 @@ public:
     // True for partial selection
     bool isPartialSelection() const;
     std::optional<AnalysisRequest> analysisRequest( const QString& scope, QString* error ) const;
+    // F02b2: the format profile the user chose for this source, kept with the view context.
+    // Detection never sets it.
+    const std::optional<cilogg::logformat::SourceFormatChoice>& sourceFormat() const
+    {
+        return sourceFormat_;
+    }
+    void setSourceFormat( std::optional<cilogg::logformat::SourceFormatChoice> choice );
     CommanderRequest analysisSearchRequest( const CommanderRequest& draft ) const;
     // U15b: the search line as a Commander search request (text, options, context, limits).
     CommanderRequest currentSearchRequest() const;
@@ -467,6 +475,7 @@ private:
     LogMainView* logMainView_ = nullptr;
     QPointer<QWidget> terminalView_;
     QPointer<AbstractLogView> lastAnalysisView_;
+    std::optional<cilogg::logformat::SourceFormatChoice> sourceFormat_;
     FilteredView* filteredView_ = nullptr;
     std::unordered_map<FilteredView*, std::shared_ptr<LogFilteredData>> filteredViewsData_;
     QTabWidget* tabbedFilteredView_ = nullptr;

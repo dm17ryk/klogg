@@ -90,6 +90,7 @@ add_executable(cilogg_tests
     formatrecognition_test.cpp
     messageassembly_test.cpp
     formatoperations_test.cpp
+    sourceformat_test.cpp
     formatschema_test.cpp
     jsonschemasubset.h
     tests_main.cpp

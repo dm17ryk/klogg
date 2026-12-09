@@ -879,6 +879,7 @@ _ANALYSIS_JSON_ACTIONS = frozenset({
     "get_value_count", "export_value_counts", "apply_value_count", "open_value_count",
     "ai_ask", "ai_history", "ai_cancel", "ai_detect_local", "ai_search",
     "list_formats", "get_format", "validate_format", "put_format",
+    "detect_format", "set_source_format", "get_source_format",
 })
 _ANALYSIS_JOB_ACTIONS = frozenset({
     "get_analysis_job", "get_analysis_results", "cancel_analysis_job", "release_analysis_job",

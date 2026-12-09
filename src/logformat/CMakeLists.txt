@@ -19,6 +19,9 @@ add_library(
   # F02b: the format commands and the profile store.
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatoperations.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilestore.cpp
+  # F02b2: detection on an open source and the per-source format choice.
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/sourceformat.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/sourceformat.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

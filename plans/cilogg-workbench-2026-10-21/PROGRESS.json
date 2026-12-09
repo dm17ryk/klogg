@@ -1810,7 +1810,9 @@
         {
           "id": "F02b1",
           "status": "implemented_pending_gates",
-          "integrationState": "local",
+          "integrationState": "merged",
+          "commit": "7edfef16c1d9f3253cd7da868764a0952a5c8ab3",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/345",
           "base": "a7f7c9c1414e749026659c96855bb9d08907f325",
           "branch": "AgentK/f02b",
           "scope": "list_formats, get_format, validate_format and put_format through Commander, the CLI, the native MCP and the Python client; the application profile registry stored in format_profiles.json next to the settings file with revisions kept across restarts; schemas/cilogg-formats-v1.schema.json checked against the codec; CLI/MCP parity in the G03 analysis run",
@@ -1827,6 +1829,26 @@
           "limitations": [
             "detect_format, set_source_format and get_source_format (per-source choice) are F02b2; the GUI dock is F02d; builtin, plugin and imported sources are F02e.",
             "Duplicate JSON members are not detected (Qt's parser keeps the last one)."
+          ]
+        },
+        {
+          "id": "F02b2",
+          "status": "implemented_pending_gates",
+          "integrationState": "local",
+          "base": "7edfef16c1d9f3253cd7da868764a0952a5c8ab3",
+          "branch": "AgentK/f02b2",
+          "scope": "detect_format, set_source_format and get_source_format on one tab through Commander, the CLI, the native MCP and the Python client; the bounded detection sample read from the tab; the per-source profile choice kept in the CrawlerWidget view context; CLI/MCP parity in the G03 analysis run",
+          "rulings": [
+            "The three commands name one tab like the other tab tools (U15 source focused/tab/file, or a tab selector, else the current tab) and use the analysis JSON transport; detect_format and get_source_format also run without JSON.",
+            "detect_format only reports: no outcome, ambiguous or detected, changes the tab's chosen profile. Its arguments are integers within RecognitionPolicy's bounds, plus a 1-based firstLine.",
+            "The sample is read from the tab's LogData sized from the line index before any read: at most maxLines + 1 lines (so the line bound is reported) and at most 4 raw bytes per remaining decoded byte plus 8 per requested line, which holds for any text encoding; a line that does not fit is a max_decoded_bytes stop, first_line_exceeds_max_decoded_bytes when nothing was read.",
+            "set_source_format pins one registered revision (the latest unless named) or clears the choice; it is stored as an optional FMT member {id, revision} of the view context and restored with the session. A stored value that does not decode is no choice, never a guess.",
+            "The reported choice is null or {id, revision, available, name?, latestRevision?}; a revision no longer in the registry stays chosen with available false."
+          ],
+          "localVerification": "Scratch clang build of the logformat sources and the F02 tests: [F02] 19 cases, 5160 assertions pass (4 new sourceformat cases); clang warning checks clean on mainwindowformats.cpp, crawlerwidget.cpp, commander.cpp, mainwindow.cpp and commander_test.cpp; GCC 13.2 clean on sourceformat.cpp and its test. MSVC build, the commander/data tests and the G03 parity run pending a build slot.",
+          "limitations": [
+            "Detection runs on the GUI thread within the request's bounds; regex profiles wait for the supervised worker (F02c). The chosen profile drives no view yet (F03).",
+            "The GUI dock is F02d; builtin, plugin and imported sources are F02e."
           ]
         }
       ]

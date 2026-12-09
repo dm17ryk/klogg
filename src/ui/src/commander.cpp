@@ -218,6 +218,9 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::GetFormat: return QStringLiteral( "get_format" );
     case CommanderAction::ValidateFormat: return QStringLiteral( "validate_format" );
     case CommanderAction::PutFormat: return QStringLiteral( "put_format" );
+    case CommanderAction::DetectFormat: return QStringLiteral( "detect_format" );
+    case CommanderAction::SetSourceFormat: return QStringLiteral( "set_source_format" );
+    case CommanderAction::GetSourceFormat: return QStringLiteral( "get_source_format" );
     case CommanderAction::CancelAnalysisJob: return QStringLiteral( "cancel_analysis_job" );
     case CommanderAction::ReleaseAnalysisJob: return QStringLiteral( "release_analysis_job" );
     case CommanderAction::ShowRegexLab: return QStringLiteral( "show_regex_lab" );
@@ -282,6 +285,9 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( normalized == "get_format" ) return CommanderAction::GetFormat;
     if ( normalized == "validate_format" ) return CommanderAction::ValidateFormat;
     if ( normalized == "put_format" ) return CommanderAction::PutFormat;
+    if ( normalized == "detect_format" ) return CommanderAction::DetectFormat;
+    if ( normalized == "set_source_format" ) return CommanderAction::SetSourceFormat;
+    if ( normalized == "get_source_format" ) return CommanderAction::GetSourceFormat;
     if ( normalized == "cancel_analysis_job" ) return CommanderAction::CancelAnalysisJob;
     if ( normalized == "release_analysis_job" ) return CommanderAction::ReleaseAnalysisJob;
     if ( normalized == "get_plugins" ) { return CommanderAction::GetPlugins; }
@@ -575,7 +581,8 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::ReleaseAnalysisJob || action == CommanderAction::DescribeDataset
         || action == CommanderAction::ListFormats || action == CommanderAction::GetFormat
         || action == CommanderAction::ValidateFormat || action == CommanderAction::PutFormat
-        || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
+        || action == CommanderAction::DetectFormat || action == CommanderAction::SetSourceFormat
+        || action == CommanderAction::GetSourceFormat || action == CommanderAction::ShowRegexLab || action == CommanderAction::GetRegexLab
         || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
         || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory
         || action == CommanderAction::AiCancel || action == CommanderAction::AiDetectLocal
@@ -631,7 +638,8 @@ bool commanderActionAcceptsSource( CommanderAction action )
 {
     return action == CommanderAction::InvokePlugin || action == CommanderAction::OpenPluginView
            || action == CommanderAction::RunScript || action == CommanderAction::PreviewMessage
-           || action == CommanderAction::Search;
+           || action == CommanderAction::Search || action == CommanderAction::DetectFormat
+           || action == CommanderAction::SetSourceFormat || action == CommanderAction::GetSourceFormat;
 }
 
 bool hasCommanderTabSelector( const CommanderRequest& request )
