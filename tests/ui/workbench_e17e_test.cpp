@@ -1518,6 +1518,14 @@ TEST_CASE( "E17e file trees keep links inside their roots, count selections, che
         tree->scrollTo( out );
         QCoreApplication::processEvents();
         const auto at = tree->visualRect( out ).center();
+        INFO( "platform " << QGuiApplication::platformName().toStdString() << ", view "
+                          << tree->isVisible() << " " << tree->viewport()->width() << "x"
+                          << tree->viewport()->height() << ", top expanded "
+                          << tree->isExpanded( top ) << ", top rows " << model->rowCount( top )
+                          << ", out row " << out.row() << " valid " << out.isValid()
+                          << ", out parent is top " << ( out.parent() == QModelIndex( top ) )
+                          << ", hidden " << tree->isRowHidden( out.row(), out.parent() )
+                          << ", top rect " << tree->visualRect( top ).isValid() );
         REQUIRE( tree->visualRect( out ).isValid() );
         REQUIRE( tree->indexAt( at ).sibling( tree->indexAt( at ).row(), 0 ) == QModelIndex( out ) );
         std::unique_ptr<QMenu> menu( fixture.view.buildElementMenu( "files", at ) );
