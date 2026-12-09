@@ -640,3 +640,47 @@ TEST_CASE( "A GitHub sign-in comes before the Git credential manager",
     CHECK( git.verbs().first() == "fill" );
 #endif
 }
+
+TEST_CASE( "A refused GitHub sign-in leaves the Git credential manager its own recovery",
+           "[plugins][github][https][signin]" )
+{
+#ifndef CILOGG_TEST_HTTPS_SERVER
+    WARN( "This Qt build has no TLS server" );
+    return;
+#else
+    GitHubFixture fixture;
+    if ( !fixture.server.listening() ) {
+        WARN( "No TLS backend is available" );
+        return;
+    }
+    // The credential manager's cached credential is stale too; asked again, it has a fresh one.
+    FakeGit git( "bearer", "stale,fresh" );
+    auto account = signedInGitHubAccount();
+    fixture.manager->setGitHubAccount( account.get() );
+    const auto signInBearer = QByteArray( "Bearer " ) + SignInToken;
+    fixture.server.route( ContentsPath, { 200, catalogOf( {} ) } );
+    fixture.server.handler = [ signInBearer ]( const testhttps::RecordedRequest& request )
+        -> std::optional<testhttps::Route> {
+        const auto authorization = request.headers.value( "authorization" );
+        if ( authorization == signInBearer || authorization == "Bearer stale" ) {
+            return testhttps::Route{ 401, R"({"message":"Bad credentials"})", "application/json" };
+        }
+        return std::nullopt;
+    };
+    const auto id = fixture.add();
+
+    // In the GUI: the sign-in is refused and expires, the stale credential is refused and
+    // rejected, and the fresh one reads the catalog.
+    const auto job = fixture.fetch( id, RequestOriginGui );
+    INFO( serialized( job ).toStdString() );
+    CHECK( job.value( "state" ) == "completed" );
+    CHECK( account->state() == cilogg::github::GitHubAccount::State::Expired );
+    const auto requests = requestsTo( fixture.server, ContentsPath );
+    REQUIRE( requests.size() == 3 );
+    CHECK( requests.at( 0 ).headers.value( "authorization" ) == signInBearer );
+    CHECK( requests.at( 1 ).headers.value( "authorization" ) == "Bearer stale" );
+    CHECK( requests.at( 2 ).headers.value( "authorization" ) == "Bearer fresh" );
+    CHECK( waitUntil( [ & ] { return git.verbs().size() >= 3; } ) );
+    CHECK( git.verbs().mid( 0, 3 ) == QStringList{ "fill", "reject", "fill" } );
+#endif
+}

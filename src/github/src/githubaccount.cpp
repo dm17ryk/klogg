@@ -242,6 +242,12 @@ void GitHubAccount::cancelSignIn()
         // The token was issued and GET /user is pending: its answer must not sign in.
         ++generation_;
     }
+    if ( persisting_ ) {
+        // The sign-in is confirmed but still being stored: Cancel signs it out again, so the
+        // store ends without the token and GitHub is asked to revoke it.
+        persisting_ = false;
+        dropSignIn( {} );
+    }
 }
 
 void GitHubAccount::handleFlowFinished( LoopbackFlow::Outcome outcome, const QString& message )
@@ -309,11 +315,22 @@ void GitHubAccount::completeSignIn( QByteArray token, const QString& login )
     auto stored = storedForm( token, login );
     wipeBytes( token );
     auto alive = alive_;
-    enqueueStore( [ this, alive, login, stored ]( std::function<void()> next ) mutable {
-        store_->write( stored, [ this, alive, login, next ]( TokenStore::Status status ) {
+    persisting_ = true;
+    const auto generation = generation_;
+    enqueueStore( [ this, alive, login, stored, generation ]( std::function<void()> next ) mutable {
+        store_->write( stored, [ this, alive, login, next, generation ]( TokenStore::Status status ) {
             if ( !*alive ) {
                 return;
             }
+            if ( generation != generation_ ) {
+                // Cancelled or signed out while it was stored: the queued removal follows.
+                LOG_INFO << "GitHub sign-in: superseded while it was stored";
+                Q_EMIT changed();
+                Q_EMIT signInFinished( false, tr( "GitHub sign-in was cancelled." ) );
+                next();
+                return;
+            }
+            persisting_ = false;
             if ( !status.error.isEmpty() ) {
                 LOG_WARNING << "GitHub sign-in was not stored: " << status.error;
             }
@@ -332,8 +349,15 @@ void GitHubAccount::completeSignIn( QByteArray token, const QString& login )
 
 void GitHubAccount::signOut( std::function<void( const QString& error )> done )
 {
+    // A sign-in still being stored is undone by the sign-out below, not by cancelSignIn().
+    persisting_ = false;
     cancelSignIn();
-    // A sign-in still confirming (GET /user) loses: it sees another generation.
+    dropSignIn( std::move( done ) );
+}
+
+void GitHubAccount::dropSignIn( std::function<void( const QString& error )> done )
+{
+    // A sign-in still confirming (GET /user) or being stored loses: it sees another generation.
     ++generation_;
     if ( state_ == State::Loading ) {
         // The stored token is not known yet; it is revoked once the store returns it.

@@ -445,7 +445,8 @@ private:
     void fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
                               const DownloadAuth& base, bool interactive, bool retried,
                               const std::function<void( CredentialDone )>& credentialFor,
-                              const std::function<void()>& retry, DownloadHandler done );
+                              const std::function<void( bool countsAsRetry )>& retry,
+                              DownloadHandler done );
     // The catalog of one repository, signed in when it needs it. A credential manager
     // credential refused with 401 is rejected and asked for once more only when interactive.
     void fetchRepositoryCatalog( const RepositoryRecord& record, const QString& jobId,

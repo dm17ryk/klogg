@@ -70,7 +70,7 @@ public:
     // From the browser step until GitHub confirmed the new token (GET /user).
     bool isSigningIn() const
     {
-        return flow_ != nullptr || confirming_;
+        return flow_ != nullptr || confirming_ || persisting_;
     }
     bool isLoaded() const
     {
@@ -131,6 +131,7 @@ private:
     void handleFlowFinished( LoopbackFlow::Outcome outcome, const QString& message );
     void confirmSignIn( QByteArray token );
     void completeSignIn( QByteArray token, const QString& login );
+    void dropSignIn( std::function<void( const QString& error )> done );
     void revoke( QByteArray token );
     void setState( State state );
     // Store operations run one after the other, in the order asked: a sign-out right after a
@@ -149,6 +150,8 @@ private:
     bool refreshing_ = false;
     // GET /user for a new token is pending.
     bool confirming_ = false;
+    // A confirmed sign-in is being written to the store; Cancel still undoes it.
+    bool persisting_ = false;
     // A sign-out while the stored sign-in was being read: that token is revoked once it is read.
     bool revokeStoredOnLoad_ = false;
     // Counts sign-ins and sign-outs; a sign-in still confirming that sees another count lost.

@@ -305,6 +305,10 @@ class DeferredStore final : public TokenStore {
 public:
     std::optional<QByteArray> secret;
     ReadDone pendingRead;
+    // With deferWrites, a write takes effect and answers only on finishWrite().
+    bool deferWrites = false;
+    std::optional<QByteArray> pendingValue;
+    Done pendingWrite;
 
     void read( ReadDone done ) override
     {
@@ -312,7 +316,20 @@ public:
     }
     void write( const QByteArray& value, Done done ) override
     {
+        if ( deferWrites ) {
+            pendingValue = value;
+            pendingWrite = std::move( done );
+            return;
+        }
         secret = value;
+        if ( done ) {
+            done( {} );
+        }
+    }
+    void finishWrite()
+    {
+        secret = std::exchange( pendingValue, std::nullopt );
+        auto done = std::exchange( pendingWrite, {} );
         if ( done ) {
             done( {} );
         }
@@ -600,6 +617,45 @@ TEST_CASE( "Cancel while GitHub confirms the new token does not sign in", "[gith
     CHECK( account.state() == GitHubAccount::State::SignedOut );
     CHECK_FALSE( kept->holds() );
     REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+}
+
+TEST_CASE( "Cancel while the new sign-in is stored signs it out again", "[github][signin]" )
+{
+    FakeGitHub github;
+    REQUIRE( github.listening() );
+    FakeBrowser browser;
+    serveGoodGitHub( github, browser );
+    auto store = std::make_unique<DeferredStore>();
+    auto* deferred = store.get();
+    GitHubAccount account( testApp(), github.endpoints(), std::move( store ) );
+    account.load();
+    deferred->answer();
+    REQUIRE( account.isLoaded() );
+    deferred->deferWrites = true;
+
+    QSignalSpy finished( &account, &GitHubAccount::signInFinished );
+    REQUIRE( account.startSignIn( browser.opener( FakeBrowser::Mode::Approve ) ) );
+    // GitHub confirmed the token; the store has not answered the write yet.
+    REQUIRE( waitUntil( [ & ] { return deferred->pendingWrite != nullptr; } ) );
+    CHECK( finished.isEmpty() );
+    CHECK( account.isSigningIn() );
+    CHECK_FALSE( account.startSignIn( browser.opener( FakeBrowser::Mode::Idle ) ) );
+
+    account.cancelSignIn();
+    CHECK( account.state() == GitHubAccount::State::SignedOut );
+    CHECK( account.authorization().isEmpty() );
+    // The write lands first, then the queued removal: the store ends without the token.
+    deferred->finishWrite();
+    REQUIRE( finished.size() == 1 );
+    CHECK_FALSE( finished.at( 0 ).at( 0 ).toBool() );
+    CHECK_FALSE( account.isSigningIn() );
+    CHECK_FALSE( deferred->secret.has_value() );
+    REQUIRE( waitUntil( [ & ] { return !github.requestsTo( "/applications/" ).isEmpty(); } ) );
+    CHECK( QJsonDocument::fromJson( github.requestsTo( "/applications/" ).last().body )
+               .object()
+               .value( QStringLiteral( "access_token" ) )
+               .toString()
+           == QLatin1String( Token ) );
 }
 
 TEST_CASE( "A sign-in GitHub refused stays expired after a restart", "[github][signin]" )

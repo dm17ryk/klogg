@@ -578,7 +578,8 @@ void PluginManager::acquireGitHubCredential( const RepositoryRecord& record,
 void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
                                          const DownloadAuth& base, bool interactive, bool retried,
                                          const std::function<void( CredentialDone )>& credentialFor,
-                                         const std::function<void()>& retry, DownloadHandler done )
+                                         const std::function<void( bool countsAsRetry )>& retry,
+                                         DownloadHandler done )
 {
     credentialFor( [ this, url, limit, jobId, base, interactive, retried, retry,
                      done ]( CredentialPtr credential, const QString& error ) {
@@ -604,13 +605,19 @@ void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const
               credential ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
                 const bool manager = credential->source() == Credential::Source::GitCredentialManager;
                 // "GitHub sign-in expired" (#339): a 401 for the GitHub sign-in marks it expired,
-                // and the request is repeated once without it.
+                // and the request is repeated without it. An expired sign-in is not offered again,
+                // so this does not use up the one retry the credential manager's recovery below
+                // needs when it comes next (Codex review of #342).
                 if ( credential->source() == Credential::Source::GitHubSignIn
-                     && outcome.credentialRefused && !retried ) {
+                     && outcome.credentialRefused ) {
                     if ( gitHubAccount_ ) {
                         gitHubAccount_->reportUnauthorized( credential->authorization() );
                     }
-                    retry();
+                    if ( gitHubAccount_ && gitHubAccount_->authorization().isEmpty() ) {
+                        retry( false );
+                        return;
+                    }
+                    done( bytes, outcome );
                     return;
                 }
                 if ( outcome.error.isEmpty() ) {
@@ -624,7 +631,9 @@ void PluginManager::fetchWithCredential( const QString& url, qint64 limit, const
                 // in-scope 401 in an operation started in the GUI (design 3.5).
                 if ( manager && outcome.credentialRefused && interactive && !retried ) {
                     GitCredentialHelper::reject( gitExecutable(), *credential, this,
-                                                 [ retry ]( GitCredentialHelper::Outcome ) { retry(); } );
+                                                 [ retry ]( GitCredentialHelper::Outcome ) {
+                                                     retry( true );
+                                                 } );
                     return;
                 }
                 done( bytes, outcome );
@@ -652,8 +661,8 @@ void PluginManager::fetchRepositoryCatalog( const RepositoryRecord& record, cons
             [ this, record, request ]( CredentialDone credentialDone ) {
                 acquireGitHubCredential( record, request, std::move( credentialDone ) );
             },
-            [ this, record, jobId, request, done ] {
-                fetchRepositoryCatalog( record, jobId, request, done, true );
+            [ this, record, jobId, request, done, retried ]( bool countsAsRetry ) {
+                fetchRepositoryCatalog( record, jobId, request, done, retried || countsAsRetry );
             },
             done );
         return;
@@ -736,7 +745,7 @@ void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId
                 acquireGitHubCredential( source, SignInRequest{ interactive, {}, {} },
                                          std::move( credentialDone ) );
             },
-            [ this, entry, jobId, interactive, repositoryId ] {
+            [ this, entry, jobId, interactive, repositoryId, retried ]( bool countsAsRetry ) {
                 const auto running = jobs_.find( jobId );
                 if ( running == jobs_.end() || running->second.cancelRequested || shuttingDown_ ) {
                     return;
@@ -747,7 +756,7 @@ void PluginManager::fetchPackage( const QJsonObject& entry, const QString& jobId
                     finishJob( jobId, QStringLiteral( "The repository was removed." ) );
                     return;
                 }
-                fetchPackage( entry, jobId, interactive, true );
+                fetchPackage( entry, jobId, interactive, retried || countsAsRetry );
             },
             [ this, entry, jobId ]( const QByteArray& bytes, const DownloadOutcome& outcome ) {
                 if ( !outcome.error.isEmpty() ) {
