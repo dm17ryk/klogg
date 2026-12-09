@@ -667,6 +667,9 @@ void StreamSession::handleDataReceived( const QByteArray& data )
 
 void StreamSession::appendToFile( const QByteArray& data )
 {
+    if ( appendSinkForTests_ && !data.isEmpty() ) {
+        appendSinkForTests_( data );
+    }
     if ( !worker_ || data.isEmpty() ) {
         return;
     }

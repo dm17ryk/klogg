@@ -464,6 +464,11 @@ private:
             "(selection/visible/tab/search), send (false: preview only). Returns the exact text, "
             "size and digest; send true with that digest returns the history id to read with "
             "ai_history.\n"
+            "  ai_search [--analysis-json <json> | --json-file <request.json>] [tab selector]\n"
+            "    Natural-language search (needs an AI provider): question (what to find), scope "
+            "(default visible: sample lines that show the log format), send, digest, as ai_ask. "
+            "ai_history returns the proposed pattern and options, checked on the sent lines; "
+            "nothing is searched until set_regex_lab or search runs it.\n"
             "  ai_history [--analysis-json <json> | --json-file <request.json>]\n"
             "    Stored Ask AI answers, newest first; id selects one, limit (1..200) the count.\n"
             "  ai_cancel [--analysis-json <json> | --json-file <request.json>]  (id: a running "
@@ -547,8 +552,10 @@ private:
             "(move_tab: the tab's window).\n"
             "  get_terminal_state [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "    Read-only terminal inspection of a serial session tab: mode (log|inspect), "
-            "endpointId, connectionGeneration, automationPermitted and the attachment (lifecycle, "
-            "revision, size, coverage, suppressed replies).\n"
+            "endpointId, connectionGeneration, automationPermitted, the typing state (inputState "
+            "disarmed|arming|armed|disarming, inputPermitted, lastInputRefusal, "
+            "discardedInputBytes) and the attachment (lifecycle, revision, size, coverage, "
+            "suppressed replies).\n"
             "  set_terminal_mode --terminal-mode log|inspect --endpoint-id <id> "
             "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "    Needs the session's automation permission (set in the GUI or with "
@@ -2435,7 +2442,8 @@ private:
         case CommanderAction::AiAsk:
         case CommanderAction::AiHistory:
         case CommanderAction::AiCancel:
-        case CommanderAction::AiDetectLocal: {
+        case CommanderAction::AiDetectLocal:
+        case CommanderAction::AiSearch: {
             // ai_history takes no JSON for the whole list, ai_detect_local none for a first run.
             if ( ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal )
                  && !parser.isSet( "analysis-json" )

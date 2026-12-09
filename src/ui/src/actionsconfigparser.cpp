@@ -12,6 +12,7 @@
 #include <QSet>
 
 #include "log.h"
+#include "processstepsafety.h"
 
 namespace {
 QByteArray stripLineComments( const QByteArray& input )
@@ -383,27 +384,13 @@ void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* ou
                                       "arguments",      "working_directory",
                                       "wait",           "timeout_ms",
                                       "capture",        "capture_stderr",
-                                      "filter",         "stop_on_failure" };
+                                      "filter",         "stop_on_failure",
+                                      "output_tab",     "output_marker" };
     for ( const auto& key : unknownKeys( object, knownKeys ) ) {
         warn( QString( "Unknown process step property '%1'" ).arg( key ) );
     }
-    // Review round 8: the delay must be a whole number of milliseconds from 0, as the pack check
-    // requires. The caller reads the delay for every step kind, so a file keeps reading a bad one
-    // as 0. This is only a problem, not a loss of the step's own fields; an interactive input is
-    // refused on it.
-    if ( object.contains( "delay_ms" ) ) {
-        const auto delay = object.value( "delay_ms" );
-        if ( !delay.isDouble() || delay.toDouble() < 0
-             || delay.toDouble() != std::floor( delay.toDouble() )
-             || delay.toDouble() > std::numeric_limits<int>::max() ) {
-            if ( problems ) {
-                problems->push_back(
-                    QString( "Invalid process step delay_ms (it must be a whole number of "
-                             "milliseconds from 0) for %1." )
-                        .arg( context ) );
-            }
-        }
-    }
+    // The delay is not read here: the caller reads it for every step kind with
+    // readResponseStepDelay (#323).
     if ( object.contains( "program" ) ) {
         const auto program = object.value( "program" );
         if ( program.isString() ) {
@@ -453,6 +440,15 @@ void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* ou
     flag( object, "", "capture", &out->capture );
     flag( object, "", "capture_stderr", &out->captureStderr );
     flag( object, "", "stop_on_failure", &out->stopOnFailure );
+    // #259c: where the kept output goes. A tab name CILogg does not take keeps no tab.
+    flag( object, "", "output_marker", &out->outputMarker );
+    text( "output_tab", &out->outputTab );
+    if ( !responseProcessOutputTabRefusal( out->outputTab ).isEmpty() ) {
+        out->outputTab.clear();
+        warn( QString( "Invalid process step output_tab (a name of at most %1 characters, not only "
+                       "spaces, without a control character)" )
+                  .arg( cilogg::plugins::processstep::MaxOutputTabNameChars ) );
+    }
     if ( object.contains( "timeout_ms" ) ) {
         const auto timeout = object.value( "timeout_ms" );
         if ( timeout.isDouble() && timeout.toDouble() >= 0
@@ -697,7 +693,6 @@ bool parseResponse( const QJsonObject& object,
 
                 const auto stepObj = stepValue.toObject();
                 ResponseActionStep step;
-                step.delayMs = stepObj.value( "delay_ms" ).toInt( 0 );
                 // A step without a kind runs a saved action, as before step kinds (#259).
                 if ( stepObj.contains( "kind" ) ) {
                     bool kindOk = false;
@@ -724,6 +719,17 @@ bool parseResponse( const QJsonObject& object,
                         out->response.steps.push_back( step );
                         continue;
                     }
+                }
+                // #323: one reader for every step kind, the one a definition map and the pack
+                // check use. A bad delay is read as 0, and the file warns about it; a step of an
+                // unknown kind (above) keeps its delay in its source, as written.
+                if ( !readResponseStepDelay( stepObj.value( "delay_ms" ), &step.delayMs )
+                     && warnings ) {
+                    warnings->push_back(
+                        QString( "Invalid delay_ms in response step %1 for '%2' (it must be a "
+                                 "whole number of milliseconds from 0); it is read as 0." )
+                            .arg( stepIndex )
+                            .arg( out->name ) );
                 }
                 if ( step.isInline() ) {
                     const auto actionValue = stepObj.value( "action" );

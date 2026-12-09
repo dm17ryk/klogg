@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonValue>
 #include <QMap>
 #include <QRegularExpression>
 #include <QString>
@@ -122,6 +123,12 @@ struct ResponseMatchDefinition {
 enum class ResponseStepKind { Action, Inline, Process, Unknown };
 QString responseStepKindToString( ResponseStepKind kind );
 ResponseStepKind responseStepKindFromString( const QString& text, bool* ok = nullptr );
+// #323: a response step's delay_ms, read the same way for every step kind and from every source
+// (the actions file, a definition map; the pack check uses the same rule): a whole number of
+// milliseconds from 0 up to the largest int. An absent value (undefined) is 0 and fine. Anything
+// else (text such as "500", a fraction, a negative number, null, a boolean) puts 0 in `delayMs`
+// and returns false.
+bool readResponseStepDelay( const QJsonValue& value, int* delayMs );
 
 // Which lines of a process step's output are kept (#259b): every line while the pattern is empty;
 // else the lines it matches (or, inverted, those it does not), each whole or, with a group (its
@@ -152,6 +159,11 @@ struct ResponseProcessStep {
     ResponseProcessFilter filter;
     // A failure (a start that fails, an exit code other than 0, a timeout) ends the run.
     bool stopOnFailure = false;
+    // #259c: where the kept output lines go besides the Responses log (which always gets them),
+    // while the output is captured: the CILogg tab of this name (empty: none; the "Process output"
+    // choice is responseProcessDefaultOutputTab()), and a marker in the tab whose line fired.
+    QString outputTab;
+    bool outputMarker = false;
     // #259b review round 6: the step's object as the actions file (or a definition map) held it,
     // kept when the fields above do not carry all of it: the safety rules refuse the step, it has
     // no program, or it holds a field this CILogg does not know or could not read. A save writes
@@ -172,6 +184,12 @@ QRegularExpression responseProcessFilterRegex( const ResponseProcessFilter& filt
 bool responseProcessFilterKeeps( const ResponseProcessFilter& filter,
                                  const QRegularExpression& regex, const QString& line,
                                  QString* kept );
+// The tab name of the "Process output" choice of a process step's output tab (#259c).
+QString responseProcessDefaultOutputTab();
+// Why `name` may not name a process step's output tab (#259c), or an empty string: an empty name
+// (no tab) is fine; else it must hold something other than spaces, at most
+// processstep::MaxOutputTabNameChars characters and no control or invisible format character.
+QString responseProcessOutputTabRefusal( const QString& name );
 // Whether `text` holds a placeholder (anything from "${").
 bool responseProcessTextHasPlaceholder( const QString& text );
 // Whether `program` parses its own arguments as a command line (processstep::parsesOwnArguments):
@@ -322,7 +340,7 @@ bool validateResponseDefinition( const ResponseDefinition& response,
 bool validateResponseInlineStep( const QString& name, const ActionSequence& sequence,
                                  QString* errorMessage = nullptr );
 // A process step (#259b), as a response and the step editor check it: a program, a timeout of 0
-// or more, and a filter pattern that compiles.
+// or more, a filter pattern that compiles, and an output tab name it may have (#259c).
 bool validateResponseProcessStep( const ResponseProcessStep& process,
                                   QString* errorMessage = nullptr );
 void normalizeActionDefinitions( QVector<ActionDefinition>* actions );

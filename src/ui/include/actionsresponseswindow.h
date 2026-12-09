@@ -15,6 +15,7 @@ class ResponsesTableModel;
 class QCheckBox;
 class QComboBox;
 class QLineEdit;
+class QPlainTextEdit;
 class QPushButton;
 class QSortFilterProxyModel;
 class QSplitter;
@@ -73,6 +74,8 @@ class ActionsResponsesWindow : public QWidget {
     // A duplicate or a copy (saved already) whose programs are not approved asks to allow them,
     // as saving in Edit Response does; a Yes is stored (#259b review round 2).
     void askToAllowCopiedPrograms( int copyId, const QString& title );
+    // #259c: the Responses log (ResponsesLog), read only, with a Clear button.
+    QWidget* createResponsesLogPanel();
 
     ActionsTableModel* actionsModel_ = nullptr;
     ResponsesTableModel* responsesModel_ = nullptr;
@@ -87,6 +90,7 @@ class ActionsResponsesWindow : public QWidget {
     QWidget* responsesPanel_ = nullptr;
     QSplitter* splitter_ = nullptr;
     QCheckBox* autoResponsesCheck_ = nullptr;
+    QPlainTextEdit* responsesLogView_ = nullptr;
     QWidget* actionParametersPanel_ = nullptr;
     ActionParametersDialog* actionParametersEditor_ = nullptr;
     QLabel* actionParametersHint_ = nullptr;

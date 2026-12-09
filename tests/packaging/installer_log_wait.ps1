@@ -11,6 +11,13 @@ function Read-LogText([string]$path) {
     return [string]$text
 }
 
+# The part of $text from character $fromOffset on, or '' when $text is shorter than that. The log
+# is read while the supervisor writes it, so an earlier read can be longer than a later one (for
+# example when a read catches a multi-byte character half written, #348): never index a read with another read's length.
+function Get-LogTextSince([string]$text, [int]$fromOffset) {
+    return $text.Substring([Math]::Min([Math]::Max($fromOffset, 0), $text.Length))
+}
+
 # Watches the log from character $fromOffset on. $deadlineSeconds bounds only the wait for the first
 # server start: once one has shown, the watch always lasts until at least $minimumSeconds have
 # passed both since it began and since that first start, so a start that fails soon after a late
@@ -23,7 +30,7 @@ function Wait-SupervisorStarts([string]$path, [int]$fromOffset, [double]$minimum
     $firstStart = $null
     while ($true) {
         $text = Read-LogText $path
-        $after = $text.Substring([Math]::Min($fromOffset, $text.Length))
+        $after = Get-LogTextSince $text $fromOffset
         $starts = ([regex]::Matches($after, '(?m) started ')).Count
         $failed = ([regex]::Matches($after, '(?m) start-failed ')).Count
         $now = Get-Date

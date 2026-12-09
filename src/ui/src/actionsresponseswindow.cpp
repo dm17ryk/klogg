@@ -25,6 +25,7 @@
 #include <QLabel>
 #include <QList>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QVBoxLayout>
 #include <functional>
 
@@ -36,6 +37,7 @@
 #include "packitemforms.h"
 #include "previewdecodeutils.h"
 #include "responseeditdialog.h"
+#include "responseslog.h"
 #include "responsestablemodel.h"
 
 namespace {
@@ -556,7 +558,14 @@ ActionsResponsesWindow::ActionsResponsesWindow( QWidget* parent )
     responsesButtonsLayout->addWidget( responsePacksButton_ );
     responsesLayout->addWidget( responsesFilter_ );
     responsesLayout->addLayout( responsesButtonsLayout );
-    responsesLayout->addWidget( responsesTable_ );
+    // #259c: the Responses log under the responses, in a splitter so either can take the room.
+    auto* responsesLogSplitter = new QSplitter( Qt::Vertical, responsesPanel_ );
+    responsesLogSplitter->setObjectName( QStringLiteral( "responsesLogSplitter" ) );
+    responsesLogSplitter->addWidget( responsesTable_ );
+    responsesLogSplitter->addWidget( createResponsesLogPanel() );
+    responsesLogSplitter->setStretchFactor( 0, 3 );
+    responsesLogSplitter->setStretchFactor( 1, 1 );
+    responsesLayout->addWidget( responsesLogSplitter );
     autoResponsesCheck_ = new QCheckBox( tr( "Auto response enabled" ), responsesPanel_ );
     autoResponsesCheck_->setObjectName( QStringLiteral( "autoResponsesCheckBox" ) );
     autoResponsesCheck_->setChecked( ActionsManager::instance().autoResponsesEnabled() );
@@ -679,6 +688,44 @@ void ActionsResponsesWindow::setResponsesOnly( const bool responsesOnly )
     }
     updateWindowSize();
     LOG_DEBUG << "Configured actions/responses window mode: responses_only=" << responsesOnly_;
+}
+
+QWidget* ActionsResponsesWindow::createResponsesLogPanel()
+{
+    auto* panel = new QGroupBox( tr( "Responses log" ), responsesPanel_ );
+    panel->setObjectName( QStringLiteral( "responsesLogPanel" ) );
+    auto* layout = new QVBoxLayout( panel );
+    layout->setContentsMargins( 8, 6, 8, 6 );
+    responsesLogView_ = new QPlainTextEdit( panel );
+    responsesLogView_->setObjectName( QStringLiteral( "responsesLogView" ) );
+    responsesLogView_->setAccessibleName( tr( "Responses log" ) );
+    responsesLogView_->setToolTip(
+        tr( "What automatic responses did: each run, each step, the programs' exit codes and the "
+            "output lines they kept. The last %1 entries; also in the debug log." )
+            .arg( ResponsesLog::MaxEntries ) );
+    responsesLogView_->setReadOnly( true );
+    responsesLogView_->setLineWrapMode( QPlainTextEdit::NoWrap );
+    responsesLogView_->setMaximumBlockCount( static_cast<int>( ResponsesLog::MaxEntries ) );
+    responsesLogView_->setMinimumHeight( 80 );
+    auto* clear = new QPushButton( tr( "Clear" ), panel );
+    clear->setObjectName( QStringLiteral( "clearResponsesLogButton" ) );
+    clear->setToolTip( tr( "Clear the Responses log" ) );
+    layout->addWidget( responsesLogView_ );
+    layout->addWidget( clear, 0, Qt::AlignRight );
+
+    auto& log = ResponsesLog::instance();
+    QStringList shown;
+    for ( const auto& entry : log.entries() ) {
+        shown.append( ResponsesLog::format( entry ) );
+    }
+    responsesLogView_->setPlainText( shown.join( QLatin1Char( '\n' ) ) );
+    connect( &log, &ResponsesLog::entryAdded, responsesLogView_,
+             [ view = responsesLogView_ ]( const ResponsesLogEntry& entry ) {
+                 view->appendPlainText( ResponsesLog::format( entry ) );
+             } );
+    connect( &log, &ResponsesLog::cleared, responsesLogView_, &QPlainTextEdit::clear );
+    connect( clear, &QPushButton::clicked, this, [] { ResponsesLog::instance().clear(); } );
+    return panel;
 }
 
 void ActionsResponsesWindow::setSendAvailable( bool available )

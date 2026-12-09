@@ -545,6 +545,16 @@
                         "required": [
                             "stop_on_failure"
                         ]
+                    },
+                    {
+                        "required": [
+                            "output_tab"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "output_marker"
+                        ]
                     }
                 ]
             }
@@ -768,6 +778,21 @@
                     "type": "boolean",
                     "default": false,
                     "description": "A program that fails to start, exits with a code other than 0 or times out ends the response's run; else the failure is only logged."
+                },
+                "output_tab": {
+                    "type": "string",
+                    "default": "",
+                    "maxLength": 100,
+                    "pattern": "^$|\\S",
+                    "not": {
+                        "pattern": "[\u0000-\u001F\u007F- ­؀-؅؜۝܏࢐࢑࣢ ᠎ -‏ -  -⁤⁦-⁯　﻿￹-￻𑂽𑃍𓐰-𓐿𛲠-𛲣𝅳-𝅺󠀁󠀠-󠁿]"
+                    },
+                    "description": "While the output is captured, the kept lines also go to the CILogg tab of this name (#259c): \"Process output\" is the default tab Edit Response offers, any other name a tab of its own; empty for none. The tab follows a file CILogg writes beside the capture file of the tab whose line fired, made once per run of CILogg. At most 100 characters, not only spaces, with no control or invisible format character. The Responses log always gets the kept lines."
+                },
+                "output_marker": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "While the output is captured, also add the kept lines as a marker to the tab whose line fired (#259c): after a program that waits, at its exit (a summary with the last 5 lines when there are more than 20 lines or 2000 characters); after one that does not wait, each line as it comes (the first 20), then its end."
                 },
                 "action_id": {
                     "type": "integer",

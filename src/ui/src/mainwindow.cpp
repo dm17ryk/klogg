@@ -143,6 +143,7 @@
 #include "progress.h"
 #include "readablesize.h"
 #include "recentfiles.h"
+#include "responseslog.h"
 #include "serialcaptureworker.h"
 #include "sessioninfo.h"
 #include "shortcuts.h"
@@ -157,6 +158,13 @@ namespace {
 bool applicationHasMethod( const char* signature )
 {
     return qApp != nullptr && qApp->metaObject()->indexOfMethod( signature ) >= 0;
+}
+
+// #259c review round 3: the output tab views CILogg opened, in every window.
+ResponseOutputViews& responseOutputViews()
+{
+    static ResponseOutputViews views;
+    return views;
 }
 
 void signalCrawlerToFollowFile( CrawlerWidget* crawler_widget )
@@ -582,6 +590,7 @@ MainWindow::MainWindow( WindowSession session )
     responsesWindow_.setResponsesOnly( true );
     responsesWindow_.setWindowIcon( mainIcon_ );
     responsesWindow_.setWindowTitle( tr( "CILogg - responses" ) );
+    connectResponseOutputTabs();
 
     StartupProgress::advance( tr( "Loading previews" ), tr( "Loading preview definitions" ) );
     PreviewManager::instance().loadFromRepository();
@@ -842,6 +851,7 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::AiHistory:
     case CommanderAction::AiCancel:
     case CommanderAction::AiDetectLocal:
+    case CommanderAction::AiSearch:
         return commanderAi( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
@@ -2180,6 +2190,8 @@ void MainWindow::createMenus()
     if ( terminalInspectAction_ != nullptr ) {
         viewMenu->addAction( terminalInspectAction_ );
         viewMenu->addAction( terminalAutomationAction_ );
+        viewMenu->addAction( terminalInputAction_ );
+        viewMenu->addAction( terminalInputPermissionAction_ );
     }
     viewMenu->addSeparator();
     viewMenu->addAction( reloadAction );
@@ -3579,6 +3591,7 @@ void MainWindow::closeTab( int index, ActionInitiator initiator )
     assert( widget );
 
     const auto fileName = session_.getFilename( widget );
+    responseOutputViews().closed( fileName );
     publishScriptLifecycleEvent( fileName, QStringLiteral( "tab_close" ) );
     if ( pluginController_ ) { pluginController_->closeFile( fileName ); }
     const auto tabId = paneArea_->tabIdAt( index );
@@ -4360,6 +4373,77 @@ CommanderResult MainWindow::commanderSetLogging( const CommanderRequest& request
     return commanderSuccess();
 }
 
+void MainWindow::connectResponseOutputTabs()
+{
+    // #259c: a process step's output tab is a file CILogg writes. The window that shows the tab
+    // whose line fired opens it, following, once it is made (queued: it is made while a program's
+    // output is read), and every window's view of it reloads as it grows, as a capture's does.
+    // The views it opens are bounded as its files are (ResponseOutputViews): a retired file's view
+    // closes, or stops following when its window shows it, and opening more than MaxViews retires
+    // the oldest. An open view of the same file is reused (loadFile).
+    auto& tabs = ResponseOutputTabs::instance();
+    connect(
+        &tabs, &ResponseOutputTabs::tabFileCreated, this,
+        [ this ]( const QString& filePath, const QString& sourceFilePath ) {
+            if ( sourceFilePath.isEmpty()
+                 || paneArea_->streamSessionForPath( sourceFilePath ) == nullptr ) {
+                return;
+            }
+            LOG_INFO << "Opening process output tab " << filePath.toStdString();
+            // A view the user opened already is reused, and stays theirs.
+            const bool openAlready = session_.getViewIfOpen( filePath ) != nullptr;
+            if ( !loadFile( filePath, true ) || openAlready ) {
+                return;
+            }
+            const auto overflow = responseOutputViews().opened( filePath );
+            for ( const auto& oldest : overflow ) {
+                retireResponseOutputView( oldest );
+            }
+        },
+        Qt::QueuedConnection );
+    connect(
+        &tabs, &ResponseOutputTabs::tabFileRetired, this,
+        [ this ]( const QString& filePath ) { retireResponseOutputView( filePath ); },
+        Qt::QueuedConnection );
+    connect( &tabs, &ResponseOutputTabs::tabFileUpdated, this, []( const QString& filePath ) {
+        FileWatcher::getFileWatcher().fileChangedOnDisk( filePath );
+    } );
+}
+
+void MainWindow::retireResponseOutputView( const QString& filePath )
+{
+    auto& views = responseOutputViews();
+    if ( !views.contains( filePath ) ) {
+        return; // not one CILogg opened, or already retired (every window gets the signal)
+    }
+    auto* crawler = static_cast<CrawlerWidget*>( session_.getViewIfOpen( filePath ) );
+    auto* owner = crawler != nullptr ? qobject_cast<MainWindow*>( crawler->window() ) : nullptr;
+    const auto index = owner != nullptr ? owner->paneArea_->indexOf( crawler ) : -1;
+    if ( index < 0 ) {
+        views.closed( filePath );
+        return;
+    }
+    // Shown means the current tab of its own pane, which need not be the active pane
+    // (LogPaneArea::currentIndex() covers only the active one).
+    const auto* pane = owner->paneArea_->paneForWidget( crawler );
+    const bool shown = pane != nullptr && pane->tabs()->currentWidget() == crawler;
+    switch ( views.retire( filePath, shown ) ) {
+    case ResponseOutputViews::Retire::Close:
+        LOG_INFO << "Closing retired process output tab " << filePath.toStdString();
+        owner->closeTab( index, ActionInitiator::App );
+        break;
+    case ResponseOutputViews::Retire::StopFollowing:
+        LOG_INFO << "Retired process output tab " << filePath.toStdString()
+                 << " is shown: it stays open and stops following";
+        // On the crawler itself, not followAction, which acts on the active pane's tab. When
+        // that is this crawler, followModeChanged reaches the action through the signal mux.
+        Q_EMIT crawler->followSet( false );
+        break;
+    case ResponseOutputViews::Retire::Keep:
+        break;
+    }
+}
+
 CommanderResult MainWindow::commanderAddComment( const CommanderRequest& request )
 {
     auto* streamSession = commanderTargetStreamSession( request, true );
@@ -4855,6 +4939,12 @@ CommanderResult MainWindow::commanderInvokeAction( const CommanderRequest& reque
     if ( !action->isEnabled() ) {
         return commanderFailure( CommanderResultCode::ExecutionFailed,
                                  tr( "Action %1 is disabled." ).arg( request.objectName ) );
+    }
+    if ( isUiUserOnly( action ) ) {
+        LOG_DEBUG << "Commander invoke_action refused: user-only action "
+                  << request.objectName.toStdString();
+        return commanderFailure( CommanderResultCode::ExecutionFailed,
+                                 tr( "Only the user can operate %1." ).arg( request.objectName ) );
     }
 
     // Dialog actions may enter a modal event loop. Acknowledge the command first so
