@@ -66,7 +66,8 @@ public:
 
 private:
     int maxGroups_;
-    QHash<QString, int> byShape_;
+    QHash<QByteArray, int> byShape_; // SHA-1 of the shape -> group
+
     std::vector<LineGroup> groups_;
     quint64 skippedLines_ = 0;
     quint64 groupedLines_ = 0;

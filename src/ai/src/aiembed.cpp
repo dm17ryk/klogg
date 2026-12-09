@@ -51,7 +51,13 @@ void LineGrouper::add( quint64 lineNumber, const QString& text )
     if ( shape.isEmpty() ) {
         return; // an empty line says nothing
     }
-    const auto found = byShape_.constFind( shape );
+    // A fixed-size digest stands for the shape: the full normalized line of a long record is not
+    // kept for the whole build.
+    const auto key = QCryptographicHash::hash(
+        QByteArrayView( reinterpret_cast<const char*>( shape.constData() ),
+                        shape.size() * static_cast<qsizetype>( sizeof( QChar ) ) ),
+        QCryptographicHash::Sha1 );
+    const auto found = byShape_.constFind( key );
     if ( found != byShape_.constEnd() ) {
         auto& group = groups_[ static_cast<size_t>( found.value() ) ];
         if ( group.lines.size() < MaxStoredLines ) {
@@ -65,7 +71,7 @@ void LineGrouper::add( quint64 lineNumber, const QString& text )
         ++skippedLines_;
         return;
     }
-    byShape_.insert( shape, static_cast<int>( groups_.size() ) );
+    byShape_.insert( key, static_cast<int>( groups_.size() ) );
     groups_.push_back( { text.trimmed().left( MaxTextChars ), { lineNumber }, 1 } );
     ++groupedLines_;
 }
