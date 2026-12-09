@@ -5,8 +5,16 @@
 
 #include <QAbstractScrollArea>
 #include <QAction>
+#include <QApplication>
+#include <QClipboard>
 #include <QFile>
+#include <QInputMethodEvent>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QPointer>
 #include <QScrollBar>
+#include <QToolButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -423,5 +431,478 @@ TEST_CASE( "The permission control follows automation changes in log mode",
     log.mode = QStringLiteral( "log" );
     REQUIRE( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
     CHECK_FALSE( permission->isChecked() );
+}
+
+// --- UT03a: typing into the same viewport ---
+namespace {
+QT_WARNING_PUSH
+QT_WARNING_DISABLE_DEPRECATED
+// Keys and shortcuts resolve against the active window, as on a desktop.
+void activateForKeys( QWidget* window )
+{
+    window->activateWindow();
+    QApplication::setActiveWindow( window );
+}
+QT_WARNING_POP
+
+struct InputTerminalFixture : LiveTerminalFixture {
+    QAction* inspect = nullptr;
+    QAction* arm = nullptr;
+    QAction* permission = nullptr;
+
+    InputTerminalFixture()
+    {
+        // Real-clock writes must not outlive the 1 s production deadline on a stalled runner.
+        StreamSessionTestAccess::writeBudget( *session, std::chrono::seconds( 60 ) );
+        activateForKeys( &window );
+        inspect = window.findChild<QAction*>( "terminalPresentationSelector" );
+        arm = window.findChild<QAction*>( "terminalInputArmed" );
+        permission = window.findChild<QAction*>( "terminalInputPermission" );
+        REQUIRE( inspect != nullptr );
+        REQUIRE( arm != nullptr );
+        REQUIRE( permission != nullptr );
+        REQUIRE( waitUiState( [ & ] { return inspect->isEnabled(); } ) );
+        // Arming needs an attached screen.
+        CHECK_FALSE( arm->isEnabled() );
+        inspect->trigger();
+        REQUIRE( waitUiState( [ & ] { return view() != nullptr && arm->isEnabled(); } ) );
+    }
+    QVariantMap state()
+    {
+        return run( CommanderAction::GetTerminalState ).payload;
+    }
+    QString inputState()
+    {
+        return state().value( QStringLiteral( "inputState" ) ).toString();
+    }
+    QByteArray sent()
+    {
+        std::lock_guard<std::mutex> lock( port->mutex );
+        return port->sent;
+    }
+    // Where a focus change went: the widget, its visibility and its parents (two tabs both have
+    // a logMainView).
+    static std::string describe( const QWidget* widget )
+    {
+        if ( widget == nullptr )
+            return "<none>";
+        std::string text = widget->objectName().toStdString()
+                           + ( widget->isVisible() ? "(visible)" : "(hidden)" );
+        for ( auto* parent = widget->parentWidget(); parent != nullptr;
+              parent = parent->parentWidget() )
+            if ( !parent->objectName().isEmpty() )
+                text += "<" + parent->objectName().toStdString();
+        return text;
+    }
+    void armInput()
+    {
+        REQUIRE( arm->isEnabled() );
+        std::vector<std::string> changes;
+        const auto watch = QObject::connect(
+            qApp, &QApplication::focusChanged, [ & ]( QWidget* from, QWidget* to ) {
+                changes.push_back( describe( from ) + " -> " + describe( to ) );
+            } );
+        arm->trigger();
+        const bool armed = waitUiState( [ & ] {
+            return inputState() == QStringLiteral( "armed" ) && arm->isChecked()
+                   && QApplication::focusWidget() == view();
+        } );
+        QObject::disconnect( watch );
+        std::string history;
+        for ( const auto& change : changes )
+            history += "\n  " + change;
+        INFO( "focus changes while arming:" << history << "\n  focus now: "
+                                            << describe( QApplication::focusWidget() ) );
+        const auto now = state();
+        const auto* focus = QApplication::focusWidget();
+        INFO( "inputState=" << now.value( "inputState" ).toString().toStdString()
+                            << " lastInputRefusal="
+                            << now.value( "lastInputRefusal" ).toString().toStdString()
+                            << " checked=" << arm->isChecked() << " focus="
+                            << ( focus != nullptr ? focus->objectName().toStdString()
+                                                  : std::string( "<none>" ) )
+                            << " activeWindow=" << ( QApplication::activeWindow() == &window )
+                            << " viewPolicy=" << static_cast<int>( view()->focusPolicy() ) );
+        REQUIRE( armed );
+    }
+    // Keys go where a desktop sends them: the focused widget, through shortcut resolution.
+    QWidget* focused()
+    {
+        auto* widget = QApplication::focusWidget();
+        REQUIRE( widget != nullptr );
+        return widget;
+    }
+    void type( const QString& text )
+    {
+        QTest::keyClicks( focused(), text );
+    }
+    void press( Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier )
+    {
+        QTest::keyClick( focused(), key, modifiers );
+    }
+    bool sentBecomes( const QByteArray& expected )
+    {
+        return waitUiState( [ & ] { return sent() == expected; } );
+    }
+};
+} // namespace
+
+TEST_CASE( "Generic UI automation cannot arm or type", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    const auto run = [ & ]( CommanderAction action, const QString& object,
+                            const QString& keys = {}, const QVariantMap& payload = {} ) {
+        CommanderRequest request;
+        request.action = action;
+        request.objectName = object;
+        request.searchText = keys;
+        request.definitionPayload = payload;
+        return fixture.window.executeCommanderRequest( request );
+    };
+    // The user's grants and the arm switch belong to the person at the desk.
+    CHECK_FALSE( run( CommanderAction::InvokeAction, QStringLiteral( "terminalInputArmed" ) ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::InvokeAction, QStringLiteral( "terminalInputPermission" ) ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalInputPermission" ) ).ok() );
+    CHECK_FALSE( run( CommanderAction::ActivateUi, QStringLiteral( "terminalInputArmedButton" ),
+                      {}, { { QStringLiteral( "event" ), QStringLiteral( "click" ) } } )
+                     .ok() );
+    CHECK_FALSE( run( CommanderAction::SetUi, QStringLiteral( "terminalInputArmed" ), {},
+                      { { QStringLiteral( "checked" ), true } } )
+                     .ok() );
+    // Nor through the rows of the View menu that shows them.
+    QMenu* viewMenu = nullptr;
+    for ( auto* menu : fixture.window.menuBar()->findChildren<QMenu*>() )
+        if ( menu->actions().contains( fixture.arm ) )
+            viewMenu = menu;
+    REQUIRE( viewMenu != nullptr );
+    viewMenu->popup( fixture.window.mapToGlobal( QPoint( 0, 0 ) ) );
+    REQUIRE( waitUiState( [ & ] { return viewMenu->isVisible(); } ) );
+    for ( auto* action : { fixture.arm, fixture.permission } ) {
+        const auto row = viewMenu->actionGeometry( action ).center();
+        CHECK_FALSE( run( CommanderAction::ActivateUi, viewMenu->objectName(), {},
+                          { { QStringLiteral( "event" ), QStringLiteral( "click" ) },
+                            { QStringLiteral( "x" ), row.x() },
+                            { QStringLiteral( "y" ), row.y() } } )
+                         .ok() );
+    }
+    viewMenu->hide();
+    // The offscreen platform leaves the closed popup as the active window.
+    activateForKeys( &fixture.window );
+    QTest::qWait( 100 );
+    CHECK( fixture.inputState() == QStringLiteral( "disarmed" ) );
+    CHECK_FALSE( fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool() );
+
+    // Once the user arms the screen, synthetic keys still do not reach the device.
+    fixture.armInput();
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalScreenView" ), "Ctrl+C" ).ok() );
+    CHECK_FALSE(
+        run( CommanderAction::ActivateUi, QStringLiteral( "terminalScreenView" ), "Return" ).ok() );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+    CHECK( fixture.inputState() == QStringLiteral( "armed" ) );
+}
+
+TEST_CASE( "Main viewport types to selected endpoint", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    CHECK( fixture.arm->text() == QStringLiteral( "Type into device" ) );
+    CHECK_FALSE( fixture.arm->icon().isNull() );
+    CHECK( fixture.arm->icon().cacheKey() != fixture.inspect->icon().cacheKey() );
+    CHECK( fixture.arm->shortcut().isEmpty() );
+    CHECK( fixture.arm->isCheckable() );
+    CHECK( fixture.permission->text() == QStringLiteral( "Allow automation to type" ) );
+    CHECK( fixture.permission->isCheckable() );
+    // On the terminal status line and in View.
+    auto* button = fixture.view()->findChild<QToolButton*>( "terminalInputArmedButton" );
+    REQUIRE( button != nullptr );
+    CHECK( button->defaultAction() == fixture.arm );
+    CHECK( button->accessibleName() == QStringLiteral( "Type into device" ) );
+    bool inViewMenu = false;
+    for ( auto* menu : fixture.window.menuBar()->findChildren<QMenu*>() )
+        inViewMenu = inViewMenu
+                     || ( menu->actions().contains( fixture.arm )
+                          && menu->actions().contains( fixture.permission ) );
+    CHECK( inViewMenu );
+    // Unarmed, the viewport takes no keys.
+    CHECK( fixture.view()->focusPolicy() == Qt::NoFocus );
+    CHECK_FALSE( fixture.view()->property( "inputArmed" ).toBool() );
+
+    fixture.armInput();
+    CHECK( fixture.view()->property( "inputArmed" ).toBool() );
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.view()->statusText().contains(
+            QStringLiteral( "Input armed: typing goes to TEST_TERMINAL" ) );
+    } ) );
+    fixture.type( QStringLiteral( "ls -l" ) );
+    fixture.press( Qt::Key_Return );
+    REQUIRE( fixture.sentBecomes( "ls -l\r" ) );
+    // Typed input is private: the capture file has no TX line for it.
+    QFile capture( fixture.path );
+    REQUIRE( capture.open( QIODevice::ReadOnly ) );
+    CHECK_FALSE( capture.readAll().contains( "ls -l" ) );
+
+    // Another tab gets the keys now; nothing reaches the device.
+    CommanderRequest other;
+    other.action = CommanderAction::FocusTab;
+    other.tabId = fixture.tabs->tabIdAt( 1 );
+    REQUIRE( fixture.window.executeCommanderRequest( other ).ok() );
+    REQUIRE( waitUiState( [ & ] { return QApplication::focusWidget() != fixture.view(); } ) );
+    if ( auto* elsewhere = QApplication::focusWidget() )
+        QTest::keyClicks( elsewhere, QStringLiteral( "zz" ) );
+    QTest::qWait( 100 );
+    CHECK( fixture.sent() == "ls -l\r" );
+
+    // Disarming gives the keys back to the application.
+    CommanderRequest back;
+    back.action = CommanderAction::FocusTab;
+    back.tabId = fixture.tabId;
+    REQUIRE( fixture.window.executeCommanderRequest( back ).ok() );
+    fixture.arm->trigger();
+    // The view follows on its next refresh.
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.inputState() == QStringLiteral( "disarmed" ) && !fixture.arm->isChecked()
+               && !fixture.view()->property( "inputArmed" ).toBool();
+    } ) );
+    CHECK( fixture.view()->focusPolicy() == Qt::NoFocus );
+    QTest::keyClicks( fixture.view(), QStringLiteral( "late" ) );
+    QTest::qWait( 100 );
+    CHECK( fixture.sent() == "ls -l\r" );
+}
+
+TEST_CASE( "Inspect mode never transmits", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    auto* view = fixture.view();
+    QTest::keyClicks( view, QStringLiteral( "abc" ) );
+    QTest::keyClick( view, Qt::Key_Return );
+    QTest::keyClick( view, Qt::Key_C, Qt::ControlModifier );
+    QTest::keyClick( view, Qt::Key_Tab );
+    QTest::keyClick( view, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
+    QInputMethodEvent commit;
+    commit.setCommitString( QStringLiteral( "ime" ) );
+    QApplication::sendEvent( view, &commit );
+    // The automation permission alone does not arm either.
+    fixture.permission->trigger();
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool();
+    } ) );
+    CHECK( fixture.permission->isChecked() );
+    CHECK( fixture.inputState() == QStringLiteral( "disarmed" ) );
+    QTest::keyClicks( view, QStringLiteral( "still nothing" ) );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+    CHECK( view->focusPolicy() == Qt::NoFocus );
+    CHECK_FALSE( view->testAttribute( Qt::WA_InputMethodEnabled ) );
+}
+
+TEST_CASE( "Search never transmits", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    fixture.armInput();
+    // The editable search box keeps the focus itself and forwards keys to its line edit.
+    auto* searchBox = fixture.crawler()->findChild<QWidget*>( "searchLineEdit" );
+    auto* search = fixture.crawler()->findChild<QLineEdit*>( "searchLineEditInner" );
+    REQUIRE( searchBox != nullptr );
+    REQUIRE( search != nullptr );
+    const auto searchHasKeys = [ & ] {
+        auto* focus = QApplication::focusWidget();
+        return focus == searchBox || focus == search;
+    };
+    search->setFocus( Qt::MouseFocusReason );
+    REQUIRE( waitUiState( searchHasKeys ) );
+    fixture.type( QStringLiteral( "boot" ) );
+    CHECK( search->text() == QStringLiteral( "boot" ) );
+    // Screen updates while armed do not take the keys back from the search field.
+    cilogg_test::receiveOnWorker( *fixture.session, "log while searching\r\n" );
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.view()->rowText( 0 ).startsWith( QStringLiteral( "log while" ) );
+    } ) );
+    CHECK( searchHasKeys() );
+    fixture.type( QStringLiteral( "!" ) );
+    fixture.press( Qt::Key_Return );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+    CHECK( fixture.inputState() == QStringLiteral( "armed" ) );
+    // Back in the viewport, typing goes to the device again. The search completer may have
+    // shown its popup while typing (the history decides), and the offscreen platform leaves
+    // that hidden popup as the active window; a user's click on the terminal re-activates the
+    // main window, so the test does the same.
+    activateForKeys( &fixture.window );
+    fixture.view()->setFocus( Qt::MouseFocusReason );
+    const bool viewHasKeys
+        = waitUiState( [ & ] { return QApplication::focusWidget() == fixture.view(); } );
+    INFO( "focus=" << InputTerminalFixture::describe( QApplication::focusWidget() )
+                   << " popup=" << InputTerminalFixture::describe( QApplication::activePopupWidget() )
+                   << " modal=" << InputTerminalFixture::describe( QApplication::activeModalWidget() )
+                   << " activeWindow="
+                   << InputTerminalFixture::describe( QApplication::activeWindow() )
+                   << " view=" << InputTerminalFixture::describe( fixture.view() )
+                   << " policy=" << fixture.view()->focusPolicy()
+                   << " enabled=" << fixture.view()->isEnabled() );
+    REQUIRE( viewHasKeys );
+    fixture.type( QStringLiteral( "x" ) );
+    REQUIRE( fixture.sentBecomes( "x" ) );
+}
+
+TEST_CASE( "Switching presentation preserves generation", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    const auto generation = fixture.session->terminalEpoch().generation;
+    fixture.permission->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.permission->isChecked(); } ) );
+    fixture.armInput();
+    fixture.type( QStringLiteral( "a" ) );
+    REQUIRE( fixture.sentBecomes( "a" ) );
+
+    // Log mode: same connection, but input and its permission end.
+    fixture.inspect->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.view() == nullptr; } ) );
+    CHECK( fixture.session->isConnectionOpen() );
+    CHECK( fixture.session->terminalEpoch().generation == generation );
+    // The writer returns to automatic mode once nothing typed is in flight.
+    CHECK( waitUiState( [ & ] { return fixture.inputState() == QStringLiteral( "disarmed" ); } ) );
+    CHECK_FALSE( fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool() );
+    CHECK_FALSE( fixture.arm->isChecked() );
+    CHECK_FALSE( fixture.arm->isEnabled() );
+    CHECK_FALSE( fixture.permission->isChecked() );
+
+    // Back to the terminal: still the same generation, and arming needs a new decision.
+    fixture.inspect->trigger();
+    REQUIRE( waitUiState( [ & ] { return fixture.view() != nullptr && fixture.arm->isEnabled(); } ) );
+    CHECK( fixture.session->terminalEpoch().generation == generation );
+    CHECK_FALSE( fixture.arm->isChecked() );
+    CHECK( fixture.state().value( QStringLiteral( "connectionGeneration" ) ).toString()
+           == QString::number( generation ) );
+    fixture.armInput();
+    fixture.type( QStringLiteral( "b" ) );
+    REQUIRE( fixture.sentBecomes( "ab" ) );
+}
+
+TEST_CASE( "IME commit sends once", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    fixture.armInput();
+    auto* view = fixture.view();
+    CHECK( view->testAttribute( Qt::WA_InputMethodEnabled ) );
+    CHECK( view->inputMethodQuery( Qt::ImEnabled ).toBool() );
+    // Composition is not sent; only the committed text is.
+    QInputMethodEvent composing( QStringLiteral( "e" ), {} );
+    QApplication::sendEvent( view, &composing );
+    QTest::qWait( 50 );
+    CHECK( fixture.port->calls.load() == 0 );
+    QInputMethodEvent commit;
+    commit.setCommitString( QString::fromUtf8( "\xc3\xa9" ) );
+    QApplication::sendEvent( view, &commit );
+    REQUIRE( fixture.sentBecomes( "\xc3\xa9" ) );
+    QTest::qWait( 100 );
+    CHECK( fixture.sent() == "\xc3\xa9" );
+    CHECK( fixture.port->calls.load() == 1 );
+}
+
+TEST_CASE( "CtrlC reaches terminal", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    fixture.armInput();
+    // Ctrl+C is the device's interrupt, not the application's Copy. Qt reports the physical
+    // Control key as Meta on macOS, where Command (Qt's Control there) keeps Copy.
+#ifdef Q_OS_MACOS
+    const auto physicalControl = Qt::MetaModifier;
+    fixture.press( Qt::Key_C, Qt::ControlModifier );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+#else
+    const auto physicalControl = Qt::ControlModifier;
+#endif
+    fixture.press( Qt::Key_C, physicalControl );
+    REQUIRE( fixture.sentBecomes( "\x03" ) );
+    // Alt+key is ESC then the key; Tab stays in the viewport.
+    fixture.press( Qt::Key_X, Qt::AltModifier );
+    fixture.press( Qt::Key_Tab );
+    REQUIRE( fixture.sentBecomes( QByteArray( "\x03\x1bx\t" ) ) );
+    CHECK( QApplication::focusWidget() == fixture.view() );
+    fixture.press( Qt::Key_Left );
+    fixture.press( Qt::Key_Escape );
+    REQUIRE( fixture.sentBecomes( QByteArray( "\x03\x1bx\t\x1b[D\x1b" ) ) );
+}
+
+TEST_CASE( "Multiline paste requires approval", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    fixture.armInput();
+    int asked = 0;
+    bool approve = false;
+    fixture.view()->setPasteConfirmer( [ & ]( int lines ) {
+        asked = lines;
+        return approve;
+    } );
+    QApplication::clipboard()->setText( QStringLiteral( "one\ntwo" ) );
+    fixture.press( Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
+    REQUIRE( waitUiState( [ & ] { return asked == 2; } ) );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+
+    // Approved: one write, line ends as CR.
+    asked = 0;
+    approve = true;
+    fixture.press( Qt::Key_Insert, Qt::ShiftModifier );
+    REQUIRE( fixture.sentBecomes( "one\rtwo" ) );
+    CHECK( asked == 2 );
+    CHECK( fixture.port->calls.load() == 1 );
+
+    // One line needs no question.
+    asked = 0;
+    QApplication::clipboard()->setText( QStringLiteral( "single\n" ) );
+    fixture.press( Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
+    REQUIRE( fixture.sentBecomes( "one\rtwosingle\r" ) );
+    CHECK( asked == 0 );
+
+    // Automation switches the tab back to its log while the question is open: the view is
+    // deleted under the question, and the approved paste is dropped without touching it.
+    REQUIRE( fixture.run( CommanderAction::SetTerminalAutomationPermission, fixture.epoch(), true )
+                 .ok() );
+    QPointer<TerminalScreenView> watched( fixture.view() );
+    bool deletedDuringQuestion = false;
+    watched->setPasteConfirmer( [ & ]( int ) {
+        auto log = fixture.epoch();
+        log.mode = QStringLiteral( "log" );
+        REQUIRE( fixture.run( CommanderAction::SetTerminalMode, log ).ok() );
+        QCoreApplication::sendPostedEvents( nullptr, QEvent::DeferredDelete );
+        deletedDuringQuestion = watched.isNull();
+        return true;
+    } );
+    QApplication::clipboard()->setText( QStringLiteral( "three\nfour" ) );
+    fixture.press( Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier );
+    REQUIRE( waitUiState( [ & ] { return watched.isNull(); } ) );
+    CHECK( deletedDuringQuestion );
+    QTest::qWait( 100 );
+    CHECK( fixture.sent() == "one\rtwosingle\r" );
+}
+
+TEST_CASE( "A newline-free prompt is edited while logs arrive", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    fixture.armInput();
+    cilogg_test::receiveOnWorker( *fixture.session, "boot log 1\r\n> " );
+    REQUIRE( waitUiState( [ & ] { return fixture.view()->rowText( 1 ).startsWith( "> " ); } ) );
+    // Each key goes out at once: no line buffer waits for Enter.
+    fixture.type( QStringLiteral( "ab" ) );
+    REQUIRE( fixture.sentBecomes( "ab" ) );
+    cilogg_test::receiveOnWorker( *fixture.session, "ab" );
+    // The device logs mid-edit and redraws its prompt.
+    cilogg_test::receiveOnWorker( *fixture.session, "\r\nlog line 2\r\n> ab" );
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.view()->rowText( 3 ).startsWith( QStringLiteral( "> ab" ) );
+    } ) );
+    CHECK( fixture.view()->rowText( 2 ).startsWith( QStringLiteral( "log line 2" ) ) );
+    // The redraws did not move the keys away from the viewport.
+    CHECK( QApplication::focusWidget() == fixture.view() );
+    fixture.press( Qt::Key_Backspace );
+    fixture.type( QStringLiteral( "c" ) );
+    fixture.press( Qt::Key_Return );
+    REQUIRE( fixture.sentBecomes( "ab\x7f"
+                                  "c\r" ) );
 }
 #endif

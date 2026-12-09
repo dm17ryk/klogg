@@ -2190,6 +2190,8 @@ void MainWindow::createMenus()
     if ( terminalInspectAction_ != nullptr ) {
         viewMenu->addAction( terminalInspectAction_ );
         viewMenu->addAction( terminalAutomationAction_ );
+        viewMenu->addAction( terminalInputAction_ );
+        viewMenu->addAction( terminalInputPermissionAction_ );
     }
     viewMenu->addSeparator();
     viewMenu->addAction( reloadAction );
@@ -4937,6 +4939,12 @@ CommanderResult MainWindow::commanderInvokeAction( const CommanderRequest& reque
     if ( !action->isEnabled() ) {
         return commanderFailure( CommanderResultCode::ExecutionFailed,
                                  tr( "Action %1 is disabled." ).arg( request.objectName ) );
+    }
+    if ( isUiUserOnly( action ) ) {
+        LOG_DEBUG << "Commander invoke_action refused: user-only action "
+                  << request.objectName.toStdString();
+        return commanderFailure( CommanderResultCode::ExecutionFailed,
+                                 tr( "Only the user can operate %1." ).arg( request.objectName ) );
     }
 
     // Dialog actions may enter a modal event loop. Acknowledge the command first so
