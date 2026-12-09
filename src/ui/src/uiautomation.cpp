@@ -11,6 +11,8 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMetaProperty>
 #include <QMouseEvent>
 #include <QPersistentModelIndex>
@@ -20,6 +22,8 @@
 #include <QSet>
 #include <QTextEdit>
 #include <QTimer>
+#include <QToolBar>
+#include <QToolButton>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -288,6 +292,59 @@ CommanderResult setObject( const UiObject& entry, const QVariantMap& properties 
 }
 } // namespace
 
+namespace {
+// Whether a click or key on this widget could trigger a user-only action that the widget shows
+// rather than owns: a menu or menu bar row, a tool bar button or a tool button's action.
+bool triggersUserOnlyAction( QWidget* widget, const QString& keys, const QVariantMap& gesture )
+{
+    if ( widget == nullptr ) {
+        return false;
+    }
+    if ( auto* button = qobject_cast<QToolButton*>( widget ) ) {
+        return isUiUserOnly( button->defaultAction() );
+    }
+    const auto actions = widget->actions();
+    const bool shows = qobject_cast<QMenu*>( widget ) != nullptr
+                       || qobject_cast<QMenuBar*>( widget ) != nullptr
+                       || qobject_cast<QToolBar*>( widget ) != nullptr;
+    if ( !shows || std::none_of( actions.begin(), actions.end(),
+                                 []( const QAction* action ) { return isUiUserOnly( action ); } ) ) {
+        return false;
+    }
+    if ( !keys.isEmpty() ) {
+        // Moving between rows is harmless; Return, Space and mnemonics trigger one.
+        static const QSet<int> navigation{ Qt::Key_Up,     Qt::Key_Down,   Qt::Key_Left,
+                                           Qt::Key_Right,  Qt::Key_Home,   Qt::Key_End,
+                                           Qt::Key_PageUp, Qt::Key_PageDown, Qt::Key_Escape };
+        const auto sequence = QKeySequence::fromString( keys, QKeySequence::PortableText );
+        return sequence.count() != 1 || !navigation.contains( sequence[ 0 ].key() );
+    }
+    const auto actionAt = [ widget ]( const QPoint& point ) -> QAction* {
+        if ( auto* menu = qobject_cast<QMenu*>( widget ) ) {
+            return menu->actionAt( point );
+        }
+        if ( auto* bar = qobject_cast<QMenuBar*>( widget ) ) {
+            return bar->actionAt( point );
+        }
+        return static_cast<QToolBar*>( widget )->actionAt( point );
+    };
+    if ( gesture.isEmpty() ) {
+        // A plain activation of the bar or menu itself.
+        return false;
+    }
+    const QPoint start( gesture.value( "x", widget->rect().center().x() ).toInt(),
+                        gesture.value( "y", widget->rect().center().y() ).toInt() );
+    if ( isUiUserOnly( actionAt( start ) ) ) {
+        return true;
+    }
+    if ( gesture.contains( "toX" ) && gesture.contains( "toY" ) ) {
+        const QPoint end( gesture.value( "toX" ).toInt(), gesture.value( "toY" ).toInt() );
+        return isUiUserOnly( actionAt( end ) );
+    }
+    return false;
+}
+} // namespace
+
 CommanderResult executeUiAutomation( QWidget* owner, const CommanderRequest& request,
                                      const QList<QWidget*>& extraRoots )
 {
@@ -404,6 +461,19 @@ CommanderResult executeUiAutomation( QWidget* owner, const CommanderRequest& req
                                      QStringLiteral( "A modal dialog blocks this action." ) );
         }
     }
+    // Keys go to the focus proxy chain's end, so that is the control they would operate.
+    const QObject* operated = object;
+    if ( widget != nullptr && !request.searchText.isEmpty() ) {
+        for ( auto* proxy = widget->focusProxy(); proxy != nullptr; proxy = proxy->focusProxy() ) {
+            operated = proxy;
+        }
+    }
+    if ( isUiUserOnly( object ) || isUiUserOnly( operated )
+         || triggersUserOnlyAction( widget, request.searchText, request.definitionPayload ) ) {
+        LOG_DEBUG << "UI mutation rejected: user-only control";
+        return commanderFailure( CommanderResultCode::ExecutionFailed,
+                                 QStringLiteral( "Only the user can operate this control." ) );
+    }
     if ( request.action == CommanderAction::SetUi ) {
         return setObject( entry, request.definitionPayload );
     }
@@ -483,6 +553,16 @@ CommanderResult executeUiAutomation( QWidget* owner, const CommanderRequest& req
     LOG_DEBUG << "UI activation queued: " << entry.path.toStdString();
     queueUiActivation( object, request.searchText, request.definitionPayload );
     return commanderSuccess( {}, { { "queued", true }, { "objectPath", entry.path } } );
+}
+
+bool isUiUserOnly( const QObject* object )
+{
+    for ( auto* current = object; current != nullptr; current = current->parent() ) {
+        if ( current->property( kUiUserOnlyProperty ).toBool() ) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void queueUiActivation( QObject* object, const QString& keySequence, const QVariantMap& gesture )

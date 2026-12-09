@@ -380,6 +380,9 @@ class MainWindow : public QMainWindow,
     CommanderResult runTerminalGuiRequest( CrawlerWidget* crawler, CommanderRequest request );
     QAction* terminalInspectAction_ = nullptr;
     QAction* terminalAutomationAction_ = nullptr;
+    // UT03a: "Type into device" (arms the viewport) and "Allow automation to type".
+    QAction* terminalInputAction_ = nullptr;
+    QAction* terminalInputPermissionAction_ = nullptr;
     QString capturePaneLayout( const std::map<const QWidget*, int>& savedIndexByWidget ) const;
     bool applySavedPaneLayout( PaneLayout& layout, std::map<int, LogPane*>& paneBySavedIndex );
     void restorePaneSelection( const PaneLayout& layout, const OpenedFilesList& openedFiles );

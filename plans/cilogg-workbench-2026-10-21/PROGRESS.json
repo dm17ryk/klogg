@@ -3237,7 +3237,7 @@
           "status": "in_progress",
           "integrationState": "open_pr",
           "issue": "https://github.com/dm17ryk/klogg/issues/288",
-          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan merged (#289); Task 1 (session input core) in review; Tasks 2 (same-viewport input) and 3 (shared operations) follow.",
+          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan merged (#289); Task 1 (session input core) merged (#331); Task 2 (same-viewport input) in review; Task 3 (shared operations) follows.",
           "evidence": [
             "slices/UT03a-armed-direct-input.md"
           ],
@@ -3246,7 +3246,7 @@
           "implementationSlices": [
             {
               "id": "UT03a1",
-              "status": "in_review",
+              "status": "completed",
               "scope": "Session input core: arming through the writer ManualArmed mode (disarmed/arming/armed/disarming), typed text, named keys and pastes as private Manual writes (no capture line, no dataTransmitted, payload dropped when the write retires), input_armed refusals for Actions, response steps and sendBytes, reported cancellation of queued automated writes, actionSent only after admission (an observer that cancels the send withdraws the still-queued write), and a runtime input permission that ends with the connection, the attachment or its revocation.",
               "issue": "https://github.com/dm17ryk/klogg/issues/288",
               "evidence": [
@@ -3257,6 +3257,22 @@
               "limitations": [
                 "No GUI input yet (Task 2) and no public input operations yet (Task 3); the ActivityJournal redaction ships with the operations in Task 3.",
                 "Offscreen and fake-port only: no hardware, bench or installed-package evidence."
+              ],
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/331",
+              "mergeCommit": "cd1c2a98"
+            },
+            {
+              "id": "UT03a2",
+              "status": "in_review",
+              "scope": "Same-viewport input: the checkable Type into device control (terminal status line and View menu, its own icon, no default shortcut, enabled only while the screen is attached) arms the UT02a terminal view; while arming or armed the view takes focus, frames itself, says where typing goes, maps keys (printable text, Ctrl+letter C0 controls with Ctrl+C reaching the device through ShortcutOverride, Alt+key as ESC prefix, named keys through the model), sends committed IME text once and asks before a multi-line paste. Unarmed it takes no keys. Allow automation to type grants the runtime input permission from the GUI only. get_terminal_state reports inputState, inputPermitted, lastInputRefusal and discardedInputBytes.",
+              "issue": "https://github.com/dm17ryk/klogg/issues/288",
+              "evidence": [
+                "../../tests/ui/terminalscreenview_test.cpp"
+              ],
+              "localVerification": "2026-12-08, MSVC v145 / Qt 6.10.1 RelWithDebInfo, KLOGG_SHARED_SERIAL_WRITER and KLOGG_ENABLE_TERMINAL ON, offscreen with a fake serial port. cilogg_itests [terminal],[UT02a],[UT03a]: 15 test cases, 439 assertions passed. The run was repeated 4 times, 6 more [UT03a] runs passed, and 3 [UT03a] runs passed under full CPU load. cilogg_tests [serial],[terminal],[UT02a],[UT03a],[D01c-owner],[commander],[actions]: 200 test cases, 4671 assertions passed. Syntax-only clang-cl checks passed with the flags ON and OFF. RED: the first GUI run of the new tests failed 3 of 8 cases. One of those failures was a real defect: a background tab's first file load called setFocus on its parked log view and took the keys from the armed screen. It is fixed in CrawlerWidget (only a shown tab takes focus on first load, and the parked log view's focus proxy is the terminal). The other two were test timing and target issues. A later failure was reproduced deterministically (a search-completer popup stays the active window on the offscreen platform) and fixed in the test.",
+              "limitations": [
+                "GUI input reaches the session directly from the GUI dispatcher; the shared Commander, CLI, MCP and Python input operations and the ActivityJournal redaction are Task 3.",
+                "Offscreen and fake-port only: native IME, focus on real desktops, hardware and installed-package evidence stay pending until UT12."
               ]
             }
           ]
