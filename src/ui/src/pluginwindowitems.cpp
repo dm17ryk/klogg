@@ -283,7 +283,7 @@ void PluginWindowItems::buildStatus( const cp::PluginManager::MenuSource& plugin
     if ( item.value( "tooltip_provider" ).toBool() ) {
         // The static tooltip shows while the plugin answers, and when it does not.
         tooltips( plugin.id )
-            ->watch( button, [ this, pluginId = plugin.id, menuId, item,
+            ->watch( button, [ pluginId = plugin.id, menuId, item,
                                guarded = QPointer<QToolButton>( button ) ]( const QPoint& ) {
                 PluginTooltips::Target target;
                 if ( !guarded ) {
