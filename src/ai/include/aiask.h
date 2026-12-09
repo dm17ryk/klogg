@@ -183,6 +183,8 @@ struct HistoryEntry {
     std::vector<quint64> sentLines;
     QString kind = QStringLiteral( "ask" ); // ask, or search (#340)
     QVariantMap proposal; // search: the proposal and its check (aisearch.h), empty otherwise
+    // similar (#351): the hits ({text, score, lineCount, lines}) and the index they come from
+    QVariantMap similar;
     // How long the provider took and the tokens it reported (-1: not reported), so latency and
     // tokens/s can be read per run.
     qint64 elapsedMs = -1;
