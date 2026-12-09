@@ -89,6 +89,7 @@ add_executable(cilogg_tests
     capturedataset_test.cpp
     logformatregistry_test.cpp
     formatrecognition_test.cpp
+    messageassembly_test.cpp
     tests_main.cpp
 )
 
