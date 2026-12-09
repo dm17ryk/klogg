@@ -10,6 +10,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QNetworkAccessManager>
+#include <QPointer>
 #include <QSet>
 #include <QSettings>
 #include <QVariantMap>
@@ -18,6 +19,10 @@
 #include <map>
 #include <memory>
 #include <vector>
+
+namespace cilogg::github {
+class GitHubAccount;
+}
 
 namespace cilogg::plugins {
 class PackStore;
@@ -50,6 +55,9 @@ public:
                    const QString& origin = {} );
     // Where personal access tokens are kept (default: the operating system credential store).
     void setPatStore( std::unique_ptr<PatStore> store );
+    // Sign in with GitHub (#339): GitHub repositories read with the repository's own token first,
+    // then this account's sign-in, then without a token. None by default.
+    void setGitHubAccount( cilogg::github::GitHubAccount* account );
     // The key the personal access token of an Azure DevOps repository is kept under: the CILogg
     // profile (the plugin data folder), the repository ID and its address, so neither another
     // CILogg copy nor a later repository with another address can read it. Empty when there is
@@ -425,8 +433,10 @@ private:
     QString gitExecutable() const;
     void acquireCredential( const RepositoryRecord& record, const AzureDevOpsLocation& location,
                             const SignInRequest& request, CredentialDone done );
-    // A GitHub repository's credential (issue #242): its stored token as a Bearer token, or the Git
-    // credential manager's for github.com.
+    // A GitHub repository's credential (issue #242, #339), in this order: the repository's own
+    // token (a PAT given now or stored) as a Bearer token; the GitHub sign-in; then, for the
+    // credential manager source, the Git credential manager's for github.com, and for the PAT
+    // source no credential at all (a null credential with an empty error: read without one).
     void acquireGitHubCredential( const RepositoryRecord& record, const SignInRequest& request,
                                   CredentialDone done );
     // A download with a repository's credential: after success a credential manager credential is
@@ -435,7 +445,8 @@ private:
     void fetchWithCredential( const QString& url, qint64 limit, const QString& jobId,
                               const DownloadAuth& base, bool interactive, bool retried,
                               const std::function<void( CredentialDone )>& credentialFor,
-                              const std::function<void()>& retry, DownloadHandler done );
+                              const std::function<void( bool countsAsRetry )>& retry,
+                              DownloadHandler done );
     // The catalog of one repository, signed in when it needs it. A credential manager
     // credential refused with 401 is rejected and asked for once more only when interactive.
     void fetchRepositoryCatalog( const RepositoryRecord& record, const QString& jobId,
@@ -588,6 +599,7 @@ private:
     std::map<QString, WaitingCommit> waitingCommits_;
     QString hostVersion_;
     std::unique_ptr<PatStore> patStore_ = createSystemPatStore();
+    QPointer<cilogg::github::GitHubAccount> gitHubAccount_;
     QStringList deletingTokens_; // token deletions the store is working on
     bool storageScanActive_ = false;
     int storageTicks_ = 0;

@@ -2983,12 +2983,33 @@
       ]
     },
     "MD02": {
-      "status": "planned",
+      "status": "in_progress",
       "commit": null,
       "pullRequest": null,
       "evidence": [],
-      "limitations": [],
-      "slices": []
+      "limitations": [
+        "MD02a is the decoding core slice; the DEC01 checksum outcomes with the real EHCP pack belong to MD05, and later MD02 slices stay open."
+      ],
+      "slices": [
+        {
+          "id": "MD02a",
+          "status": "in_progress",
+          "scope": "Decoding core in src/logformat (issue https://github.com/dm17ryk/klogg/issues/61): record envelope extraction (whole record, timestamp + RX/TX direction) with literal, hex, Base64 and escape codecs that map every payload byte to its line, UTF-16 units and file bytes; bounded per-flow reassembly keyed by source, generation, endpoint, direction and profile revision behind a framer interface (Complete/NeedMore/NotFrame) that pack decoders implement; the preview's EHCI body accumulation moved onto the same mapped bytes with no behaviour change",
+          "evidence": [
+            "../../src/logformat/include/logrecordextractor.h",
+            "../../src/logformat/include/messagereassembly.h",
+            "../../tests/unit/messageassembly_test.cpp",
+            "../../tests/unit/previewassembly_test.cpp"
+          ],
+          "limitations": [
+            "C++ owns envelopes, codecs, bounded flow state, limits and provenance only; protocol framing stays in the TShark/Lua packs, and the tests use a synthetic test-only length-prefix framer.",
+            "Covers the DEC01 length/split provenance, DEC02 isolation and the DEC05 codecs; the DEC01 checksum outcomes need the real pack and are verified in MD05.",
+            "Fixtures are synthetic only; no pack files or captured panel payloads are added.",
+            "Local Windows evidence is distinct from hosted CI, other platforms and release qualification."
+          ],
+          "localVerification": "2026-12-09 Windows MSVC RelWithDebInfo cilogg_tests after the fifth review round's fix (pending-limit cut charged to the budget; stale, unmapped and provisional fragments refused before anything drains; overflow-free NeedMore limit check): [MD02],[logformat],[previewassembly],[F02] 55 cases / 596563 assertions pass; full cilogg_tests 905 cases / 662100 assertions pass (in round three one full run under heavy machine load had 1 failed assertion that was not captured; every later run passed); GCC 13.2 syntax pass with the project's GCC warnings plus -Wdangling-reference and a clang syntax pass clean on the changed sources"
+        }
+      ]
     },
     "MD03": {
       "status": "planned",

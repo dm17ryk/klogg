@@ -357,6 +357,21 @@ to a catalog or package request is treated as "Sign-in needed" and is never pars
    stored per repository like an Azure DevOps PAT, not as Propose Changes' GitHub sign-in, and is
    sent as `Authorization: Bearer`.
 
+**Sign in with GitHub (#339).** Settings > Updates has a *Sign in with GitHub* button. It opens
+GitHub in the web browser (OAuth with a loopback redirect to `http://127.0.0.1:<port>/callback`,
+PKCE and a random `state`, scope `repo`). The token is kept in the operating system credential
+store only, never in settings or the log. The credential for a GitHub repository is chosen in this
+order:
+1. The repository's own personal access token, when one is stored.
+2. The GitHub sign-in, when CILogg is signed in.
+3. Otherwise the Git Credential Manager for a repository set to use it, and no credential for a
+   repository set to use a personal access token (a public repository reads fine without one).
+
+When GitHub answers 401 to the sign-in, CILogg marks it expired ("GitHub sign-in expired"), repeats
+the request once without it and uses it no more until the user signs in again. Sign out deletes the
+token and asks GitHub to revoke it. `get_github_account` reports the state, the login and the last
+known rate limit; `github_account_sign_out` signs out. Neither ever returns the token.
+
 **Errors.** GitHub answers a request without access to a private repository with 404 (or 403),
 so a missing catalog and a sign-in without access look the same.
 - Both are reported as "Sign-in needed" with the text "Not found, or this sign-in has no access

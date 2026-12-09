@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "messagereassembly.h"
+
 #include <QStringList>
 #include <QVariantMap>
 #include <QVector>
@@ -15,6 +17,10 @@ struct PreviewAssembly {
     qint64 expectedBytes = 0;
     qint64 receivedBytes = 0;
     int excludedPrefixRows = 0;
+    // The built-in EHCI framing's assembled body with the origin of each byte (MD02a, issue
+    // #61): the row and UTF-16 units in `lines` it came from. A byte for the line ending between
+    // two rows has an empty text span at the end of the earlier row. Empty for stream carriers.
+    cilogg::logformat::MappedBytes body;
     QVariantMap metadata() const;
 };
 

@@ -92,10 +92,18 @@
 #include "startupprogress.h"
 #include "updateuicontroller.h"
 #include "versionchecker.h"
+#include "githubaccount.h"
+
+#include <QStatusBar>
 
 class KloggApp : public QApplication {
 
     Q_OBJECT
+
+    // get_github_account refreshes the rate limit when the last reading is older than this.
+    static constexpr qint64 GitHubRateLimitMaxAgeSeconds = 60;
+    // How long the "GitHub sign-in expired" notice stays in the status bar.
+    static constexpr int GitHubExpiredNoticeMs = 30000;
 
   public:
     KloggApp( int& argc, char* argv[] )
@@ -682,6 +690,26 @@ class KloggApp : public QApplication {
                       { QStringLiteral( "complete" ), report.ok },
                       { QStringLiteral( "error" ), report.error } } );
         }
+        if ( request.action == CommanderAction::GetGitHubAccount ) {
+            // #339: the sign-in state, the login and the last known rate limit. The token is
+            // never part of the answer. A stale rate limit is refreshed in the background and
+            // shows in the next answer.
+            auto& account = cilogg::github::GitHubAccount::shared();
+            const auto limit = account.rateLimit();
+            if ( !limit.known()
+                 || limit.checkedAt.secsTo( QDateTime::currentDateTimeUtc() )
+                        > GitHubRateLimitMaxAgeSeconds ) {
+                account.refreshRateLimit();
+            }
+            return commanderSuccess( {}, account.status() );
+        }
+        if ( request.action == CommanderAction::GitHubAccountSignOut ) {
+            // The token leaves this process at once; removing it from the keychain and
+            // revoking it at GitHub finish in the background.
+            auto& account = cilogg::github::GitHubAccount::shared();
+            account.signOut();
+            return commanderSuccess( {}, account.status() );
+        }
         if ( request.action == CommanderAction::GetPlugins ) {
             // `hostFeatures`: what this CILogg supports, with versions, such as
             // `python_decoders` for configuration packs' Python decoders (MD03b).
@@ -1235,6 +1263,20 @@ class KloggApp : public QApplication {
         // Only the primary GUI process binds the updater to this installation. CLI and
         // secondary processes leave the persisted update transaction alone.
         versionChecker_.activate();
+        // #339: the GitHub sign-in (when there is one) raises the release check's rate limit.
+        // Only the primary GUI process reads the keychain for it.
+        auto& gitHubAccount = cilogg::github::GitHubAccount::shared();
+        versionChecker_.setGitHubAccount( &gitHubAccount );
+        pluginManager_.setGitHubAccount( &gitHubAccount );
+        connect( &gitHubAccount, &cilogg::github::GitHubAccount::signInExpired, this, [ this ] {
+            const auto notice = tr( "GitHub sign-in expired. Sign in again in Settings > Updates." );
+            for ( const auto& [ windowSession, window ] : mainWindows_ ) {
+                Q_UNUSED( windowSession );
+                if ( window != nullptr ) {
+                    window->statusBar()->showMessage( notice, GitHubExpiredNoticeMs );
+                }
+            }
+        } );
         versionChecker_.startCheck();
         // Like the application updater, the plugin update check never runs in automation or
         // headless mode (docs/plugin-repositories.md 3.7).

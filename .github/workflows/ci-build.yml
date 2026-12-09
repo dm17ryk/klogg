@@ -407,7 +407,11 @@ jobs:
 
       - uses: ./.github/actions/cilogg-version
       - uses: ./.github/actions/prepare-workspace-env
+      # Sign in with GitHub (#339): the OAuth App's client secret, read by CMake at configure time
+      # and never printed. Empty in pull requests from forks: the build then hides the sign-in.
       - uses: ./.github/actions/docker-build
+        env:
+          CILOGG_GITHUB_OAUTH_SECRET: ${{ secrets.CILOGG_GITHUB_OAUTH_SECRET }}
       - uses: ./.github/actions/docker-run-tests
       - name: Workbench native parity (Qt-only)
         if: ${{ matrix.config.native_parity }}
@@ -597,7 +601,10 @@ jobs:
       - uses: ./.github/actions/agent-setup
       - uses: ./.github/actions/cilogg-version
       - uses: ./.github/actions/prepare-workspace-env
+      # Sign in with GitHub (#339): see the Linux build.
       - uses: ./.github/actions/agent-build
+        env:
+          CILOGG_GITHUB_OAUTH_SECRET: ${{ secrets.CILOGG_GITHUB_OAUTH_SECRET }}
       - uses: ./.github/actions/agent-run-tests
       - uses: ./.github/actions/agent-package-mac
         with:
@@ -762,7 +769,10 @@ jobs:
         with:
           arch: ${{ matrix.config.devcmd_arch }}
 
+      # Sign in with GitHub (#339): see the Linux build.
       - uses: ./.github/actions/agent-build
+        env:
+          CILOGG_GITHUB_OAUTH_SECRET: ${{ secrets.CILOGG_GITHUB_OAUTH_SECRET }}
       - uses: ./.github/actions/agent-run-tests
         if: ${{ matrix.config.arch != 'arm64' }}
       - uses: ./.github/actions/workbench-parity

@@ -77,6 +77,7 @@ add_executable(cilogg_tests
     singleinstance_test.cpp
     ${CMAKE_SOURCE_DIR}/src/app/messagereceiver.h
     versionchecker_test.cpp
+    github_signin_test.cpp
     installprepare_test.cpp
     wrappedstring_test.cpp
     datasetschema_test.cpp
@@ -87,6 +88,7 @@ add_executable(cilogg_tests
     capturedataset_test.cpp
     logformatregistry_test.cpp
     formatrecognition_test.cpp
+    messageassembly_test.cpp
     tests_main.cpp
 )
 
