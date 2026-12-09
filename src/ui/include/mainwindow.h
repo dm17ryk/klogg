@@ -456,6 +456,11 @@ class MainWindow : public QMainWindow,
     CommanderResult commanderGetCommStatus( const CommanderRequest& request ) const;
     CommanderResult commanderSetLogging( const CommanderRequest& request, bool enabled );
     CommanderResult commanderAddComment( const CommanderRequest& request );
+    // #259c: opens and reloads the tabs process steps write their kept output to.
+    void connectResponseOutputTabs();
+    // #259c review round 3: applies ResponseOutputViews::retire to the view of `filePath`, in
+    // whichever window shows it.
+    void retireResponseOutputView( const QString& filePath );
     CommanderResult commanderGetResponseCounter( const CommanderRequest& request ) const;
     CommanderResult commanderResetResponseCounter( const CommanderRequest& request );
     CommanderResult commanderClearComm( const CommanderRequest& request );

@@ -990,7 +990,11 @@ dot or a space but a `.` or `..` folder before the file name, as in `./run.sh` o
 `C:\x\..\cmd.exe`, which is allowed outside a `\\?\` or `\\.\` path: Windows would rewrite
 `run.bat\.` into `run.bat`), nor may the arguments of cmd.exe or a batch file (`.bat`, `.cmd`,
 also drive-relative as `C:cmd.exe`) hold a placeholder: the store refuses such a pack, by the same
-rule as Edit Response. (The user's own actions file keeps such a step as written, with a warning,
+rule as Edit Response. A process step may also say where its kept output goes (#259c):
+`output_tab` (a tab name of at most 100 characters, not only spaces, without a control or
+invisible format character) and `output_marker` (`true` or `false`); the store refuses other
+values, and either field on a step of another kind. They only route output and run nothing, so they
+are no part of the trust (an edit of them alone asks nothing). (The user's own actions file keeps such a step as written, with a warning,
 and its response runs none of its steps; a pack is refused whole instead.) Just before a program
 starts, CILogg resolves it to the file that will run, checks that file (and the file it links to)
 again, and starts it by that absolute path; the journal names that file (`resolvedProgram`). The

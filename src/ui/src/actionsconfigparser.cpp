@@ -12,6 +12,7 @@
 #include <QSet>
 
 #include "log.h"
+#include "processstepsafety.h"
 
 namespace {
 QByteArray stripLineComments( const QByteArray& input )
@@ -383,7 +384,8 @@ void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* ou
                                       "arguments",      "working_directory",
                                       "wait",           "timeout_ms",
                                       "capture",        "capture_stderr",
-                                      "filter",         "stop_on_failure" };
+                                      "filter",         "stop_on_failure",
+                                      "output_tab",     "output_marker" };
     for ( const auto& key : unknownKeys( object, knownKeys ) ) {
         warn( QString( "Unknown process step property '%1'" ).arg( key ) );
     }
@@ -438,6 +440,15 @@ void readResponseProcessStep( const QJsonObject& object, ResponseProcessStep* ou
     flag( object, "", "capture", &out->capture );
     flag( object, "", "capture_stderr", &out->captureStderr );
     flag( object, "", "stop_on_failure", &out->stopOnFailure );
+    // #259c: where the kept output goes. A tab name CILogg does not take keeps no tab.
+    flag( object, "", "output_marker", &out->outputMarker );
+    text( "output_tab", &out->outputTab );
+    if ( !responseProcessOutputTabRefusal( out->outputTab ).isEmpty() ) {
+        out->outputTab.clear();
+        warn( QString( "Invalid process step output_tab (a name of at most %1 characters, not only "
+                       "spaces, without a control character)" )
+                  .arg( cilogg::plugins::processstep::MaxOutputTabNameChars ) );
+    }
     if ( object.contains( "timeout_ms" ) ) {
         const auto timeout = object.value( "timeout_ms" );
         if ( timeout.isDouble() && timeout.toDouble() >= 0
