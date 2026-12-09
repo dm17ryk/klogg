@@ -597,7 +597,7 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
     {
         QFile file( bigPath );
         REQUIRE( file.open( QIODevice::WriteOnly ) );
-        file.write( "first short line\n" );
+        file.write( "first short line\n\n" ); // an empty line is no oversized record
         file.write( QByteArray( static_cast<int>( AiEmbeddings::ReadChunkBytes ) + 1024, 'a' ) );
         file.write( "\nlast short line\n" );
     }
@@ -613,7 +613,7 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
             QString error;
             const auto request = bigCrawler->analysisRequest( "whole_file", &error );
             return !bigCrawler->isLoadingInProgress() && request
-                   && request->snapshot.lineCount.get() == 3;
+                   && request->snapshot.lineCount.get() == 4;
         },
         10000 ) );
     REQUIRE( aiCommand( window, CommanderAction::AiIndex, { { "action", "build" } }, bigTab ).ok() );
@@ -627,8 +627,8 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
     CHECK( bigStatus.value( "state" ) == "ready" );
     CHECK( bigStatus.value( "texts" ).toInt() == 2 );
     CHECK( bigStatus.value( "partial" ).toBool() );
-    CHECK( bigStatus.value( "partialNote" ).toString().contains( "larger than 8 MiB" ) );
-    CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "line", 2 } }, bigTab )
+    CHECK( bigStatus.value( "partialNote" ).toString().startsWith( "1 lines larger than 8 MiB" ) );
+    CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "line", 3 } }, bigTab )
                .payload.value( "reason" )
            == "line_too_large" );
 }

@@ -312,6 +312,24 @@ TEST_CASE( "ai embeddings group lines by shape", "[ai]" )
     CHECK( heartbeat[ 0 ].lines.size() == LineGrouper::MaxStoredLines );
     CHECK( heartbeat[ 0 ].lineCount == times );
 
+    // Past the stored-lines budget of the whole file, texts keep their counts but no more lines.
+    LineGrouper budget( LineGrouper::DefaultMaxGroups, 3 );
+    for ( size_t i = 0; i < lines.size(); ++i ) {
+        budget.add( i + 1, lines[ i ] );
+    }
+    CHECK( budget.groupedLines() == 7 );
+    const auto budgeted = budget.take();
+    REQUIRE( budgeted.size() == 5 );
+    size_t storedInAll = 0;
+    for ( const auto& group : budgeted ) {
+        storedInAll += group.lines.size();
+    }
+    CHECK( storedInAll == 3 );
+    CHECK( budgeted[ 0 ].lines == std::vector<quint64>{ 1 } ); // line 4 is past the budget
+    CHECK( budgeted[ 0 ].lineCount == 2 );
+    CHECK( budgeted[ 4 ].lines.empty() );
+    CHECK( budgeted[ 4 ].lineCount >= 1 );
+
     CHECK( embeddingPrefixes( "nomic-embed-text:v1.5" ).query
            == QLatin1String( "search_query: " ) );
     CHECK( embeddingPrefixes( "nomic-ai/nomic-embed-text-v1.5-GGUF" ).document
@@ -364,6 +382,7 @@ TEST_CASE( "ai embeddings store an index file and refuse a damaged one", "[ai]" 
     REQUIRE( dir.isValid() );
     VectorIndex index;
     index.model = QStringLiteral( "nomic-embed-text" );
+    index.destination = QStringLiteral( "local|http://127.0.0.1:11434|nomic-embed-text" );
     index.dimension = 4;
     index.sourcePath = QStringLiteral( "C:/logs/run 1.log" );
     index.fileKey = QStringLiteral( "1234:abcd" );
@@ -400,6 +419,15 @@ TEST_CASE( "ai embeddings store an index file and refuse a damaged one", "[ai]" 
     CHECK( read->entries[ 0 ].vector.scale == index.entries[ 0 ].vector.scale );
     CHECK( read->entries[ 1 ].lines == std::vector<quint64>{ 9 } );
     CHECK( read->entries[ 0 ].lineCount == 5 ); // more lines than are stored
+    CHECK( read->destination == index.destination );
+    CHECK( read->entryCount == 2 );
+
+    // The header alone gives what the status shows, without the vectors.
+    const auto header = readVectorIndex( path, &error, true );
+    REQUIRE( header );
+    CHECK( header->destination == index.destination );
+    CHECK( header->entryCount == 2 );
+    CHECK( header->entries.empty() );
 
     // An entry whose vector does not match the dimension is not written.
     auto inconsistent = index;
@@ -418,7 +446,8 @@ TEST_CASE( "ai embeddings store an index file and refuse a damaged one", "[ai]" 
         REQUIRE( huge.open( QIODevice::WriteOnly ) );
         QDataStream out( &huge );
         out.setVersion( QDataStream::Qt_5_15 );
-        out << quint32( 0x43495658 ) << quint32( 2 ) << QStringLiteral( "m" ) << qint32( 4 )
+        out << quint32( 0x43495658 ) << quint32( 3 ) << QStringLiteral( "m" )
+            << QStringLiteral( "local|d|m" ) << qint32( 4 )
             << QStringLiteral( "p" ) << QStringLiteral( "k" ) << quint64( 10 ) << quint64( 10 )
             << false << QString{} << QDateTime::currentDateTimeUtc() << qint64( 1 )
             << quint32( 9000000 );
@@ -634,7 +663,8 @@ TEST_CASE( "ai embeddings builds stop on a cap, an endpoint error and a cancel",
         source.owner = owner.get();
         REQUIRE( embeddings.startBuild( std::move( source ), &error ) );
         owner.reset();
-        CHECK( fixture.state( path, "k" ) == QLatin1String( "cancelled" ) );
+        // The cancel is queued to the GUI thread: the owner may go away on another thread.
+        REQUIRE( waitFor( [ & ] { return fixture.state( path, "k" ) == "cancelled"; } ) );
     }
     SECTION( "a record too large to read is left out and noted" )
     {
@@ -660,9 +690,21 @@ TEST_CASE( "ai embeddings keep the stored index when a rebuild stops and delete 
         return QDir( fixture.directory.path() )
             .entryList( { QStringLiteral( "*.vidx*" ) }, QDir::Files );
     };
-    // Runs `action` once, when the build reaches its writing phase.
+    // Runs `action` once, when the build reaches its writing phase. A connection whose action
+    // never ran is dropped with the section, before the references it holds go away.
+    std::vector<std::shared_ptr<QMetaObject::Connection>> connections;
+    struct DisconnectAll {
+        std::vector<std::shared_ptr<QMetaObject::Connection>>& list;
+        ~DisconnectAll()
+        {
+            for ( const auto& connection : list ) {
+                QObject::disconnect( *connection );
+            }
+        }
+    } const disconnectAll{ connections };
     const auto atWriting = [ & ]( std::function<void()> action ) {
         auto connection = std::make_shared<QMetaObject::Connection>();
+        connections.push_back( connection );
         *connection = QObject::connect(
             &embeddings, &AiEmbeddings::indexChanged, [ &, connection, action ]( const QString& p ) {
                 if ( p == path

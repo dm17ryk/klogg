@@ -30,6 +30,8 @@ public:
     // Every hit is kept in the history with its text: the limit bounds what an entry stores.
     static constexpr int MaxLimit = 200;
     static constexpr int MaxHitLines = 20;
+    // A query text is cut to this before it is redacted (only the first MaxTextChars are sent).
+    static constexpr int MaxQueryChars = 64 * 1024;
 
     // Raw bytes one read may take: a reader returns fewer lines than asked to stay within it.
     static constexpr qint64 ReadChunkBytes = 8 * 1024 * 1024;
@@ -122,7 +124,11 @@ private:
     QString indexPath( const QString& path ) const;
     // A build writes here first; the index replaces the stored one only once the build is kept.
     QString stagingPath( const QString& path ) const;
-    std::shared_ptr<const VectorIndex> loadIndex( const QString& path, QString* error );
+    // The stored index's header (no entries) or the whole index when it is in memory; read from
+    // the file once per version of it (a missing or unusable file too), so status checks stay
+    // cheap on the GUI thread.
+    std::shared_ptr<const VectorIndex> indexHeader( const QString& path );
+    void forgetIndex( const QString& path );
     void finishReading( const QString& path, quint64 id, std::vector<LineGroup> groups,
                         quint64 groupedLines, quint64 skippedLines, quint64 oversizedLines,
                         quint64 scannedLines );
@@ -132,8 +138,8 @@ private:
                       const QString& error );
     void failBuild( const QString& path, const QString& state, const QString& error );
     void progress( const QString& path, quint64 id, quint64 scannedLines );
-    void finishQuery( const QString& id, const EmbedResult& result,
-                      std::shared_ptr<const VectorIndex> index, int limit );
+    void finishQuery( const QString& id, const EmbedResult& result, const QString& path,
+                      std::shared_ptr<const VectorIndex> header, int limit );
     void storeQuery( const QString& id, const QString& state, const QString& error,
                      const QVariantMap& similar, int inputTokens );
 
@@ -143,6 +149,12 @@ private:
     QMap<QString, Build> builds_;
     QMap<QString, Outcome> outcomes_;
     QMap<QString, std::shared_ptr<const VectorIndex>> loaded_;
+    struct Header {
+        QDateTime modified;
+        qint64 size = -1;
+        std::shared_ptr<const VectorIndex> index; // null: no usable index in that file
+    };
+    QMap<QString, Header> headers_;
     struct Running {
         Cancel cancel;
         QElapsedTimer sent;

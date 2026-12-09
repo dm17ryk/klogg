@@ -46,8 +46,12 @@ public:
     // Line numbers kept per distinct text; the count goes on. A message repeated millions of
     // times must not cost gigabytes.
     static constexpr size_t MaxStoredLines = 1000;
+    // Line numbers kept in all: past it, only the counts go on (the index, its file and its load
+    // stay a few tens of megabytes).
+    static constexpr quint64 MaxStoredLinesTotal = 5000000;
 
-    explicit LineGrouper( int maxGroups = DefaultMaxGroups );
+    explicit LineGrouper( int maxGroups = DefaultMaxGroups,
+                          quint64 maxStoredTotal = MaxStoredLinesTotal );
     void add( quint64 lineNumber, const QString& text );
 
     bool capped() const
@@ -66,8 +70,9 @@ public:
 
 private:
     int maxGroups_;
+    quint64 maxStoredTotal_;
+    quint64 storedLines_ = 0;
     QHash<QByteArray, int> byShape_; // SHA-1 of the shape -> group
-
     std::vector<LineGroup> groups_;
     quint64 skippedLines_ = 0;
     quint64 groupedLines_ = 0;
@@ -90,6 +95,9 @@ struct VectorEntry {
 // The vector index of one file, as stored on disk.
 struct VectorIndex {
     QString model;
+    // Where the vectors came from (address and model): the same model name on another server
+    // may give vectors of another space.
+    QString destination;
     int dimension = 0;
     QString sourcePath;
     // Identifies the file's content when the index was built: another key makes the index stale.
@@ -100,15 +108,17 @@ struct VectorIndex {
     QString partialNote;
     QDateTime builtUtc;
     qint64 buildMs = -1;
+    quint32 entryCount = 0; // as the file says; also set when only the header was read
     std::vector<VectorEntry> entries;
 };
 
 // Stored under `directory`, one file per source path.
 QString vectorIndexFileName( const QString& sourcePath );
 bool writeVectorIndex( const QString& path, const VectorIndex& index, QString* error );
-// Reads a whole index; nullopt with the reason when the file is missing, damaged or of another
-// format version.
-std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error );
+// Reads a whole index, or only its header (no entries; entryCount set); nullopt with the reason
+// when the file is missing, damaged or of another format version.
+std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error,
+                                            bool headerOnly = false );
 
 struct SimilarHit {
     int entry = -1;

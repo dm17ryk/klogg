@@ -84,6 +84,7 @@ void AiEmbeddings::setIndexDirectory( const QString& directory )
 {
     directory_ = directory;
     loaded_.clear();
+    headers_.clear();
 }
 
 QString AiEmbeddings::indexPath( const QString& path ) const
@@ -96,19 +97,39 @@ QString AiEmbeddings::stagingPath( const QString& path ) const
     return indexPath( path ) + QStringLiteral( ".new" );
 }
 
-std::shared_ptr<const VectorIndex> AiEmbeddings::loadIndex( const QString& path, QString* error )
+std::shared_ptr<const VectorIndex> AiEmbeddings::indexHeader( const QString& path )
 {
     if ( const auto found = loaded_.value( path ) ) {
         return found;
     }
-    auto read = readVectorIndex( indexPath( path ), error );
-    // Two paths never share a file name, but a damaged or foreign file must not answer for this one.
-    if ( !read || read->sourcePath != path ) {
-        return nullptr;
+    const QFileInfo info( indexPath( path ) );
+    const auto modified = info.exists() ? info.lastModified() : QDateTime{};
+    const auto size = info.exists() ? info.size() : -1;
+    const auto cached = headers_.constFind( path );
+    if ( cached != headers_.constEnd() && cached->modified == modified && cached->size == size ) {
+        return cached->index;
     }
-    auto index = std::make_shared<const VectorIndex>( std::move( *read ) );
-    keepLoaded( path, index );
-    return index;
+    Header header{ modified, size, nullptr };
+    if ( info.exists() ) {
+        QString error;
+        auto read = readVectorIndex( info.filePath(), &error, true );
+        // Two paths never share a file name, but a damaged or foreign file must not answer for
+        // this one.
+        if ( read && read->sourcePath == path ) {
+            header.index = std::make_shared<const VectorIndex>( std::move( *read ) );
+        }
+        else {
+            LOG_INFO << "AI embeddings: no usable index path=" << path << " reason=" << error;
+        }
+    }
+    headers_.insert( path, header );
+    return header.index;
+}
+
+void AiEmbeddings::forgetIndex( const QString& path )
+{
+    loaded_.remove( path );
+    headers_.remove( path );
 }
 
 void AiEmbeddings::keepLoaded( const QString& path, std::shared_ptr<const VectorIndex> index )
@@ -143,8 +164,7 @@ QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
         }
         return map;
     }
-    QString error;
-    const auto index = loadIndex( path, &error );
+    const auto index = indexHeader( path );
     if ( index ) {
         QString staleReason;
         if ( index->fileKey != fileKey ) {
@@ -155,6 +175,9 @@ QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
                                           "now %2." )
                               .arg( index->model, service.embeddingModel() );
         }
+        else if ( index->destination != service.embeddingDestination() ) {
+            staleReason = QStringLiteral( "The index was built with another embedding server." );
+        }
         map.insert( "state", staleReason.isEmpty() ? QStringLiteral( "ready" )
                                                    : QStringLiteral( "stale" ) );
         if ( !staleReason.isEmpty() ) {
@@ -162,7 +185,7 @@ QVariantMap AiEmbeddings::status( const QString& path, const QString& fileKey )
         }
         map.insert( "indexModel", index->model );
         map.insert( "dimension", index->dimension );
-        map.insert( "texts", static_cast<int>( index->entries.size() ) );
+        map.insert( "texts", static_cast<int>( index->entryCount ) );
         map.insert( "totalLines", QVariant::fromValue( index->totalLines ) );
         map.insert( "groupedLines", QVariant::fromValue( index->groupedLines ) );
         map.insert( "partial", index->partial );
@@ -230,12 +253,18 @@ bool AiEmbeddings::startBuild( Source source, QString* error )
              << " lines=" << source.lineCount;
     Q_EMIT indexChanged( source.path );
     // A closed tab stops its build: nothing more is read or sent for it.
+    // The flag stops the reader at once; the rest runs after the tab is gone, so nothing that
+    // reacts to indexChanged sees a tab in the middle of its destruction.
     if ( source.owner ) {
-        connect( source.owner, &QObject::destroyed, this, [ this, path = source.path, id ] {
-            if ( builds_.contains( path ) && builds_[ path ].id == id ) {
-                cancelBuild( path );
-            }
-        } );
+        connect( source.owner, &QObject::destroyed, this, [ cancelled ] { *cancelled = true; } );
+        connect(
+            source.owner, &QObject::destroyed, this,
+            [ this, path = source.path, id ] {
+                if ( builds_.contains( path ) && builds_[ path ].id == id ) {
+                    cancelBuild( path );
+                }
+            },
+            Qt::QueuedConnection );
     }
 
     // Read, redact and group off the GUI thread; the groups are what gets embedded. The reader
@@ -349,6 +378,7 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         build.phase = QStringLiteral( "writing" );
         auto index = std::make_shared<VectorIndex>();
         index->model = build.model;
+        index->destination = build.destination;
         index->dimension = build.dimension;
         index->sourcePath = path;
         index->fileKey = build.fileKey;
@@ -370,6 +400,7 @@ void AiEmbeddings::embedNext( const QString& path, quint64 id )
         index->partialNote = notes.join( QLatin1Char( ' ' ) );
         index->builtUtc = QDateTime::currentDateTimeUtc();
         index->buildMs = build.timer.elapsed();
+        index->entryCount = static_cast<quint32>( build.groups.size() );
         index->entries.reserve( build.groups.size() );
         for ( size_t i = 0; i < build.groups.size(); ++i ) {
             index->entries.push_back( { std::move( build.groups[ i ].text ),
@@ -478,15 +509,22 @@ void AiEmbeddings::finishBuild( const QString& path, quint64 id, std::shared_ptr
         failBuild( path, QStringLiteral( "cancelled" ), QStringLiteral( "Cancelled." ) );
         return;
     }
+    // The stored index is set aside, not removed, until the new one is in place.
     const auto file = indexPath( path );
-    QFile::remove( file );
-    loaded_.remove( path );
+    const auto previous = file + QStringLiteral( ".old" );
+    QFile::remove( previous );
+    const bool hadPrevious = QFile::exists( file ) && QFile::rename( file, previous );
+    forgetIndex( path );
     if ( !QFile::rename( staged, file ) ) {
         QFile::remove( staged );
+        if ( hadPrevious ) {
+            QFile::rename( previous, file );
+        }
         failBuild( path, QStringLiteral( "failed" ),
                    QStringLiteral( "The index could not be stored at %1." ).arg( file ) );
         return;
     }
+    QFile::remove( previous );
     builds_.remove( path );
     keepLoaded( path, index );
     LOG_INFO << "AI embeddings: index built path=" << path << " texts=" << index->entries.size()
@@ -530,7 +568,7 @@ bool AiEmbeddings::deleteIndex( const QString& path, QString* error )
         }
         return false;
     }
-    loaded_.remove( path );
+    forgetIndex( path );
     outcomes_.remove( path );
     QFile file( indexPath( path ) );
     const bool removed = !file.exists() || file.remove();
@@ -550,13 +588,15 @@ int AiEmbeddings::deleteAll()
     }
     int deleted = 0;
     QDir directory( indexDirectory() );
-    const auto files = directory.entryList( { QStringLiteral( "*.vidx" ) }, QDir::Files );
+    // Also what an interrupted write left (.vidx.new, .vidx.old, QSaveFile's temporary files).
+    const auto files = directory.entryList( { QStringLiteral( "*.vidx*" ) }, QDir::Files );
     for ( const auto& name : files ) {
-        if ( directory.remove( name ) ) {
+        if ( directory.remove( name ) && name.endsWith( QLatin1String( ".vidx" ) ) ) {
             ++deleted;
         }
     }
     loaded_.clear();
+    headers_.clear();
     outcomes_.clear();
     return deleted;
 }
@@ -573,7 +613,8 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
     if ( !service.embeddingsEnabled() || service.embeddingDestination().isEmpty() ) {
         return fail( QStringLiteral( "embeddings_disabled" ) );
     }
-    const auto text = query.text.trimmed();
+    // Redaction runs on the GUI thread: over a bounded text (only its start is sent anyway).
+    const auto text = query.text.left( MaxQueryChars ).trimmed();
     if ( text.isEmpty() ) {
         return fail( QStringLiteral( "text_required" ) );
     }
@@ -587,8 +628,9 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
     if ( state == QLatin1String( "stale" ) ) {
         return fail( QStringLiteral( "index_stale" ) );
     }
-    QString loadError;
-    const auto index = loadIndex( query.path, &loadError );
+    // The header is enough here; the whole index is read, if it is not in memory, on a worker
+    // before ranking.
+    const auto index = indexHeader( query.path );
     if ( state != QLatin1String( "ready" ) || !index ) {
         return fail( QStringLiteral( "index_missing" ) );
     }
@@ -625,7 +667,7 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
     entry.model = index->model;
     const QVariantMap similar{ { "origin", query.origin },
                                { "limit", limit },
-                               { "indexTexts", static_cast<int>( index->entries.size() ) },
+                               { "indexTexts", static_cast<int>( index->entryCount ) },
                                { "indexedLines", QVariant::fromValue( index->groupedLines ) },
                                { "partial", index->partial },
                                { "partialNote", index->partialNote },
@@ -668,9 +710,9 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
         self->queries_[ id ].sent.start();
         auto cancel = provider->embed(
             EmbedRequest{ { prefix + sent } },
-            [ self, id, provider, index, limit ]( const EmbedResult& result ) {
+            [ self, id, provider, path, index, limit ]( const EmbedResult& result ) {
                 if ( self ) {
-                    self->finishQuery( id, result, index, limit );
+                    self->finishQuery( id, result, path, index, limit );
                 }
             } );
         if ( self->queries_.contains( id ) ) {
@@ -680,8 +722,8 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
     return id;
 }
 
-void AiEmbeddings::finishQuery( const QString& id, const EmbedResult& result,
-                                std::shared_ptr<const VectorIndex> index, int limit )
+void AiEmbeddings::finishQuery( const QString& id, const EmbedResult& result, const QString& path,
+                                std::shared_ptr<const VectorIndex> header, int limit )
 {
     if ( !queries_.contains( id ) ) {
         return;
@@ -695,26 +737,54 @@ void AiEmbeddings::finishQuery( const QString& id, const EmbedResult& result,
         return;
     }
     const auto query = result.vectors.front();
-    if ( static_cast<int>( query.size() ) != index->dimension ) {
+    if ( static_cast<int>( query.size() ) != header->dimension ) {
         storeQuery( id, QStringLiteral( "failed" ),
                     QStringLiteral( "The query embedding has %1 dimensions, the index %2: rebuild "
                                     "the index." )
                         .arg( query.size() )
-                        .arg( index->dimension ),
+                        .arg( header->dimension ),
                     {}, result.inputTokens );
         return;
     }
     const auto inputTokens = result.inputTokens;
-    // Ranking reads every vector of the index: off the GUI thread.
+    // Reading the index (when it is not in memory) and ranking every vector: off the GUI thread.
     queries_[ id ].cancel = [] {};
-    workers().start( [ id, query, index, limit, inputTokens ] {
-        QVariantList hits;
-        for ( const auto& hit : rankSimilar( *index, query, limit ) ) {
-            hits.append( hitToVariantMap( *index, hit, MaxHitLines ) );
+    const auto file = indexPath( path );
+    workers().start( [ id, query, header, path, file, limit, inputTokens ] {
+        auto index = header;
+        QString error;
+        if ( index->entries.size() != index->entryCount ) {
+            auto read = readVectorIndex( file, &error );
+            // The file must still be the one the query was checked against.
+            if ( read && read->sourcePath == path && read->fileKey == header->fileKey
+                 && read->builtUtc == header->builtUtc ) {
+                index = std::make_shared<const VectorIndex>( std::move( *read ) );
+            }
+            else {
+                index = nullptr;
+                if ( error.isEmpty() ) {
+                    error = QStringLiteral( "The index changed while it was read: search again." );
+                }
+            }
         }
-        onServiceThread( [ id, hits, inputTokens ] {
+        QVariantList hits;
+        if ( index ) {
+            for ( const auto& hit : rankSimilar( *index, query, limit ) ) {
+                hits.append( hitToVariantMap( *index, hit, MaxHitLines ) );
+            }
+        }
+        onServiceThread( [ id, path, index, hits, inputTokens, error ] {
             auto& self = AiEmbeddings::instance();
+            if ( index && !self.loaded_.contains( path ) && !self.builds_.contains( path )
+                 && self.headers_.value( path ).index
+                 && self.headers_.value( path ).index->builtUtc == index->builtUtc ) {
+                self.keepLoaded( path, index );
+            }
             if ( !self.queries_.contains( id ) ) {
+                return;
+            }
+            if ( !index ) {
+                self.storeQuery( id, QStringLiteral( "failed" ), error, {}, inputTokens );
                 return;
             }
             auto similar = self.queries_[ id ].similar;

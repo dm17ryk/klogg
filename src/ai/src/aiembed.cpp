@@ -40,8 +40,9 @@ EmbeddingPrefixes embeddingPrefixes( const QString& model )
     return {};
 }
 
-LineGrouper::LineGrouper( int maxGroups )
+LineGrouper::LineGrouper( int maxGroups, quint64 maxStoredTotal )
     : maxGroups_( std::max( 1, maxGroups ) )
+    , maxStoredTotal_( maxStoredTotal )
 {
 }
 
@@ -60,8 +61,9 @@ void LineGrouper::add( quint64 lineNumber, const QString& text )
     const auto found = byShape_.constFind( key );
     if ( found != byShape_.constEnd() ) {
         auto& group = groups_[ static_cast<size_t>( found.value() ) ];
-        if ( group.lines.size() < MaxStoredLines ) {
+        if ( group.lines.size() < MaxStoredLines && storedLines_ < maxStoredTotal_ ) {
             group.lines.push_back( lineNumber );
+            ++storedLines_;
         }
         ++group.lineCount;
         ++groupedLines_;
@@ -72,7 +74,13 @@ void LineGrouper::add( quint64 lineNumber, const QString& text )
         return;
     }
     byShape_.insert( key, static_cast<int>( groups_.size() ) );
-    groups_.push_back( { text.trimmed().left( MaxTextChars ), { lineNumber }, 1 } );
+    // Past the budget a text keeps no line number of its own, only its count.
+    std::vector<quint64> first;
+    if ( storedLines_ < maxStoredTotal_ ) {
+        first.push_back( lineNumber );
+        ++storedLines_;
+    }
+    groups_.push_back( { text.trimmed().left( MaxTextChars ), std::move( first ), 1 } );
     ++groupedLines_;
 }
 
@@ -110,7 +118,8 @@ QuantizedVector quantize( const std::vector<float>& vector )
 
 namespace {
 constexpr quint32 Magic = 0x43495658; // "CIVX"
-constexpr quint32 FormatVersion = 2; // 2: a line count beside the stored line numbers
+// 2: a line count beside the stored line numbers; 3: the destination the vectors came from.
+constexpr quint32 FormatVersion = 3;
 constexpr int MaxDimension = 16384;
 constexpr quint32 MaxEntries = 10000000;
 
@@ -131,9 +140,12 @@ QString vectorIndexFileName( const QString& sourcePath )
 bool writeVectorIndex( const QString& path, const VectorIndex& index, QString* error )
 {
     // What cannot be read back is not written.
+    quint64 stored = 0;
     for ( const auto& entry : index.entries ) {
+        stored += entry.lines.size();
         if ( static_cast<int>( entry.vector.values.size() ) != index.dimension
-             || entry.lines.size() > LineGrouper::MaxStoredLines ) {
+             || entry.lines.size() > LineGrouper::MaxStoredLines
+             || stored > LineGrouper::MaxStoredLinesTotal ) {
             setError( error, QStringLiteral( "The vector index is inconsistent; not written." ) );
             return false;
         }
@@ -145,7 +157,8 @@ bool writeVectorIndex( const QString& path, const VectorIndex& index, QString* e
     }
     QDataStream out( &file );
     out.setVersion( QDataStream::Qt_5_15 );
-    out << Magic << FormatVersion << index.model << qint32( index.dimension ) << index.sourcePath
+    out << Magic << FormatVersion << index.model << index.destination << qint32( index.dimension )
+        << index.sourcePath
         << index.fileKey << quint64( index.totalLines ) << quint64( index.groupedLines )
         << index.partial << index.partialNote << index.builtUtc << qint64( index.buildMs )
         << quint32( index.entries.size() );
@@ -166,7 +179,7 @@ bool writeVectorIndex( const QString& path, const VectorIndex& index, QString* e
     return true;
 }
 
-std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error )
+std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error, bool headerOnly )
 {
     QFile file( path );
     if ( !file.open( QIODevice::ReadOnly ) ) {
@@ -195,7 +208,8 @@ std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error 
     quint64 groupedLines = 0;
     qint64 buildMs = -1;
     quint32 count = 0;
-    in >> index.model >> dimension >> index.sourcePath >> index.fileKey >> totalLines
+    in >> index.model >> index.destination >> dimension >> index.sourcePath >> index.fileKey
+        >> totalLines
         >> groupedLines >> index.partial >> index.partialNote >> index.builtUtc >> buildMs >> count;
     // Every count is checked against what the file can still hold before anything is allocated:
     // a damaged or foreign file must not make CILogg allocate gigabytes.
@@ -210,7 +224,12 @@ std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error 
     index.totalLines = totalLines;
     index.groupedLines = groupedLines;
     index.buildMs = buildMs;
+    index.entryCount = count;
+    if ( headerOnly ) {
+        return index;
+    }
     index.entries.reserve( count );
+    quint64 storedTotal = 0;
     for ( quint32 i = 0; i < count; ++i ) {
         VectorEntry entry;
         in >> entry.text >> entry.vector.scale;
@@ -225,6 +244,10 @@ std::optional<VectorIndex> readVectorIndex( const QString& path, QString* error 
         if ( in.status() != QDataStream::Ok || lineCount > totalLines || stored > lineCount
              || stored > LineGrouper::MaxStoredLines
              || static_cast<quint64>( stored ) * 8 > remaining() ) {
+            return damaged();
+        }
+        storedTotal += stored;
+        if ( storedTotal > LineGrouper::MaxStoredLinesTotal ) {
             return damaged();
         }
         entry.lineCount = lineCount;

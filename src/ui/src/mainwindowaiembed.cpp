@@ -71,14 +71,15 @@ QString decodingOf( const LogData& logData )
                              .left( 12 ) ) );
 }
 
-// The index stays valid while the file keeps its size, time, line count and decoding; a reopened
-// file finds its index again, a changed or still-loading one reports it stale.
-QString fileKeyFor( const QString& path, quint64 lineCount, const QString& decoding )
+// The index stays valid while the file keeps its size, time, line count and decoding, all as the
+// tab has indexed them (not as the disk says now: a file rewritten before the tab reloads it must
+// not lend its new key to the old lines). A reopened file finds its index again.
+QString fileKeyFor( const LogData& logData, quint64 lineCount, const QString& decoding )
 {
-    const QFileInfo info( path );
+    const auto modified = logData.getLastModifiedDate();
     return QStringLiteral( "%1:%2:%3:%4" )
-        .arg( info.exists() ? info.size() : -1 )
-        .arg( info.exists() ? info.lastModified().toMSecsSinceEpoch() : 0 )
+        .arg( logData.getFileSize() )
+        .arg( modified.isValid() ? modified.toMSecsSinceEpoch() : 0 )
         .arg( lineCount )
         .arg( decoding );
 }
@@ -134,7 +135,7 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
     }
     const auto lineCount = static_cast<quint64>( source->snapshot.lineCount.get() );
     const auto decoding = decodingOf( *source->source );
-    const auto fileKey = fileKeyFor( path, lineCount, decoding );
+    const auto fileKey = fileKeyFor( *source->source, lineCount, decoding );
 
     if ( action == QLatin1String( "build" ) ) {
         AiEmbeddings::Source build;
@@ -162,7 +163,14 @@ CommanderResult MainWindow::commanderAiIndex( const CommanderRequest& request )
             const auto read = logData->getLines(
                 LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
                 LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
-            return std::vector<QString>( read.begin(), read.end() );
+            std::vector<QString> lines;
+            lines.reserve( static_cast<size_t>( read.size() ) );
+            for ( const auto& line : read ) {
+                // A null string marks an oversized record: an empty line that a decoder gave as
+                // null is still an empty line.
+                lines.push_back( line.isNull() ? QString( QLatin1String( "" ) ) : line );
+            }
+            return lines;
         };
         QString reason;
         if ( !embeddings.startBuild( std::move( build ), &reason ) ) {
@@ -204,7 +212,7 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
 
     AiEmbeddings::Query query;
     query.path = session_.getFilename( crawler );
-    query.fileKey = fileKeyFor( query.path, lineCount, decodingOf( *source->source ) );
+    query.fileKey = fileKeyFor( *source->source, lineCount, decodingOf( *source->source ) );
     query.tabId = paneArea_->tabIdAt( index );
     query.tabName = paneArea_->tabDisplayNameAt( index );
     query.sourceId = source->snapshot.sourceId.toString( QUuid::WithoutBraces );
@@ -229,6 +237,13 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
         // Sized from the line index before it is read: a record the index leaves out as too
         // large is not decoded here either.
         if ( source->source->linesFittingBytes( line - 1, 1, AiEmbeddings::ReadChunkBytes ) == 0 ) {
+            // No size at all: the tab is reloading its file, not a large line.
+            if ( source->source->linesFittingBytes( line - 1, 1,
+                                                    std::numeric_limits<qint64>::max() )
+                 == 0 ) {
+                return embedFailure( "source_unavailable",
+                                     tr( "The lines of this tab are being reloaded: try again." ) );
+            }
             return embedFailure( "line_too_large",
                                  tr( "Line %1 is larger than %2 MiB: it is not indexed and cannot "
                                      "be searched for." )
