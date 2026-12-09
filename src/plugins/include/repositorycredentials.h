@@ -20,7 +20,9 @@ void wipeSecret( QByteArray& bytes );
 // need. It cannot be copied or printed and wipes its buffers when destroyed.
 class Credential {
 public:
-    enum class Source { GitCredentialManager, PersonalAccessToken };
+    // GitHubSignIn: CILogg's Sign in with GitHub (#339); a 401 marks it expired and the request
+    // is repeated without it.
+    enum class Source { GitCredentialManager, PersonalAccessToken, GitHubSignIn };
 
     Credential( Source source, QByteArray authorization, QByteArray fillOutput = {} );
     ~Credential();

@@ -28,6 +28,8 @@ set_target_properties(klogg_plugins PROPERTIES AUTOMOC ON)
 target_include_directories(klogg_plugins PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(klogg_plugins PUBLIC project_options project_warnings
   klogg_logging klogg_settings klogg_karchive
+  # Sign in with GitHub (#339): GitHub repositories use the account when they have no PAT.
+  klogg_github
   Qt${QT_VERSION_MAJOR}::Core Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Concurrent
   # Gui: pluginmenuspec.cpp parses key sequences (QKeySequence). It used to come in through
   # klogg_settings, which is Qt Core only since #295.

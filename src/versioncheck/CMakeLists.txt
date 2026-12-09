@@ -21,6 +21,8 @@ target_link_libraries(
          klogg_settings
          klogg_utils
          klogg_karchive
+         # Sign in with GitHub (#339): the release check sends the account's token.
+         klogg_github
          Qt${QT_VERSION_MAJOR}::Network
 )
 

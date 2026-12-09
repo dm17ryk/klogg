@@ -6,6 +6,8 @@
 #include <QProgressDialog>
 #include <QPushButton>
 
+#include "githubaccount.h"
+#include "githubsigninui.h"
 #include "log.h"
 #include "updatedialog.h"
 
@@ -104,6 +106,26 @@ void UpdateUiController::updateFailed( const QString& message )
 {
     closeProgress();
     LOG_WARNING << "Update UI reports failure; context=" << context_ << ", message=" << message;
+    // #339: GitHub's anonymous limit is 60 requests an hour; a signed-in check gets 5000.
+    if ( checker_.lastFailureWasRateLimit() ) {
+        auto& account = cilogg::github::GitHubAccount::shared();
+        using State = cilogg::github::GitHubAccount::State;
+        if ( account.canSignIn() && account.state() != State::SignedIn ) {
+            QMessageBox box( QMessageBox::Warning, tr( "CILogg Update" ), message,
+                             QMessageBox::NoButton, parentWidget() );
+            box.setInformativeText(
+                tr( "GitHub limits update checks without a sign-in to 60 requests an hour. "
+                    "Sign in with GitHub to raise the limit to 5000." ) );
+            auto* signIn = box.addButton( tr( "Sign in with GitHub" ), QMessageBox::AcceptRole );
+            box.addButton( QMessageBox::Close );
+            box.exec();
+            if ( box.clickedButton() == signIn ) {
+                LOG_INFO << "Rate-limited update check: sign-in chosen; context=" << context_;
+                cilogg::githubui::startSignIn( parentWidget(), account );
+            }
+            return;
+        }
+    }
     QMessageBox::warning( parentWidget(), tr( "CILogg Update" ), message );
 }
 

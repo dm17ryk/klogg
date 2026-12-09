@@ -11,10 +11,16 @@
 #include "persistable.h"
 #include "updatetypes.h"
 
+#include <QPointer>
+
 class QNetworkAccessManager;
 class QNetworkReply;
 class QSaveFile;
 class QTimer;
+
+namespace cilogg::github {
+class GitHubAccount;
+}
 
 class VersionCheckerConfig final : public Persistable<VersionCheckerConfig, session_settings> {
 public:
@@ -84,6 +90,17 @@ public:
     bool isActive() const
     {
         return active_;
+    }
+
+    // Sign in with GitHub (#339): the release list request carries this account's token while it
+    // is signed in (5000 instead of 60 requests per hour), only to api.github.com. A 401 marks the
+    // sign-in expired and the request is sent again without it. Without an account (the default)
+    // every request is anonymous.
+    void setGitHubAccount( cilogg::github::GitHubAccount* account );
+    // Whether the last failure was GitHub's rate limit (403 or 429).
+    bool lastFailureWasRateLimit() const
+    {
+        return lastFailureRateLimited_;
     }
 
     void startCheck();
@@ -182,8 +199,11 @@ private:
     enum class RequestPurpose { Releases, Manifest, Package };
 
     void requestReleases( UpdateChannel channel, bool forced );
+    void startReleasesRequest( bool withSignIn );
     void requestManifest( const ReleaseInfo& release, const ReleaseAsset& manifestAsset );
-    void startRequest( const QUrl& url, RequestPurpose purpose, const QByteArray& etag = {} );
+    void startRequest( const QUrl& url, RequestPurpose purpose, const QByteArray& etag = {},
+                       const QByteArray& authorization = {} );
+    bool isLocalTestHost( const QUrl& url ) const;
     void handleReplyFinished();
     void handleReleasesReply( QNetworkReply& reply, const QByteArray& data );
     void handleManifestReply( QNetworkReply& reply, const QByteArray& data );
@@ -227,6 +247,11 @@ private:
     QList<ReleaseAsset> githubAssets_;
     PendingUpdate pendingUpdate_;
     QUrl releasesUrl_;
+    QPointer<cilogg::github::GitHubAccount> account_;
+    // The Authorization header of the release request in flight; empty when it went without.
+    QByteArray requestAuthorization_;
+    bool waitingForAccount_ = false;
+    bool lastFailureRateLimited_ = false;
     QString testUpdateRoot_;
     QString testCurrentVersion_;
     bool testTransport_ = false;
