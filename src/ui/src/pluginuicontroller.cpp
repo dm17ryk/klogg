@@ -10,6 +10,7 @@
 #include "pluginfeatures.h"
 #include "pluginicons.h"
 #include "pluginmenus.h"
+#include "pluginwindowitems.h"
 #include "pluginsandpacks.h"
 #include "pluginsourcesection.h"
 #include "pluginviewhost.h"
@@ -381,8 +382,13 @@ PluginUiController::PluginUiController( MainWindow* window, cilogg::plugins::Plu
             menus->addElementMenu( menu, pluginId, menuId, context );
         }
     } );
+    // E17g: plugin toolbars and status-bar items of this window.
+    windowItems_ = new PluginWindowItems( window, manager, menus_, windowId );
     refreshActions();
     connect( window, &MainWindow::windowClosed, this, [ this ] {
+        if ( windowItems_ ) {
+            windowItems_->saveToolbars();
+        }
         if ( viewHost_ ) {
             viewHost_->windowClosing();
         }
@@ -399,6 +405,10 @@ PluginUiController::PluginUiController( MainWindow* window, cilogg::plugins::Plu
     } );
 }
 PluginUiController::~PluginUiController() = default;
+PluginWindowItems* PluginUiController::windowItems() const
+{
+    return windowItems_;
+}
 void PluginUiController::closeFile( const QString& path )
 {
     if ( manager_ ) {
@@ -546,6 +556,10 @@ void PluginUiController::refreshActions()
         return;
     }
     refreshUpdates();
+    // E17g: compares each toolbar and status item with the one it shows, so it runs every time.
+    if ( windowItems_ ) {
+        windowItems_->refresh();
+    }
     QJsonArray descriptions;
     const auto plugins = manager_->plugins();
     for ( const auto& value : plugins ) {
@@ -561,6 +575,9 @@ void PluginUiController::refreshActions()
                 { "views", QJsonArray::fromVariantList( p.value( "views" ).toList() ) },
                 // E17b: declared menus and the locations the user hides.
                 { "menus", QJsonArray::fromVariantList( p.value( "menus" ).toList() ) },
+                // E17g: toolbar items carry shortcuts too, and status items join the window menus.
+                { "toolbars", QJsonArray::fromVariantList( p.value( "toolbars" ).toList() ) },
+                { "status_items", QJsonArray::fromVariantList( p.value( "status_items" ).toList() ) },
                 { "hidden", QJsonArray::fromStringList(
                                 p.value( "hiddenMenuLocations" ).toStringList() ) },
                 { "icons", iconFiles( p ) },
@@ -1610,7 +1627,9 @@ QWidget* PluginUiController::createInstalledTab( QWidget* parent )
             { "menubar", tr( "Its menu in the menu bar (otherwise under Plugins)" ) },
             { "tab", tr( "Tab context menus" ) },
             { "pane", tr( "Pane menus" ) },
-            { "log", tr( "Log view context menus" ) } };
+            { "log", tr( "Log view context menus" ) },
+            { "toolbar", tr( "Its toolbars" ) },
+            { "status", tr( "Its status bar items" ) } };
         QJsonArray fields;
         QJsonObject values;
         for ( const auto& [ location, label ] : labels ) {

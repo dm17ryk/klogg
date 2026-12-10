@@ -283,12 +283,13 @@ TEST_CASE( "E17b manifests validate menus and shortcuts", "[plugins][E17]" )
     REQUIRE( shortcuts.front().key == "plugin/org.test.menus/main/rename" );
     REQUIRE( shortcuts.front().declared == QStringList{ "Ctrl+Alt+Shift+F11" } );
     REQUIRE( shortcuts.front().location == "plugins" );
-    // A menu at a location this host does not show gets no shortcuts (Codex review of #131).
+    // A menu at a location this host does not show gets no shortcuts (Codex review of #131). E17g
+    // renders `toolbar`, so the check uses a location no host renders yet.
     auto future = menuManifest( "org.test.menus" );
     auto menus = future.value( "menus" ).toArray();
     menus.append( QJsonObject{
         { "id", "later" },
-        { "location", "toolbar" },
+        { "location", "status_bar" },
         { "items", QJsonArray{ QJsonObject{ { "id", "go" },
                                             { "title", "Go" },
                                             { "event", true },
@@ -551,10 +552,14 @@ TEST_CASE( "E17b plugin_manage menus hides locations", "[plugins][E17]" )
                  .ok() );
     REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "log", "tab" } );
     REQUIRE( fixture.manager->menuSources().front().hidden == QStringList{ "log", "tab" } );
-    // Only locations this host renders: `element` since E17d, `toolbar` not before E17g.
+    // Only locations this host renders: `element` since E17d, `toolbar` and `status` since E17g.
     REQUIRE_FALSE(
-        fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "toolbar" } } } )
+        fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "sidebar" } } } )
             .ok() );
+    REQUIRE( fixture.manager
+                 ->manage( "menus", id, { { "hidden_locations", QVariantList{ "toolbar", "status" } } } )
+                 .ok() );
+    REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "toolbar", "status" } );
     REQUIRE( fixture.manager->manage( "menus", id, { { "hidden_locations", QVariantList{ "element" } } } )
                  .ok() );
     REQUIRE( fixture.manager->hiddenMenuLocations( id ) == QStringList{ "element" } );

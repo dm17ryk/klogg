@@ -55,6 +55,19 @@ with tabs, a chart and a dialog (E17f).
 - **Describe tab** in the tab context menu (`location: "tab"`): the command's context names the
   tab (`tab_id`), its kind (`tab_kind`) and its file (`file_path`) or port (`port_name`).
 
+### A toolbar and a status-bar item (E17g)
+
+- **The UI Gallery toolbar** (`plugin.json` `toolbars`; move it like any toolbar, or hide it
+  with a right-click on the toolbar area; CILogg keeps where it was): **Open gallery** (an icon-only `view` button), **Offline** (a
+  checkable `event` button that does what **Highlight offline boards** does; the plugin keeps
+  the two in step with `plugin.update_toolbar("gallery", [toolbar_set("highlight",
+  checked=...)])` and `update_menu`) and **Windows**, a drop-down of the plugin's `toolbar` menu
+  `gallery_windows` (Open explorer, Open layout). Toolbar commands reach
+  `@plugin.on_command("toolbar/gallery", "highlight")` with `origin` `toolbar`.
+- **The Boards status-bar item** (`plugin.json` `status_items`, right-aligned): a click
+  (`@plugin.on_command("status/items", "fleet")`) counts the offline boards, and **Change data**
+  sets its text and tone with `plugin.update_status("fleet", text="1 offline", tone="warn")`.
+
 The commands put their result in the gallery's status label. The view need not be open: the
 plugin keeps the last result and shows it when the gallery opens. Command handlers run on the
 same worker thread as the view callbacks, so they share the gallery state with them.
@@ -210,7 +223,8 @@ The gallery still loads: the previous CILogg ignores `handles` and `menus` and s
 `tooltip_provider`, `tooltip_key` and column tooltips without the `tooltips` feature,
 accessible names without `views` version 2; `register_icons`, `invalidate_tooltips` and
 `update_menu` send nothing. The intro label then says that advanced tooltips need a newer
-CILogg.
+CILogg. A CILogg without `toolbars` and `status_items` (E17f and older) shows no toolbar or
+status-bar item, and `update_toolbar` and `update_status` send nothing.
 
 The choices group becomes plain fields: without `choices`, separators and section titles are
 left out and choices lose their icons, tooltips and `enabled`, and the drop-down styles and
