@@ -15,6 +15,7 @@ add_executable(cilogg_tests
     ai_provider_test.cpp
     ai_ask_test.cpp
     ai_search_test.cpp
+    ai_embed_test.cpp
     ai_local_setup_test.cpp
     analysissource_test.cpp
     analysisruns_test.cpp

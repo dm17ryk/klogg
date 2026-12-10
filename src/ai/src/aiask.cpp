@@ -436,6 +436,7 @@ QVariantMap HistoryEntry::toVariantMap() const
              { QStringLiteral( "sentLines" ), numbers( sentLines ) },
              { QStringLiteral( "kind" ), kind },
              { QStringLiteral( "proposal" ), proposal },
+             { QStringLiteral( "similar" ), similar },
              { QStringLiteral( "elapsedMs" ), elapsedMs },
              { QStringLiteral( "inputTokens" ), inputTokens },
              { QStringLiteral( "outputTokens" ), outputTokens } };
@@ -474,6 +475,7 @@ HistoryEntry HistoryEntry::fromVariantMap( const QVariantMap& map )
     // Entries stored before #340 are answers.
     entry.kind = map.value( QStringLiteral( "kind" ), QStringLiteral( "ask" ) ).toString();
     entry.proposal = map.value( QStringLiteral( "proposal" ) ).toMap();
+    entry.similar = map.value( QStringLiteral( "similar" ) ).toMap();
     entry.elapsedMs = map.value( QStringLiteral( "elapsedMs" ), -1 ).toLongLong();
     entry.inputTokens = map.value( QStringLiteral( "inputTokens" ), -1 ).toInt();
     entry.outputTokens = map.value( QStringLiteral( "outputTokens" ), -1 ).toInt();

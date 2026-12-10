@@ -231,6 +231,8 @@ QString commanderActionToString( CommanderAction action )
     case CommanderAction::AiSearch: return QStringLiteral( "ai_search" );
     case CommanderAction::GetGitHubAccount: return QStringLiteral( "get_github_account" );
     case CommanderAction::GitHubAccountSignOut: return QStringLiteral( "github_account_sign_out" );
+    case CommanderAction::AiIndex: return QStringLiteral( "ai_index" );
+    case CommanderAction::AiSimilar: return QStringLiteral( "ai_similar" );
     case CommanderAction::ListReports: return QStringLiteral( "list_reports" );
     case CommanderAction::CreateReport: return QStringLiteral( "create_report" );
     case CommanderAction::SplitPane:
@@ -273,6 +275,8 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     if ( lab == "ai_cancel" ) return CommanderAction::AiCancel;
     if ( lab == "ai_detect_local" ) return CommanderAction::AiDetectLocal;
     if ( lab == "ai_search" ) return CommanderAction::AiSearch;
+    if ( lab == "ai_index" ) return CommanderAction::AiIndex;
+    if ( lab == "ai_similar" ) return CommanderAction::AiSimilar;
     const auto normalized = action.trimmed().toLower();
     if ( normalized == "regex_evaluate" ) return CommanderAction::RegexEvaluate;
     if ( normalized == "get_analysis_job" ) return CommanderAction::GetAnalysisJob;
@@ -579,7 +583,8 @@ bool isCommanderAnalysisAction( CommanderAction action )
         || action == CommanderAction::SetRegexLab || action == CommanderAction::ApplyRegexLabPattern
         || action == CommanderAction::AiAsk || action == CommanderAction::AiHistory
         || action == CommanderAction::AiCancel || action == CommanderAction::AiDetectLocal
-        || action == CommanderAction::AiSearch;
+        || action == CommanderAction::AiSearch || action == CommanderAction::AiIndex
+        || action == CommanderAction::AiSimilar;
 }
 
 std::optional<AnalysisSource> AnalysisSource::parse( const QString& text, QString* errorMessage )

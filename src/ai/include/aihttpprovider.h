@@ -27,6 +27,11 @@ ChatResult parseAnthropicReply( const QByteArray& body );
 ChatResult parseOpenAiReply( const QByteArray& body );
 DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray& body );
 
+// POST /v1/embeddings (#351): {model, input:[...], encoding_format:"float"}.
+QJsonObject embeddingsBody( const EmbedRequest& request, const QString& model );
+// One vector per input, ordered by "index"; every vector has the same, non-zero length.
+EmbedResult parseEmbeddingsReply( const EmbedRequest& request, const QByteArray& body );
+
 // The "error.message" of an API error body, or empty.
 QString errorMessage( const QByteArray& body );
 } // namespace wire
@@ -51,6 +56,7 @@ public:
 
     Cancel chat( const ChatRequest& request, ChatDone done ) override;
     Cancel decide( const DecideRequest& request, DecideDone done ) override;
+    Cancel embed( const EmbedRequest& request, EmbedDone done ) override;
 
     // The proxy requests use: NoProxy for a loopback endpoint.
     QNetworkProxy proxy() const;

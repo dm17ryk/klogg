@@ -6,6 +6,7 @@
 // The lines are read through the same frozen analysis scopes Regex Lab uses; nothing is sent
 // without `send`, and nothing changes the source.
 #include "aiaskdock.h"
+#include "aiembedservice.h"
 #include "aisearch.h"
 #include "aiservice.h"
 #include "analysisjob.h"
@@ -15,6 +16,7 @@
 #include "mainwindow.h"
 
 #include <QAction>
+#include <QFileInfo>
 
 #include <algorithm>
 
@@ -211,8 +213,18 @@ CommanderResult MainWindow::commanderAi( const CommanderRequest& request )
         return commanderSuccess( {}, payload );
     }
 
+    if ( request.action == CommanderAction::AiIndex ) {
+        return commanderAiIndex( request );
+    }
+    if ( request.action == CommanderAction::AiSimilar ) {
+        return commanderAiSimilar( request );
+    }
+
     if ( request.action == CommanderAction::AiCancel ) {
         const auto id = arguments.value( "id" ).toString();
+        if ( AiEmbeddings::instance().cancelSimilar( id ) ) {
+            return commanderSuccess( {}, { { "id", id }, { "state", "cancelled" } } );
+        }
         if ( !service.cancel( id ) ) {
             return aiFailure( "not_running", tr( "Ask AI entry %1 is not running." ).arg( id ),
                               CommanderResultCode::NotFound );

@@ -541,6 +541,8 @@ MainWindow::MainWindow( WindowSession session )
     signalMux_.connect( SIGNAL( openRegexLabRequested() ), this,
                        SLOT( showRegexLabForSelection() ) );
     signalMux_.connect( SIGNAL( askAiRequested() ), this, SLOT( showAiAskForSelection() ) );
+    signalMux_.connect( SIGNAL( similarLinesRequested() ), this,
+                        SLOT( showAiSimilarForSelection() ) );
     signalMux_.connect( SIGNAL( searchAllTabsRequested( CommanderRequest ) ), this,
                         SLOT( searchAllOpenTabs( CommanderRequest ) ) );
     allTabsSearchTimer_.setInterval( 200 );
@@ -852,6 +854,8 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::AiCancel:
     case CommanderAction::AiDetectLocal:
     case CommanderAction::AiSearch:
+    case CommanderAction::AiIndex:
+    case CommanderAction::AiSimilar:
         return commanderAi( request );
     case CommanderAction::ListFormats:
     case CommanderAction::GetFormat:

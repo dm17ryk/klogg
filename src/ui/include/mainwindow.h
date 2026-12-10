@@ -255,6 +255,7 @@ class MainWindow : public QMainWindow,
     void showRegexLabForSelection();
     // Ask AI (#261) from the log view context menu.
     void showAiAskForSelection();
+    void showAiSimilarForSelection();
     // The current tab finished loading: preview it again if the Ask AI panel is open.
     void refreshAiPreview();
     void sendToScratchpad( QString );
@@ -392,6 +393,9 @@ class MainWindow : public QMainWindow,
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
     CommanderResult commanderFormats( const CommanderRequest& request );
+    // Semantic search with local embeddings (#351), mainwindowaiembed.cpp.
+    CommanderResult commanderAiIndex( const CommanderRequest& request );
+    CommanderResult commanderAiSimilar( const CommanderRequest& request );
     CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );
