@@ -210,6 +210,38 @@ TEST_CASE( "The detection sample stops at the line and byte bounds", "[data][F02
         CHECK( report.coverage.stoppedBy == SampleStop::MaxDecodedBytes );
         CHECK( report.reason != QStringLiteral( "first_line_exceeds_max_decoded_bytes" ) );
     }
+    SECTION( "A line longer than one bounded read ends the sample at the read limit" )
+    {
+        // 1 MiB + 1 raw bytes would fit the decoded budget (16 MiB) but not one read.
+        const QString huge( static_cast<int>( DetectRequest::MaxReadBytes ), QLatin1Char( 'x' ) );
+        DetectRequest request;
+        request.policy.maxDecodedBytes = DetectRequest::MaxDecodedBytesCeiling;
+        source.lines.insert( source.lines.begin() + 2, huge );
+        auto sample = readDetectionSample( source.lines.size(), request, source.reader() );
+        CHECK( sample.lines.size() == 2 );
+        CHECK( sample.stoppedByReadLimit );
+        CHECK_FALSE( sample.stoppedByBudget );
+        for ( const auto budget : source.budgets )
+            CHECK( budget <= DetectRequest::MaxReadBytes );
+        auto report = detectSourceFormat( sample, request.policy, registry, {} );
+        CHECK( report.coverage.consideredLines == 2 );
+        CHECK( report.coverage.stoppedBy == SampleStop::MaxReadBytes );
+        CHECK( detectionReportMap( report )
+                   .value( QStringLiteral( "coverage" ) )
+                   .toMap()
+                   .value( QStringLiteral( "stoppedBy" ) )
+                   .toString()
+               == QStringLiteral( "max_read_bytes" ) );
+
+        request.firstLine = 3; // the huge line first: nothing read
+        sample = readDetectionSample( source.lines.size(), request, source.reader() );
+        CHECK( sample.lines.isEmpty() );
+        CHECK( sample.stoppedByReadLimit );
+        report = detectSourceFormat( sample, request.policy, registry, {} );
+        CHECK( report.outcome == DetectionOutcome::EmptySample );
+        CHECK( report.reason == QStringLiteral( "first_line_exceeds_max_read_bytes" ) );
+        CHECK( report.coverage.stoppedBy == SampleStop::MaxReadBytes );
+    }
     SECTION( "A lookahead line too long to read keeps the line bound" )
     {
         // The sample is full at maxLines: the unread lookahead line must not turn the line

@@ -179,15 +179,19 @@ SourceSample readDetectionSample( quint64 sourceLines, const DetectRequest& requ
         const auto remaining = policy.maxDecodedBytes - decoded;
         const auto count = std::min<quint64>(
             ReadBatchLines, wanted - static_cast<quint64>( sample.lines.size() ) );
-        // Enough raw bytes for `remaining` decoded bytes in any encoding, plus the terminators.
-        const auto rawBudget = RawBytesPerDecodedByte * remaining
-                               + RawTerminatorBytes * static_cast<qint64>( count );
+        // Enough raw bytes for `remaining` decoded bytes in any encoding, plus the terminators,
+        // within one bounded read.
+        const auto budgetBytes = RawBytesPerDecodedByte * remaining
+                                 + RawTerminatorBytes * static_cast<qint64>( count );
+        const auto rawBudget = std::min( budgetBytes, DetectRequest::MaxReadBytes );
         const auto lines = read( next, count, rawBudget );
         if ( !lines )
             break; // the source can no longer be read there (closed or truncated)
         if ( lines->empty() ) {
             if ( sample.lines.size() >= policy.maxLines )
                 sample.stoppedByLineLimit = true;
+            else if ( rawBudget < budgetBytes )
+                sample.stoppedByReadLimit = true;
             else
                 sample.stoppedByBudget = true;
             break;
@@ -216,23 +220,22 @@ DetectionReport detectSourceFormat( const SourceSample& sample, const Recognitio
                                     const LogFormatRegistry& registry, const QString& fileName )
 {
     auto report = recognize( sample.lines, policy, registry, fileName );
-    if ( sample.stoppedByLineLimit && report.coverage.stoppedBy == SampleStop::None
-         && report.outcome != DetectionOutcome::Disabled
-         && report.outcome != DetectionOutcome::InvalidPolicy ) {
-        // The lookahead line was over the budget, but the line bound is reached first.
-        report.coverage.stoppedBy = SampleStop::MaxLines;
-        return report;
-    }
-    if ( !sample.stoppedByBudget || report.coverage.stoppedBy != SampleStop::None
+    // The stop the reader saw when it could not load the next line. The line bound comes first,
+    // as recognize() checks it before a line's size.
+    const auto readerStop = sample.stoppedByLineLimit  ? SampleStop::MaxLines
+                            : sample.stoppedByReadLimit ? SampleStop::MaxReadBytes
+                            : sample.stoppedByBudget    ? SampleStop::MaxDecodedBytes
+                                                        : SampleStop::None;
+    if ( readerStop == SampleStop::None || report.coverage.stoppedBy != SampleStop::None
          || report.outcome == DetectionOutcome::Disabled
          || report.outcome == DetectionOutcome::InvalidPolicy )
         return report;
-    // The next line was too long to read within the budget: the stop recognize() reports for a
-    // line it was given.
-    report.coverage.stoppedBy = SampleStop::MaxDecodedBytes;
-    if ( report.outcome == DetectionOutcome::EmptySample
+    report.coverage.stoppedBy = readerStop;
+    if ( readerStop != SampleStop::MaxLines && report.outcome == DetectionOutcome::EmptySample
          && report.coverage.consideredLines + report.coverage.blankLines == 0 )
-        report.reason = QStringLiteral( "first_line_exceeds_max_decoded_bytes" );
+        report.reason = readerStop == SampleStop::MaxReadBytes
+                            ? QStringLiteral( "first_line_exceeds_max_read_bytes" )
+                            : QStringLiteral( "first_line_exceeds_max_decoded_bytes" );
     return report;
 }
 

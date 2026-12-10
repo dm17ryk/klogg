@@ -24,6 +24,9 @@ namespace cilogg::logformat {
 struct DetectRequest {
     static constexpr int MaxLinesCeiling = 20000;
     static constexpr qint64 MaxDecodedBytesCeiling = 16LL * 1024 * 1024;
+    // One read never asks for more raw bytes than this (the source's bounded block read), so a
+    // line longer than it ends the sample at max_read_bytes.
+    static constexpr qint64 MaxReadBytes = 1024 * 1024;
 
     RecognitionPolicy policy;
     quint64 firstLine = 1;
@@ -35,10 +38,11 @@ std::optional<DetectRequest> parseDetectRequest( const QVariantMap& arguments,
 std::optional<FormatCommandResult> checkDetectStart( const DetectRequest& request,
                                                      quint64 sourceLines );
 
-// Reads up to `count` lines from 0-based `first`, never more raw bytes than `maxRawBytes` (sized
-// from the line index before anything is read). Fewer lines may come back; none means the line at
-// `first` does not fit maxRawBytes. nullopt means the source can no longer be read there (closed,
-// or truncated below `first`).
+// Reads up to `count` lines from 0-based `first` of the request's snapshot, never more raw bytes
+// than `maxRawBytes` (sized and read under one index lock, with line ends frozen to the snapshot).
+// Lines are the source text as stored, without the display prefilter, and without terminators.
+// Fewer lines may come back; none means the line at `first` does not fit maxRawBytes. nullopt
+// means the source can no longer be read there (closed, reloaded, truncated or a failed read).
 using ReadSourceLines = std::function<std::optional<std::vector<QString>>(
     quint64 first, quint64 count, qint64 maxRawBytes )>;
 
@@ -49,12 +53,16 @@ struct SourceSample {
     // The sample already holds policy.maxLines lines and the lookahead line could not be read
     // within the budget: the line limit still ends it, as recognize() checks that bound first.
     bool stoppedByLineLimit = false;
+    // The next line is longer than DetectRequest::MaxReadBytes, which bound the read before the
+    // decoded budget did.
+    bool stoppedByReadLimit = false;
 };
 
 // The sample detection judges: from firstLine, at most policy.maxLines + 1 lines (the extra line
 // lets recognize() report the line bound) and about policy.maxDecodedBytes of decoded text. Raw
 // bytes are bounded too: any text encoding needs at most 4 raw bytes per decoded UTF-8 byte, plus
 // the line terminator, so a line that does not fit 4x the remaining budget cannot fit decoded.
+// Each read is also capped at DetectRequest::MaxReadBytes.
 SourceSample readDetectionSample( quint64 sourceLines, const DetectRequest& request,
                                   const ReadSourceLines& read );
 

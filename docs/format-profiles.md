@@ -75,12 +75,18 @@ cilogg command --action set_source_format --analysis-json "{\"clear\":true}"
   `current` is the tab's chosen profile as `get_source_format` reports it. Revisions, the
   generation, the line count and the first line are decimal strings, as revisions are everywhere;
   counts in the report are JSON numbers.
-- Lines are read only from the snapshot the request saw: a tab closed or reloaded while it is
-  sampled ends the sample without a budget stop.
-- Lines are read straight from the tab, sized from the line index before anything is loaded: at
-  most `maxLines` plus one, and no more raw bytes than four per decoded byte left plus the line
-  terminators, which covers any text encoding. A line too long to read within the budget ends the
-  sample at `max_decoded_bytes`.
+- Lines are read only from the snapshot the request saw, the way the analysis jobs read: line ends
+  are frozen to the snapshot and sized and read under one index lock, so a last line still growing
+  is read only up to the snapshot's watermark. A tab closed, reloaded or truncated while it is
+  sampled, or a failed read, ends the sample without a budget stop.
+- Detection judges the source text as stored, like the analysis tools and record extraction: the
+  tab's display filter (hidden ANSI color sequences) is not applied.
+- Lines are sized from the line index before anything is loaded: at most `maxLines` plus one, and
+  no more raw bytes than four per decoded byte left plus the line terminators, which covers any
+  text encoding, with at most 1 MiB per read. A line too long for the decoded budget ends the
+  sample at `max_decoded_bytes`; a line over 1 MiB that the budget would allow ends it at
+  `max_read_bytes` (`first_line_exceeds_max_read_bytes` when nothing was read). A full sample
+  whose next line cannot be read still stops at `max_lines`.
 - `set_source_format` pins one revision of a registered profile (the latest unless `revision`
   names one). The choice is kept with the tab's view context and restored with the session. A
   stored choice that does not decode is dropped, never guessed.
@@ -202,7 +208,8 @@ registered profile and explains the result.
 - The report lists every candidate with matched and failed counts, its match fraction, the first
   16 matched and failed line numbers with a reason per failed line (`not_json_object`,
   `invalid_json`, `missing_key:<key>`), and the sample coverage (lines offered, read and blank,
-  bytes read, and whether `max_lines` or `max_decoded_bytes` stopped it). A detected winner has
+  bytes read, and whether `max_lines` or `max_decoded_bytes` stopped it; `detect_format` may also
+  report `max_read_bytes`). A detected winner has
   confidence `high` (at least 0.95 and twice the margin) or `medium`.
 - This slice judges `json` profiles in-process, with one bounded parse per line. Regex profiles
   are listed as `requires_supervised_worker` (F02c), `plain_text` profiles are never detected, and

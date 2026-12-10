@@ -4,6 +4,7 @@
 // Format profiles (F02b): the application's profile registry, stored next to the settings file,
 // and the list_formats / get_format / validate_format / put_format commands. The CLI, the native
 // MCP, the Python client and (later) the profile dock all run the same operations through here.
+#include "analysisjob.h"
 #include "analysissource.h"
 #include "crawlerwidget.h"
 #include "formatoperations.h"
@@ -19,6 +20,8 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPointer>
+#include <QTextCodec>
+#include <memory>
 
 using namespace cilogg::logformat;
 
@@ -94,35 +97,61 @@ CommanderResult sourceFormatFailure( const QString& reason, const QString& messa
                                 payload );
 }
 
-// Every line read for detection is sized from the line index first, so a huge line or file is
-// never loaded beyond the request's budget. Lines come only from the snapshot the request
-// describes: a source closed, replaced (another id or generation) or shrunk below `first` is
-// unreadable, never a budget stop. Reads go through the raw path, which fails a short read
-// instead of padding it with display placeholders (getLines() does), so a failed read is never
-// scored as source text.
+// Detection reads the source the way the analysis jobs do (LogData::readAnalysisBlock): the line
+// ends are frozen to the request's snapshot and sized and read under one index lock, so a line
+// still growing at the end of the file is read only up to the snapshot's watermark and never
+// beyond maxRawBytes. The text is the source as stored, without the display prefilter, which is
+// what the analysis tools and record extraction parse, and keeps 4 raw bytes per decoded byte a
+// true bound. A source closed, reloaded or truncated, or a short or undecodable read, is
+// unreadable (nullopt), never a budget stop and never placeholder text.
 ReadSourceLines readerFor( std::shared_ptr<LogData> logData, SourceSnapshot snapshot )
 {
-    return [ logData, snapshot ]( quint64 first, quint64 count,
-                                  qint64 maxRawBytes ) -> std::optional<std::vector<QString>> {
-        const auto current = logData->sourceSnapshot();
-        if ( !current.available || !current.isOpen() || current.sourceId != snapshot.sourceId
-             || current.generation != snapshot.generation || first >= current.lineCount.get() )
-            return std::nullopt;
-        const auto fitting = logData->linesFittingBytes( first, count, maxRawBytes );
-        if ( fitting == 0 )
+    struct DecoderState {
+        QByteArray codec;
+        std::unique_ptr<QTextDecoder> decoder;
+    };
+    auto state = std::make_shared<DecoderState>();
+    return [ logData, snapshot, state ]( quint64 first, quint64 count,
+                                         qint64 maxRawBytes ) -> std::optional<std::vector<QString>> {
+        AnalysisLimits limits;
+        limits.batchLines = static_cast<int>( std::min<quint64>( count, 256 ) );
+        limits.batchBytes = std::min<qint64>( maxRawBytes, DetectRequest::MaxReadBytes );
+        limits.recordBytes = limits.batchBytes;
+        if ( limits.batchLines < 1 || limits.batchBytes < 1 )
             return std::vector<QString>{};
-        const auto raw = logData->getLinesRaw(
-            LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
-            LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
-        auto decoded = raw.decodeLines();
-        if ( static_cast<quint64>( decoded.size() ) != fitting )
-            return std::nullopt; // short read, malformed offsets or out of memory
+        const auto block = logData->readAnalysisBlock( snapshot, first, limits );
+        if ( block.error == QLatin1String( "record_limit" ) )
+            return std::vector<QString>{}; // the line at `first` does not fit maxRawBytes
+        if ( block.retry || !block.error.isEmpty() || block.nextLine <= first )
+            return std::nullopt;
+        // One decoder across the reads of a detection, as the source is read in order.
+        if ( !state->decoder ) {
+            auto* codec = QTextCodec::codecForName( block.codec );
+            const auto name = block.codec.toUpper();
+            // As preview: a stateful codec, or UTF-16/32 without its BOM, cannot start mid-file.
+            if ( !codec
+                 || ( first > 0
+                      && ( name.contains( "2022" ) || name == "UTF-7" || name.startsWith( "HZ" )
+                           || name == "UTF-16" || name == "UTF-32" ) ) )
+                return std::nullopt;
+            state->codec = block.codec;
+            state->decoder.reset( codec->makeDecoder() );
+        }
+        else if ( block.codec != state->codec ) {
+            return std::nullopt; // the source's encoding changed under the snapshot
+        }
+        const auto text = state->decoder->toUnicode( block.bytes );
+        auto decoded = text.split( QLatin1Char( '\n' ) );
+        if ( text.endsWith( QLatin1Char( '\n' ) ) )
+            decoded.removeLast();
+        if ( static_cast<quint64>( decoded.size() ) != block.nextLine - first )
+            return std::nullopt;
         std::vector<QString> lines;
-        lines.reserve( decoded.size() );
-        for ( auto& text : decoded ) {
-            if ( text.endsWith( QChar::CarriageReturn ) )
-                text.chop( 1 ); // as getLines() returns it
-            lines.push_back( std::move( text ) );
+        lines.reserve( static_cast<std::size_t>( decoded.size() ) );
+        for ( auto& line : decoded ) {
+            if ( line.endsWith( QChar::CarriageReturn ) )
+                line.chop( 1 );
+            lines.push_back( std::move( line ) );
         }
         return lines;
     };
