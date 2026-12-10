@@ -30,7 +30,8 @@ public:
     // Every hit is kept in the history with its text: the limit bounds what an entry stores.
     static constexpr int MaxLimit = 200;
     static constexpr int MaxHitLines = 20;
-    // A query text is cut to this before it is redacted (only the first MaxTextChars are sent).
+    // A longer query text is refused, not cut: redaction runs on the GUI thread, and a cut before
+    // it could split a secret so that only its start is masked.
     static constexpr int MaxQueryChars = 64 * 1024;
 
     // Raw bytes one read may take: a reader returns fewer lines than asked to stay within it.

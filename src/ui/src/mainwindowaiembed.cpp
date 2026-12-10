@@ -53,6 +53,10 @@ QString reasonMessage( const QString& reason )
     if ( reason == QLatin1String( "text_required" ) ) {
         return MainWindow::tr( "Enter the text to find similar lines for." );
     }
+    if ( reason == QLatin1String( "query_too_long" ) ) {
+        return MainWindow::tr( "The text is longer than %1 characters: search with a part of it." )
+            .arg( AiEmbeddings::MaxQueryChars );
+    }
     return MainWindow::tr( "Similar-lines search could not start (%1)." ).arg( reason );
 }
 
@@ -236,7 +240,9 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
         }
         // Sized from the line index before it is read: a record the index leaves out as too
         // large is not decoded here either.
-        if ( source->source->linesFittingBytes( line - 1, 1, AiEmbeddings::ReadChunkBytes ) == 0 ) {
+        // A line longer than a query may be is refused before it is read (a character takes one
+        // byte or more, so a line within MaxQueryChars bytes is within MaxQueryChars characters).
+        if ( source->source->linesFittingBytes( line - 1, 1, AiEmbeddings::MaxQueryChars ) == 0 ) {
             // No size at all: the tab is reloading its file, not a large line.
             if ( source->source->linesFittingBytes( line - 1, 1,
                                                     std::numeric_limits<qint64>::max() )
@@ -245,10 +251,10 @@ CommanderResult MainWindow::commanderAiSimilar( const CommanderRequest& request 
                                      tr( "The lines of this tab are being reloaded: try again." ) );
             }
             return embedFailure( "line_too_large",
-                                 tr( "Line %1 is larger than %2 MiB: it is not indexed and cannot "
-                                     "be searched for." )
+                                 tr( "Line %1 is larger than %2 KiB: it cannot be used as a "
+                                     "query." )
                                      .arg( line )
-                                     .arg( AiEmbeddings::ReadChunkBytes / ( 1024 * 1024 ) ) );
+                                     .arg( AiEmbeddings::MaxQueryChars / 1024 ) );
         }
         query.text = source->source->getLineString(
             LineNumber( static_cast<LineNumber::UnderlyingType>( line - 1 ) ) );

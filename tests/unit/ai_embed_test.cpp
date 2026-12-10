@@ -582,6 +582,23 @@ TEST_CASE( "ai embeddings build an index in batches and answer similar-lines que
         CHECK( embeddings.startSimilar( queryOf( path, key, "  " ), &error ).isEmpty() );
         CHECK( error == QLatin1String( "text_required" ) );
     }
+    SECTION( "a query longer than the bound is refused, not cut before its redaction" )
+    {
+        // Cut, the quoted secret would lose its closing quote and only its start be masked.
+        const auto text = QStringLiteral( "password=\"" )
+                          + QString( AiEmbeddings::MaxQueryChars, QLatin1Char( 's' ) )
+                          + QStringLiteral( "\"" );
+        const auto before = fixture.fake->embedRequests().size();
+        CHECK( embeddings.startSimilar( queryOf( path, key, text ), &error ).isEmpty() );
+        CHECK( error == QLatin1String( "query_too_long" ) );
+        CHECK( fixture.fake->embedRequests().size() == before );
+        // At the bound it is still a query.
+        const auto id = embeddings.startSimilar(
+            queryOf( path, key, QString( AiEmbeddings::MaxQueryChars, QLatin1Char( 'q' ) ) ),
+            &error );
+        REQUIRE_FALSE( id.isEmpty() );
+        REQUIRE( waitFor( [ & ] { return !embeddings.isRunning( id ); } ) );
+    }
 }
 
 TEST_CASE( "ai embeddings builds stop on a cap, an endpoint error and a cancel", "[ai]" )

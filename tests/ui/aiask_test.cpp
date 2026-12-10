@@ -631,4 +631,10 @@ TEST_CASE( "Similar lines builds a local index and links the closest lines", "[u
     CHECK( aiCommand( window, CommanderAction::AiSimilar, { { "line", 3 } }, bigTab )
                .payload.value( "reason" )
            == "line_too_large" );
+    // A query text over the bound is refused, not cut before it is redacted.
+    CHECK( aiCommand( window, CommanderAction::AiSimilar,
+                      { { "text", QString( AiEmbeddings::MaxQueryChars + 1, QLatin1Char( 'x' ) ) } },
+                      bigTab )
+               .payload.value( "reason" )
+           == "query_too_long" );
 }

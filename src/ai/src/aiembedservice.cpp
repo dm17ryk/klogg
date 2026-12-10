@@ -613,8 +613,12 @@ QString AiEmbeddings::startSimilar( const Query& query, QString* error )
     if ( !service.embeddingsEnabled() || service.embeddingDestination().isEmpty() ) {
         return fail( QStringLiteral( "embeddings_disabled" ) );
     }
-    // Redaction runs on the GUI thread: over a bounded text (only its start is sent anyway).
-    const auto text = query.text.left( MaxQueryChars ).trimmed();
+    // Redaction runs on the GUI thread, so the text is bounded; it is refused rather than cut, as a
+    // cut could split a quoted secret and leave its rest unmasked.
+    if ( query.text.size() > MaxQueryChars ) {
+        return fail( QStringLiteral( "query_too_long" ) );
+    }
+    const auto text = query.text.trimmed();
     if ( text.isEmpty() ) {
         return fail( QStringLiteral( "text_required" ) );
     }
