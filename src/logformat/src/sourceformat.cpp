@@ -186,7 +186,10 @@ SourceSample readDetectionSample( quint64 sourceLines, const DetectRequest& requ
         if ( !lines )
             break; // the source can no longer be read there (closed or truncated)
         if ( lines->empty() ) {
-            sample.stoppedByBudget = true;
+            if ( sample.lines.size() >= policy.maxLines )
+                sample.stoppedByLineLimit = true;
+            else
+                sample.stoppedByBudget = true;
             break;
         }
         bool overflow = false;
@@ -213,6 +216,13 @@ DetectionReport detectSourceFormat( const SourceSample& sample, const Recognitio
                                     const LogFormatRegistry& registry, const QString& fileName )
 {
     auto report = recognize( sample.lines, policy, registry, fileName );
+    if ( sample.stoppedByLineLimit && report.coverage.stoppedBy == SampleStop::None
+         && report.outcome != DetectionOutcome::Disabled
+         && report.outcome != DetectionOutcome::InvalidPolicy ) {
+        // The lookahead line was over the budget, but the line bound is reached first.
+        report.coverage.stoppedBy = SampleStop::MaxLines;
+        return report;
+    }
     if ( !sample.stoppedByBudget || report.coverage.stoppedBy != SampleStop::None
          || report.outcome == DetectionOutcome::Disabled
          || report.outcome == DetectionOutcome::InvalidPolicy )

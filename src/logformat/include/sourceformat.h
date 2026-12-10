@@ -46,6 +46,9 @@ struct SourceSample {
     QVector<AnalysisLine> lines; // AnalysisLine::line is the 0-based physical line
     // The next line could not be read within the decoded-byte budget, so the sample ends there.
     bool stoppedByBudget = false;
+    // The sample already holds policy.maxLines lines and the lookahead line could not be read
+    // within the budget: the line limit still ends it, as recognize() checks that bound first.
+    bool stoppedByLineLimit = false;
 };
 
 // The sample detection judges: from firstLine, at most policy.maxLines + 1 lines (the extra line

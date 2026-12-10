@@ -97,7 +97,9 @@ CommanderResult sourceFormatFailure( const QString& reason, const QString& messa
 // Every line read for detection is sized from the line index first, so a huge line or file is
 // never loaded beyond the request's budget. Lines come only from the snapshot the request
 // describes: a source closed, replaced (another id or generation) or shrunk below `first` is
-// unreadable, never a budget stop.
+// unreadable, never a budget stop. Reads go through the raw path, which fails a short read
+// instead of padding it with display placeholders (getLines() does), so a failed read is never
+// scored as source text.
 ReadSourceLines readerFor( std::shared_ptr<LogData> logData, SourceSnapshot snapshot )
 {
     return [ logData, snapshot ]( quint64 first, quint64 count,
@@ -109,10 +111,20 @@ ReadSourceLines readerFor( std::shared_ptr<LogData> logData, SourceSnapshot snap
         const auto fitting = logData->linesFittingBytes( first, count, maxRawBytes );
         if ( fitting == 0 )
             return std::vector<QString>{};
-        const auto lines
-            = logData->getLines( LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
-                                 LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
-        return std::vector<QString>( lines.begin(), lines.end() );
+        const auto raw = logData->getLinesRaw(
+            LineNumber( static_cast<LineNumber::UnderlyingType>( first ) ),
+            LinesCount( static_cast<LinesCount::UnderlyingType>( fitting ) ) );
+        auto decoded = raw.decodeLines();
+        if ( static_cast<quint64>( decoded.size() ) != fitting )
+            return std::nullopt; // short read, malformed offsets or out of memory
+        std::vector<QString> lines;
+        lines.reserve( decoded.size() );
+        for ( auto& text : decoded ) {
+            if ( text.endsWith( QChar::CarriageReturn ) )
+                text.chop( 1 ); // as getLines() returns it
+            lines.push_back( std::move( text ) );
+        }
+        return lines;
     };
 }
 } // namespace

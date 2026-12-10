@@ -42,3 +42,5 @@ endif()
 # Match fractions are reported as doubles; every threshold decision is integer arithmetic.
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/formatrecognition.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilecodec.cpp")
+# detect_format refuses a non-finite number argument: std::isfinite must see NaN and infinities.
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/sourceformat.cpp")

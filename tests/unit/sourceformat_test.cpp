@@ -210,6 +210,22 @@ TEST_CASE( "The detection sample stops at the line and byte bounds", "[data][F02
         CHECK( report.coverage.stoppedBy == SampleStop::MaxDecodedBytes );
         CHECK( report.reason != QStringLiteral( "first_line_exceeds_max_decoded_bytes" ) );
     }
+    SECTION( "A lookahead line too long to read keeps the line bound" )
+    {
+        // The sample is full at maxLines: the unread lookahead line must not turn the line
+        // bound into a byte-budget stop, as recognize() checks the line bound first.
+        source.lines.insert( source.lines.begin() + 1, QString( 5000, QLatin1Char( 'x' ) ) );
+        DetectRequest request;
+        request.policy.maxLines = 1;
+        request.policy.maxDecodedBytes = 100;
+        const auto sample = readDetectionSample( source.lines.size(), request, source.reader() );
+        CHECK( sample.lines.size() == 1 );
+        CHECK_FALSE( sample.stoppedByBudget );
+        CHECK( sample.stoppedByLineLimit );
+        const auto report = detectSourceFormat( sample, request.policy, registry, {} );
+        CHECK( report.coverage.consideredLines == 1 );
+        CHECK( report.coverage.stoppedBy == SampleStop::MaxLines );
+    }
     SECTION( "A source that can no longer be read ends the sample without a bound" )
     {
         source.closed = true;
