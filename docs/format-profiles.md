@@ -4,8 +4,9 @@ A format profile says how the lines of a source are parsed: its parser kind and 
 ordered fields, which fields carry the timestamp, severity and body, and sample lines it must or
 must not accept. One selected profile is meant to drive tables, charts, time lookup, exports and
 automation alike. The `klogg_logformat` library (`src/logformat`) holds the profile codec, the
-registry and detection (slice F02a) and the profile commands with their store (F02b1). Choosing a
-profile for a source, the GUI dock and the builtin, plugin and imported sources are later slices.
+registry and detection (slice F02a), the profile commands with their store (F02b1), and detection
+on an open tab with the tab's chosen profile (F02b2). The GUI dock and the builtin, plugin and
+imported sources are later slices.
 The formal schema is `schemas/cilogg-formats-v1.schema.json`; the codec stays the authority.
 
 ## Commands
@@ -40,6 +41,55 @@ cilogg command --action put_format --json-file profile.json
 - Failures use `{"reason", "fieldId"?, "message"?}`: `invalid_request` (unknown argument or a
   malformed revision), `unknown_format`, `unknown_revision`, `revision_conflict`, and the codec's
   codes with their path under `format`.
+
+## Detection and the chosen profile of a tab
+
+`detect_format`, `set_source_format` and `get_source_format` work on one open tab, named like the
+other tab tools: `--source focused|tab:<id>|file:<path>` (`source` in MCP and Python) or
+`--tab-id`. Without either they use the current tab. Their request is analysis JSON as above;
+`detect_format` and `get_source_format` also run without it.
+
+```console
+cilogg command --action detect_format --source file:C:/logs/app.jsonl
+cilogg command --action detect_format --tab-id 3 --analysis-json "{\"maxLines\":200}"
+cilogg command --action set_source_format --analysis-json "{\"id\":\"6f1c2b4e-8a3d-4c5e-9f70-1a2b3c4d5e6f\"}"
+cilogg command --action set_source_format --analysis-json "{\"clear\":true}"
+```
+
+| Command | Request | Payload |
+|---|---|---|
+| `detect_format` | `{maxLines?, maxDecodedBytes?, minMatchBasisPoints?, minWinnerMarginBasisPoints?, firstLine?}` | the detection report, plus `source` and `current` |
+| `set_source_format` | `{id, revision?}` or `{clear: true}` | `{"format", "source"}` |
+| `get_source_format` | `{}` (or no JSON) | `{"format", "source"}` |
+
+- `detect_format` reports and never changes the tab's profile, whatever the outcome. It reads on
+  the GUI thread, so its sample is smaller than detection allows elsewhere: integers, `maxLines` 1
+  to 20000, `maxDecodedBytes` 1 to 16 MiB, basis points 1 to 10000 and 0 to 10000. `firstLine`
+  (1-based, default 1) moves the sample down the file; past the last line it is
+  `invalid_request`. The report is the one described under Detection, with 1-based line numbers:
+  `outcome`, `confidence`, `reason`, `selected` (`{id, revision, name}` of a detected winner),
+  `candidates` (`id`, `revision`, `name`, `evaluated`, `filenameHintMatched`, and for evaluated
+  ones `matched`, `failed`, `matchBasisPoints`, `matchFraction`, `eligible`, `matchedLines`,
+  `failedLines` as `{line, reason}`, otherwise `notEvaluatedReason`) and `coverage`. `source` gives
+  the window, tab, file name, source id and generation, line count and the first line read;
+  `current` is the tab's chosen profile as `get_source_format` reports it. Revisions, the
+  generation, the line count and the first line are decimal strings, as revisions are everywhere;
+  counts in the report are JSON numbers.
+- Lines are read only from the snapshot the request saw: a tab closed or reloaded while it is
+  sampled ends the sample without a budget stop.
+- Lines are read straight from the tab, sized from the line index before anything is loaded: at
+  most `maxLines` plus one, and no more raw bytes than four per decoded byte left plus the line
+  terminators, which covers any text encoding. A line too long to read within the budget ends the
+  sample at `max_decoded_bytes`.
+- `set_source_format` pins one revision of a registered profile (the latest unless `revision`
+  names one). The choice is kept with the tab's view context and restored with the session. A
+  stored choice that does not decode is dropped, never guessed.
+- `format` is `null` without a choice, else `{id, revision, available, name?, latestRevision?}`.
+  `available` is false when that revision is no longer in the registry; the choice stays until the
+  user changes it.
+- Failures: `source_not_found` (no such tab, or a `file:` source that is not open),
+  `source_not_ready` (still loading), `invalid_source`, `invalid_request` with the argument as
+  `fieldId`, `unknown_format` and `unknown_revision`.
 
 ## Store
 

@@ -19,6 +19,9 @@ add_library(
   # F02b: the format commands and the profile store.
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatoperations.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilestore.cpp
+  # F02b2: detection on an open source and the per-source format choice.
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/sourceformat.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/sourceformat.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -39,3 +42,5 @@ endif()
 # Match fractions are reported as doubles; every threshold decision is integer arithmetic.
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/formatrecognition.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilecodec.cpp")
+# detect_format refuses a non-finite number argument: std::isfinite must see NaN and infinities.
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/src/sourceformat.cpp")

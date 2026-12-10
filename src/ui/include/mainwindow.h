@@ -392,6 +392,8 @@ class MainWindow : public QMainWindow,
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
     CommanderResult commanderFormats( const CommanderRequest& request );
+    // F02b2: detect_format, set_source_format and get_source_format on one tab.
+    CommanderResult commanderSourceFormat( const CommanderRequest& request );
     CommanderResult navigateToAiLine( const QString& entryId, quint64 line );
     CommanderResult commanderValueCounts( const CommanderRequest& request );
     CommanderResult commanderValueCountResult( const CommanderRequest& request );

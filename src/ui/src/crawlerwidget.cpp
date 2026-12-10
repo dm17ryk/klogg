@@ -140,7 +140,7 @@ public:
     CrawlerWidgetContext( QList<int> sizes, bool ignoreCase, bool autoRefresh, bool followFile,
                           bool useRegexp, bool inverseRegexp, bool useBooleanCombination,
                           MatchMode matchMode, SearchOptions searchOptions, QString searchPattern,
-                          QList<LineNumber> markedLines )
+                          QList<LineNumber> markedLines, QVariant sourceFormat )
         : sizes_( std::move( sizes ) )
         , ignoreCase_( ignoreCase )
         , autoRefresh_( autoRefresh )
@@ -151,6 +151,7 @@ public:
         , matchMode_( matchMode )
         , searchOptions_( std::move( searchOptions ) )
         , searchPattern_( std::move( searchPattern ) )
+        , sourceFormat_( std::move( sourceFormat ) )
     {
         std::transform( markedLines.cbegin(), markedLines.cend(), std::back_inserter( marks_ ),
                         []( const auto& m ) { return m.get(); } );
@@ -210,6 +211,12 @@ public:
         return searchPattern_;
     }
 
+    // F02b2: the stored format choice ("FMT"), undecoded; invalid when there is none.
+    const QVariant& sourceFormat() const
+    {
+        return sourceFormat_;
+    }
+
 private:
     void loadFromString( const QString& string );
     void loadFromJson( const QString& json );
@@ -228,6 +235,7 @@ private:
 
     QList<LineNumber::UnderlyingType> marks_;
     QString searchPattern_;
+    QVariant sourceFormat_;
 };
 
 // Constructor only does trivial construction. The real work is done once
@@ -365,6 +373,18 @@ std::optional<AnalysisRequest> CrawlerWidget::analysisRequest( const QString& sc
               << " generation=" << request.snapshot.generation << " scope=" << scope
               << " ranges=" << request.ranges.size() << " limited=" << request.scopeLimited;
     return request;
+}
+
+void CrawlerWidget::setSourceFormat( std::optional<cilogg::logformat::SourceFormatChoice> choice )
+{
+    sourceFormat_ = std::move( choice );
+    if ( sourceFormat_ ) {
+        LOG_INFO << "Source format chosen id=" << sourceFormat_->id
+                 << " revision=" << sourceFormat_->revision;
+    }
+    else {
+        LOG_INFO << "Source format cleared";
+    }
 }
 
 QString CrawlerWidget::getSelectedText() const
@@ -985,6 +1005,9 @@ void CrawlerWidget::applyViewContext( const QString& view_context, bool lazySear
         const auto& config = Configuration::get();
         logMainView_->followSet( context.followFile() && config.anyFileWatchEnabled() );
 
+        // A damaged or foreign entry decodes to no choice: it never selects a profile.
+        sourceFormat_ = cilogg::logformat::decodeSourceFormatChoice( context.sourceFormat() );
+
         const auto savedMarks = context.marks();
         std::transform( savedMarks.cbegin(), savedMarks.cend(),
                         std::back_inserter( savedMarkedLines_ ),
@@ -1008,7 +1031,9 @@ std::shared_ptr<const ViewContextInterface> CrawlerWidget::doGetViewContext() co
         sizes(), ( !matchCaseButton_->isChecked() ), searchRefreshButton_->isChecked(),
         logMainView_->isFollowEnabled(), useRegexpButton_->isChecked(), inverseButton_->isChecked(),
         booleanButton_->isChecked(), currentMatchMode(), currentSearchOptions(),
-        searchLineEdit_->currentText(), logFilteredData_->getMarks() );
+        searchLineEdit_->currentText(), logFilteredData_->getMarks(),
+        sourceFormat_ ? QVariant( cilogg::logformat::encodeSourceFormatChoice( *sourceFormat_ ) )
+                      : QVariant() );
 
     return static_cast<std::shared_ptr<const ViewContextInterface>>( context );
 }
@@ -3238,6 +3263,7 @@ void CrawlerWidgetContext::loadFromJson( const QString& json )
     }
 
     searchPattern_ = properties.value( "SP" ).toString();
+    sourceFormat_ = properties.value( "FMT" );
 }
 
 QString CrawlerWidgetContext::toString() const
@@ -3267,6 +3293,9 @@ QString CrawlerWidgetContext::toString() const
     }
     properies[ "M" ] = toVariantList( marks_ );
     properies[ "SP" ] = searchPattern_;
+    if ( sourceFormat_.isValid() ) {
+        properies[ "FMT" ] = sourceFormat_;
+    }
 
     return QJsonDocument::fromVariant( properies ).toJson( QJsonDocument::Compact );
 }

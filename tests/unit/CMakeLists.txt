@@ -91,6 +91,7 @@ add_executable(cilogg_tests
     formatrecognition_test.cpp
     messageassembly_test.cpp
     formatoperations_test.cpp
+    sourceformat_test.cpp
     formatschema_test.cpp
     jsonschemasubset.h
     tests_main.cpp
@@ -170,3 +171,5 @@ set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetwireschema_test.cpp
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/queryspec_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/datasetpage_test.cpp")
 set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/capturedataset_test.cpp")
+# F02b2: detect_format must refuse an infinite firstLine.
+set_exact_floating_point("${CMAKE_CURRENT_SOURCE_DIR}/sourceformat_test.cpp")

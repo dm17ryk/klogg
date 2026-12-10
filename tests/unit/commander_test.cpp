@@ -103,6 +103,40 @@ TEST_CASE( "Format commands take their request as analysis JSON", "[commander][F
         CHECK( commands.contains( action ) );
 }
 
+TEST_CASE( "Source format commands name one tab and take analysis JSON", "[commander][F02]" )
+{
+    // F02b2: detect_format and get_source_format run without JSON; set_source_format needs it.
+    CliParameters detect( { "cilogg", "command", "--action", "detect_format", "--source", "tab:t1",
+                            "--analysis-json", R"json({"maxLines":50})json" } );
+    REQUIRE_FALSE( detect.parse_error );
+    REQUIRE( detect.commander_request );
+    CHECK( detect.commander_request->action == CommanderAction::DetectFormat );
+    CHECK( detect.commander_request->source == "tab:t1" );
+    CHECK( detect.commander_request->analysisArguments.value( "maxLines" ).toInt() == 50 );
+    CliParameters bare( { "cilogg", "command", "--action", "detect_format", "--tab-id", "t2" } );
+    REQUIRE_FALSE( bare.parse_error );
+    CHECK( bare.commander_request->tabId == "t2" );
+    CHECK( bare.commander_request->analysisArguments.isEmpty() );
+    CHECK_FALSE( CliParameters( { "cilogg", "command", "--action", "get_source_format" } ).parse_error );
+    CHECK( CliParameters( { "cilogg", "command", "--action", "set_source_format" } ).parse_error );
+    CliParameters set( { "cilogg", "command", "--action", "set_source_format", "--analysis-json",
+                         R"json({"clear":true})json" } );
+    REQUIRE_FALSE( set.parse_error );
+    CHECK( set.commander_request->analysisArguments.value( "clear" ).toBool() );
+
+    const CliParameters help( { "cilogg", "command", "--help" } );
+    const auto commands = cilogg::mcp::parseCommandHelp( help.exit_message ).value( "commands" ).toObject();
+    for ( const auto& action : { "detect_format", "set_source_format", "get_source_format" } ) {
+        INFO( action );
+        const auto parsed = commanderActionFromString( QString::fromLatin1( action ) );
+        REQUIRE( parsed );
+        CHECK( commanderActionToString( *parsed ) == action );
+        CHECK( isCommanderAnalysisAction( *parsed ) );
+        CHECK( commanderActionAcceptsSource( *parsed ) );
+        CHECK( commands.contains( action ) );
+    }
+}
+
 TEST_CASE( "Typed dataset requests travel whole as analysis JSON", "[commander][analysiscommands]" )
 {
     // F01h2: the dataset selection and the typed cursor are objects, which no flag can carry.
