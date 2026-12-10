@@ -2199,15 +2199,15 @@ void PluginManager::finishFileDialog( const QString& pluginId, const QString& re
 void PluginManager::handleNotice( const QString& pluginId, const QString& method,
                                   const QJsonObject& params )
 {
-    if ( params.contains( "window_id" ) && !params.value( "window_id" ).isString() ) {
+    // ui/notify checks its window_id itself, so a refused replacement also ends the shown one.
+    if ( method != "ui/notify" && params.contains( "window_id" )
+         && !params.value( "window_id" ).isString() ) {
         LOG_WARNING << "Plugin " << method.toStdString()
                     << " with an invalid window_id plugin=" << pluginId.toStdString();
         // A request with an id the plugin can match is answered, so its handle never waits.
-        const auto dialog = method == "ui/file_dialog";
-        const auto id
-            = params.value( dialog ? "request_id" : "notification_id" ).toString();
-        if ( ( dialog || method == "ui/notify" ) && !id.isEmpty() ) {
-            rejectNotice( pluginId, dialog, id, "window_id must be a string." );
+        const auto requestId = params.value( "request_id" ).toString();
+        if ( method == "ui/file_dialog" && !requestId.isEmpty() ) {
+            rejectNotice( pluginId, true, requestId, "window_id must be a string." );
         }
         return;
     }
@@ -2272,6 +2272,12 @@ void PluginManager::showNotification( const QString& pluginId, const QJsonObject
         }
         rejectNotice( pluginId, false, id, error );
     };
+    if ( params.contains( "window_id" ) && !params.value( "window_id" ).isString() ) {
+        LOG_WARNING << "Plugin ui/notify with an invalid window_id plugin="
+                    << pluginId.toStdString();
+        refuse( "window_id must be a string." );
+        return;
+    }
     QJsonObject notification;
     const auto error = checkNotification( params, &notification );
     if ( !error.isEmpty() ) {

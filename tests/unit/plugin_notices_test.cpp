@@ -351,6 +351,24 @@ TEST_CASE( "E17g2 a refused replacement also closes the shown notification", "[p
     REQUIRE( fixture.shown( "ui/file_dialog" ).isEmpty() );
 }
 
+TEST_CASE( "E17g2 a replacement with a window_id not a string closes the shown notification",
+           "[plugins][E17]" )
+{
+    Notices fixture;
+    fixture.send( "ui/notify", notification( "v", { { "window_id", "w1" } } ) );
+    fixture.send( "ui/notify", notification( "v", { { "window_id", 7 } } ) );
+    const auto result = fixture.lastReceived( "ui/notification_result", 1 );
+    REQUIRE( result[ "notification_id" ] == "v" );
+    REQUIRE( result[ "error" ].toString().contains( "window_id" ) );
+    REQUIRE( fixture.shown( "ui/close_notification" )
+             == QList<QJsonObject>{ QJsonObject{
+                 { "notification_id", "v" }, { "window_id", "w1" }, { "silent", true } } } );
+    // The closed notification is no longer registered, so it never answers again.
+    fixture.manager->finishNotification( PluginId, "v", "closed" );
+    fixture.send( "ui/clipboard", { { "text", "sync" } } );
+    REQUIRE( fixture.received( "ui/notification_result" ).size() == 1 );
+}
+
 TEST_CASE( "E17g2 the C++ SDK helpers send notifications, clipboard text and file dialogs",
            "[plugins][E17]" )
 {

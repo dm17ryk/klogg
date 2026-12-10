@@ -344,6 +344,33 @@ TEST_CASE( "E17g2 message boxes show details, a check box and an input under the
     REQUIRE_FALSE( result.contains( "checked" ) );
 }
 
+TEST_CASE( "E17g2 pressing Show Details stops a message box countdown", "[ui][workbench][E17]" )
+{
+    Window fixture;
+    fixture.host->setTimeScale( 0.01 );
+    fixture.send( "ui/message", { { "message_id", "d1" },
+                                  { "text", "Apply the update?" },
+                                  { "buttons", QJsonArray{ "ok", "cancel" } },
+                                  { "default", "ok" },
+                                  { "timeout_ms", 30000 },
+                                  { "details", "Three files change." } } );
+    REQUIRE( waitFor( [ & ] { return fixture.host->messageBox( PluginId, "d1" ); } ) );
+    auto* box = fixture.host->messageBox( PluginId, "d1" );
+    QAbstractButton* detailsButton = nullptr;
+    for ( auto* button : box->findChildren<QAbstractButton*>() ) {
+        if ( box->buttonRole( button ) == QMessageBox::ActionRole ) {
+            detailsButton = button;
+        }
+    }
+    REQUIRE( detailsButton );
+    QTest::mouseClick( detailsButton, Qt::LeftButton );
+    QTest::qWait( 900 ); // three times the 300 ms countdown
+    REQUIRE( fixture.received( "ui/message_result" ).isEmpty() );
+    REQUIRE( fixture.host->messageBox( PluginId, "d1" ) == box );
+    box->findChild<QPushButton*>( "pluginMessage_org.test.e17g2_d1_cancel" )->click();
+    REQUIRE( fixture.waitReceived( "ui/message_result", 1 )[ "button" ] == "cancel" );
+}
+
 TEST_CASE( "E17g2 file dialogs open asynchronously and return paths or a cancel",
            "[ui][workbench][E17]" )
 {

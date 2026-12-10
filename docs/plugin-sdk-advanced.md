@@ -1953,8 +1953,9 @@ uses all four in its row `notice_buttons`, which it shows only when CILogg has e
   `window_id` names another window, which moves it there. A replaced or moved notification
   counts as the newest in its window, and a move into a full window closes that window's oldest.
   The host answers each id once, so the Python SDK keeps one pending handle per id: the replaced
-  and the replacing call return the same handle. A refused replacement (a failed check, no
-  window, or the rate limit) also closes the shown notification, since the refusal is that id's
+  and the replacing call return the same handle. A refused replacement (a failed check, a
+  `window_id` that is not a string, no window, or the rate limit) also closes the shown
+  notification, since the refusal is that id's
   answer. A notification sent with the id of one whose answer is already on its way to the
   plugin is a new notification with its own answer; the Python SDK then hands the first answer
   to the handle and drops the second, so wait for a notification's answer before reusing its id.

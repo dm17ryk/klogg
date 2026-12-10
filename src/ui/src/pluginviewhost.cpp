@@ -1517,6 +1517,11 @@ void PluginViewHost::showMessage( const QString& pluginId, const QJsonObject& pa
     }
     box->setWindowModality( params.value( "modal" ).toBool( true ) ? Qt::WindowModal
                                                                    : Qt::NonModal );
+    // setDetailedText adds a Show Details button and a text area of Qt's own; they accept the
+    // press, so the box never sees it. Every part of the box stops the countdown.
+    for ( auto* part : box->findChildren<QWidget*>() ) {
+        part->installEventFilter( this );
+    }
     box->installEventFilter( this );
     message->box = box;
     connect( box, &QMessageBox::buttonClicked, this, [ this, key ]( QAbstractButton* button ) {
