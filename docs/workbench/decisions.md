@@ -203,3 +203,17 @@ This changes no task, hard edge, requirement or acceptance; `PLAN_VALIDATION.jso
 E16b first used a C++ text scan to choose which pack Python modules the **Add Python decoder** menu offers. Ten review rounds on [PR #179](https://github.com/dm17ryk/klogg/pull/179) each found Python syntax the scan misread, such as multi-line f-string fields, `del` target lists and conditional bindings, and each fix restarted the review and CI. On 2026-11-26 the user chose to let Python decide: a supervised worker gives each module to `ast.parse` and `compile`, so nothing in it runs. It reports the modules where `decode` may be callable after the top level, and the last binding wins. It runs once per pack version and edit, with the preview's interpreter rules (MD03b), a 10-second deadline and the MD03a size limits. Without an interpreter the menu stays empty and says why. The C++ scan and its edge-case tests are gone, and so are the limits documented for it (tuple assignments, `if` and `try`). What only running a module would show (a star import, `exec`) stays unseen, and such a decoder can still be routed by typing its target. Design section 4.4 of [plugin repositories](../plugin-repositories.md) records the rules.
 
 This changes no task, hard edge, requirement or acceptance; E16b's ledger entry records it.
+
+## D20 — The I01 template core runs ahead of F03–F09
+
+I01 (message patterns and rarity) has the hard dependencies F03, F07, F08 and F09: parsers, the source-set dataset, the typed query and the grouping engine. On 2026-12-10 all four were still planned. The AI capture summary and explanations ([#262](https://github.com/dm17ryk/klogg/issues/262)) and the AI mask proposals ([#266](https://github.com/dm17ryk/klogg/issues/266) item 3) need only templates from raw lines: masking, grouping, exact counts, examples, and rare and new templates. The coordinator therefore authorized the I01 core on raw lines ahead of F03–F09 ([#364](https://github.com/dm17ryk/klogg/issues/364)), split into slices that each have their own branch and pull request:
+
+- **I01a:** the template-mining library with unit tests, with no UI and no commands.
+- **I01b:** the bounded, cancellable job over a file's raw lines and the existing line selection. It adds the `pattern-analysis-v1` schema, and `patterns_analyze` and `patterns_examples` through the CLI and MCP with G03 parity.
+- **I01c:** the Patterns dock and the `workbench_i01_test` UI cases.
+- **I01d:** split, merge, promote and ignore as versioned profile rules. It adds `patterns_profile`, and external mask rules checked on samples.
+- **I01e:** structured-field sources, a typed query scope and frequency trends scoped to the query. It keeps the hard edges on F07, F08 and F09 and waits for them.
+
+The default masking profile is privacy-safe: secrets, values that look like keys and e-mail addresses are masked before any other rule, and their values are never stored.
+
+The hard edges of I01 are unchanged, and the task completes only with I01e. No other task's order, hard edges or acceptance changes.
