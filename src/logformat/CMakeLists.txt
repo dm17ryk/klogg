@@ -19,6 +19,9 @@ add_library(
   # F02b: the format commands and the profile store.
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatoperations.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/formatprofilestore.cpp
+  # MD03c1: the decoded-message result contract shared by every decoder backend.
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/decoderresult.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/decoderresult.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
