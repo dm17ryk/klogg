@@ -86,6 +86,10 @@ struct DetectionReport {
 DetectionReport recognize( const QVector<AnalysisLine>& sample, const RecognitionPolicy& policy,
                            const LogFormatRegistry& registry, const QString& fileName = {} );
 
+// How detection judges one line for a json profile: an empty string when the line is accepted,
+// else the reason (blank_line, not_json_object, invalid_json or missing_key:<key>).
+QString judgeJsonLine( QStringView line, const QStringList& requiredKeys );
+
 // Exact UTF-8 length of decoded text (a lone surrogate counts as the 3-byte replacement).
 qint64 utf8Length( QStringView text );
 

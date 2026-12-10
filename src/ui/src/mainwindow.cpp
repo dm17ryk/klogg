@@ -853,6 +853,11 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::AiDetectLocal:
     case CommanderAction::AiSearch:
         return commanderAi( request );
+    case CommanderAction::ListFormats:
+    case CommanderAction::GetFormat:
+    case CommanderAction::ValidateFormat:
+    case CommanderAction::PutFormat:
+        return commanderFormats( request );
     case CommanderAction::OpenFile:
         return loadFile( request.filePath, request.followFile )
                    ? commanderSuccess()

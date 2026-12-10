@@ -414,7 +414,9 @@ private:
     using CredentialDone = std::function<void( CredentialPtr credential, const QString& error )>;
     void handleUiMessage( const QString& pluginId, const QString& method,
                           const QJsonObject& params );
-    void handleMenuUpdate( const QString& pluginId, const QJsonObject& params );
+    // menu/update, and E17g toolbar/update and status/update (emitted as their window menus).
+    void handleMenuUpdate( const QString& pluginId, const QString& method,
+                           const QJsonObject& params );
     // Why a plugin cannot take a menu command now (missing, invalid, disabled, failed).
     Result usablePlugin( const QString& pluginId ) const;
     bool deliverCommand( const QString& pluginId, const QJsonObject& params );

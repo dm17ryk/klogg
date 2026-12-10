@@ -16,9 +16,16 @@
     "U16": ["pane_operations_parity"],
     "UT02": ["terminal_parity"],
     "E15": ["e15a_repositories"],
-    "E17": ["e17_tooltips", "e17_menus", "e17_choices", "e17_tables", "e17_trees", "e17_layout"]
+    "E17": ["e17_tooltips", "e17_menus", "e17_choices", "e17_tables", "e17_trees", "e17_layout",
+            "e17_window"]
   },
   "cases": [
+    {
+      "id": "e17_window",
+      "kind": "e17-window",
+      "action": "trigger_plugin_menu",
+      "operations": ["plugin_manage", "get_ui", "get_plugin_menus", "trigger_plugin_menu", "run_global_script", "get_global_script_status", "stop_global_script"]
+    },
     {
       "id": "e17_layout",
       "kind": "e17-layout",
@@ -94,7 +101,7 @@
     {
       "id": "analysis",
       "action": "regex_evaluate",
-      "operations": ["regex_evaluate", "get_analysis_job", "get_analysis_results", "describe_dataset", "cancel_analysis_job", "release_analysis_job"],
+      "operations": ["regex_evaluate", "get_analysis_job", "get_analysis_results", "describe_dataset", "cancel_analysis_job", "release_analysis_job", "list_formats", "get_format", "validate_format", "put_format"],
       "request": {"scope": "text", "pattern": "(?<value>\\d)(?<optional>x)?", "text": "שלום 😀1\r\nsecond2\nlast3", "requestRevision": "9007199254740993"},
       "expected": [1, 2, 3]
     },

@@ -97,6 +97,8 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginmenuhost.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginmenus.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginmenus.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginwindowitems.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginwindowitems.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginviewhost.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginviewhost.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginwindownotices.h
@@ -113,6 +115,7 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/include/aiaskdock.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/aiaskdock.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowai.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowformats.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updatedialog.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/updateuicontroller.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/githubsigninui.h

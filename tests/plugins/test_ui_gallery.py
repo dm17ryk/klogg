@@ -78,7 +78,11 @@ class UiGallery(unittest.TestCase):
         self.assertEqual({menu_id: menu["location"] for menu_id, menu in menus.items()},
                          {"main": "plugins", "lines": "log", "tabs": "tab",
                           "board_actions": "element", "node_actions": "element",
-                          "file_actions": "element", "layout_menu": "element"})
+                          "file_actions": "element", "layout_menu": "element",
+                          "gallery_windows": "toolbar"})
+        # E17g: the drop-down of the toolbar's Windows button.
+        self.assertEqual([(entry["id"], entry["view"]) for entry in menus["gallery_windows"]["items"]],
+                         [("open_explorer", "explorer"), ("open_layout", "layout")])
         # E17f: the drop-down of the layout window's Log actions button.
         self.assertEqual(menus["layout_menu"]["items"],
                          [{"id": "add_line", "title": "Add Line", "event": True},
@@ -213,6 +217,61 @@ class UiGallery(unittest.TestCase):
                               checked=True if entry.get("checkable") else None)
         self.assertEqual(host.shutdown(), 0)
         self.assertEqual(host.errors, [])
+        self.assertEqual(host.stderr, "")
+
+    def test_manifest_declares_its_toolbar_and_status_item(self):
+        manifest = json.loads((EXAMPLE / "plugin.json").read_text(encoding="utf-8"))
+        sdk = load_module("ui_gallery_window_sdk", "cilogg_plugin.py")
+        [bar] = manifest["toolbars"]
+        self.assertEqual(sdk.toolbar(bar["id"], bar["items"], title=bar.get("title")), bar)
+        self.assertEqual([entry.get("id", entry.get("type")) for entry in bar["items"]],
+                         ["open_gallery", "highlight", "separator", "windows"])
+        for entry in bar["items"]:
+            if "id" in entry:
+                keywords = {key: value for key, value in entry.items() if key != "id"}
+                self.assertEqual(sdk.toolbar_item(entry["id"], **keywords), entry)
+        self.assertEqual(bar["items"][3]["menu"], "gallery_windows")
+        [fleet] = manifest["status_items"]
+        keywords = {key: value for key, value in fleet.items() if key != "id"}
+        self.assertEqual(sdk.status_item(fleet["id"], **keywords), fleet)
+
+    def test_toolbar_and_status_item_on_a_current_host(self):
+        host = self.host
+        host.initialize()
+        self.open_gallery()
+        # The toolbar button and the menu entry stay in step: each checks the other.
+        host.click_toolbar("gallery", "highlight", checked=True)
+        patch = self.next_patch()
+        self.assertEqual(patch[1]["set"]["text"], "Data revision 0. Offline boards highlighted.")
+        self.assertEqual(host.wait_for("menu/update"), {
+            "menu_id": "main", "items": [{"id": "highlight_offline", "set": {"checked": True}}]})
+        host.send_command("main", "highlight_offline", checked=False)
+        self.next_patch()
+        self.assertEqual(host.wait_for("toolbar/update"), {
+            "toolbar_id": "gallery", "items": [{"id": "highlight", "set": {"checked": False}}]})
+        # The status item counts the offline boards when clicked and follows Change data.
+        host.click_status("fleet")
+        self.assertEqual(host.wait_for("status/update"),
+                         {"id": "fleet", "set": {"text": "1 offline", "tone": "warn"}})
+        self.assertEqual(self.next_patch(), [{"id": "status", "set": {
+            "text": "Data revision 0. 1 of 3 boards offline."}}])
+        self.assertEqual(host.shutdown(), 0)
+        self.assertEqual(host.errors, [])
+        self.assertEqual(host.stderr, "")
+
+    def test_e17f_host_gets_no_toolbar_or_status_updates(self):
+        host = self.host
+        host.initialize(host_features=self.testing.E17F_HOST_FEATURES,
+                        host_feature_versions=self.testing.E17F_HOST_FEATURE_VERSIONS)
+        self.open_gallery()
+        host.send_command("main", "highlight_offline", checked=True)
+        self.next_patch()
+        host.view_event("gallery", "change", "clicked")
+        self.next_patch()
+        host.wait_for("menu/update", lambda params: params["items"][0]["id"] == "boards")
+        self.assertEqual(host.shutdown(), 0)
+        self.assertFalse([frame for frame in host.frames
+                          if frame.method in ("toolbar/update", "status/update")])
         self.assertEqual(host.stderr, "")
 
     def test_current_host_gets_icons_properties_and_tooltip_answers(self):

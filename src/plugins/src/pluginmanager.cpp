@@ -6,6 +6,7 @@
 #include "pluginfeatures.h"
 #include "pluginmenuspec.h"
 #include "pluginnotices.h"
+#include "pluginwindowspec.h"
 #include "pythonruntime.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -1280,8 +1281,10 @@ void PluginManager::handleMessage( const QString& pluginId, const QJsonObject& f
                    || method == "ui/clipboard" || method == "ui/file_dialog" ) ) {
         handleNotice( pluginId, method, params );
     }
-    else if ( !frame.contains( "id" ) && method == "menu/update" ) {
-        handleMenuUpdate( pluginId, params );
+    else if ( !frame.contains( "id" )
+              && ( method == "menu/update" || method == "toolbar/update"
+                   || method == "status/update" ) ) {
+        handleMenuUpdate( pluginId, method, params );
     }
     else {
         LOG_WARNING << "Plugin unknown message id=" << pluginId.toStdString()
@@ -2881,24 +2884,39 @@ bool PluginManager::deliverCommand( const QString& pluginId, const QJsonObject& 
     return true;
 }
 
-void PluginManager::handleMenuUpdate( const QString& pluginId, const QJsonObject& params )
+void PluginManager::handleMenuUpdate( const QString& pluginId, const QString& method,
+                                      const QJsonObject& params )
 {
     const auto it = entries_.find( pluginId );
     if ( it == entries_.end() ) {
         return;
     }
+    const auto& manifest = it->second->manifest.json;
     QString error;
-    const auto changes = sanitizeMenuUpdate( it->second->manifest.json, params, &error );
+    QString menuId;
+    QJsonArray changes;
+    if ( method == QLatin1String( "toolbar/update" ) ) {
+        menuId = toolbarMenuId( params.value( "toolbar_id" ).toString() );
+        changes = sanitizeToolbarUpdate( manifest, params, &error );
+    }
+    else if ( method == QLatin1String( "status/update" ) ) {
+        menuId = statusMenuId();
+        changes = sanitizeStatusUpdate( manifest, params, &error );
+    }
+    else {
+        menuId = params.value( "menu_id" ).toString();
+        changes = sanitizeMenuUpdate( manifest, params, &error );
+    }
     if ( changes.isEmpty() ) {
-        LOG_WARNING << "Plugin menu/update ignored plugin=" << pluginId.toStdString()
-                    << " menu=" << params.value( "menu_id" ).toString().left( 128 ).toStdString()
+        LOG_WARNING << "Plugin " << method.toStdString() << " ignored plugin=" << pluginId.toStdString()
+                    << " menu=" << menuId.left( 160 ).toStdString()
                     << " reason=" << error.toStdString();
         return;
     }
-    LOG_DEBUG << "Plugin menu update plugin=" << pluginId.toStdString()
-              << " menu=" << params.value( "menu_id" ).toString().toStdString()
+    LOG_DEBUG << "Plugin menu update method=" << method.toStdString()
+              << " plugin=" << pluginId.toStdString() << " menu=" << menuId.toStdString()
               << " entries=" << changes.size();
-    Q_EMIT menuUpdated( pluginId, params.value( "menu_id" ).toString(), changes );
+    Q_EMIT menuUpdated( pluginId, menuId, changes );
 }
 
 QStringList PluginManager::hiddenMenuLocations( const QString& pluginId ) const

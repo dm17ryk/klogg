@@ -54,6 +54,8 @@ uint32_t buildPatternCombination( std::string_view variables )
 // Each negation is rewritten to `not(<operand>)`, its operand being the next term: a leaf
 // (p_N), a parenthesised group or another negation. So a negation binds tighter than any
 // binary operator, as in the Hyperscan combination built from the same expression.
+// It is used only for an expression booleanExpressionWithAndOrNot cannot parse (#356), so
+// exprtk sees what the user wrote and reports the error.
 class ExprtkNegationRewriter {
   public:
     explicit ExprtkNegationRewriter( const std::string& expression )
@@ -145,7 +147,10 @@ class ExprtkNegationRewriter {
 
 std::string booleanExpressionForEvaluator( const std::string& expression )
 {
-    return ExprtkNegationRewriter( expression ).rewritten();
+    // Written with and, or and not(...) only (#356). An expression that does not parse keeps
+    // its own operators, with only the negations rewritten, so exprtk reports the error.
+    const auto withAndOrNot = booleanExpressionWithAndOrNot( expression );
+    return withAndOrNot.empty() ? ExprtkNegationRewriter( expression ).rewritten() : withAndOrNot;
 }
 
 BooleanExpressionEvaluator::BooleanExpressionEvaluator(

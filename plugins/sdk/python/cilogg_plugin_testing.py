@@ -55,20 +55,22 @@ PathLike = Union[str, "os.PathLike[str]"]
 HOST_FEATURES = ("views", "view_edit", "queries", "tooltips", "icons", "menus", "shortcuts",
                  "choices", "toggles", "field_kinds", "validation", "rich_tables",
                  "element_menus", "tree", "file_tree", "layout", "text_view", "images", "charts",
-                 "view_dialogs", "notifications", "clipboard", "message_extras", "file_dialogs")
+                 "view_dialogs", "toolbars", "status_items", "notifications", "clipboard",
+                 "message_extras", "file_dialogs")
 HOST_FEATURE_VERSIONS: Mapping[str, int] = {
     "views": 2, "view_edit": 1, "queries": 1, "tooltips": 1, "icons": 1, "menus": 1,
     "shortcuts": 1, "choices": 1, "toggles": 1, "field_kinds": 1, "validation": 1,
     "rich_tables": 1, "element_menus": 1, "tree": 1, "file_tree": 1, "layout": 1,
-    "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1, "notifications": 1,
-    "clipboard": 1, "message_extras": 1, "file_dialogs": 1}
+    "text_view": 1, "images": 1, "charts": 1, "view_dialogs": 1,
+    "toolbars": 1, "status_items": 1, "notifications": 1, "clipboard": 1,
+    "message_extras": 1, "file_dialogs": 1}
 HOST_LIMITS: Mapping[str, int] = {
     "max_elements": 512, "max_table_cells": 50000, "max_text_chars": 4096,
     "max_message_bytes": 1048576}
 HOST_VERSION = "0.0.0-fakehost"
-# What CILogg announced with E17f: layout, content and dialog buttons, no notifications,
-# clipboard, message box extras or file dialogs.
-E17F_HOST_FEATURES = HOST_FEATURES[:-4]
+# What CILogg announced with E17f: layout, content and dialog buttons, no toolbars, status-bar
+# items, notifications, clipboard, message box extras or file dialogs.
+E17F_HOST_FEATURES = HOST_FEATURES[:-6]
 E17F_HOST_FEATURE_VERSIONS: Mapping[str, int] = {
     name: version for name, version in HOST_FEATURE_VERSIONS.items()
     if name in E17F_HOST_FEATURES}
@@ -932,6 +934,18 @@ class FakeHost:
             raise RpcError(-32603, "A tooltip answer is null or an object")
         return result
 
+    def resolve_status_tooltip(self, item_id: str, *, window_id: str = "w1",
+                               timeout_ms: int = 1500,
+                               timeout: Optional[float] = None) -> Optional[JsonObject]:
+        """Ask tooltip/resolve for the status-bar item item_id (E17g, `tooltip_provider`), as
+        CILogg does: {status_item_id, window_id, context}. Returns the tooltip object or None."""
+        result = self.query("tooltip/resolve", {"status_item_id": item_id, "window_id": window_id},
+                            timeout_ms=timeout_ms, timeout=timeout,
+                            context={"location": "status", "window_id": window_id})
+        if result is not None and not isinstance(result, dict):
+            raise RpcError(-32603, "A tooltip answer is null or an object")
+        return result
+
     def complete_field(self, view_id: str, element_id: str, text: str,
                        cursor: Optional[int] = None, *, window_id: str = "w1",
                        timeout_ms: int = 500, timeout: Optional[float] = None,
@@ -994,6 +1008,25 @@ class FakeHost:
             params["checked"] = checked
         params["context"] = command_context
         self.notify("ui/command", params)
+
+    def click_toolbar(self, toolbar_id: str, item_id: str, *, checked: Optional[bool] = None,
+                      window_id: str = "w1") -> None:
+        """Send ui/command, as when the user clicks the `event` item item_id of the toolbar
+        toolbar_id (host feature toolbars): origin "toolbar", menu_id "toolbar/<toolbar_id>"."""
+        params: JsonObject = {"origin": "toolbar", "menu_id": f"toolbar/{toolbar_id}",
+                              "item_id": item_id, "location": "toolbar",
+                              "window_id": window_id, "toolbar_id": toolbar_id}
+        if checked is not None:
+            params["checked"] = checked
+        params["context"] = {"location": "toolbar", "window_id": window_id}
+        self.notify("ui/command", params)
+
+    def click_status(self, item_id: str, *, window_id: str = "w1") -> None:
+        """Send ui/command, as when the user clicks the `event` status-bar item item_id (host
+        feature status_items): origin "status", menu_id "status/items"."""
+        self.send_command("status/items", item_id, "status", origin="status",
+                          window_id=window_id,
+                          context={"location": "status", "window_id": window_id})
 
     def send_element_command(self, menu_id: str, item_id: str, view_id: str, element_id: str, *,
                              row_id: Optional[str] = None, column_id: Optional[str] = None,

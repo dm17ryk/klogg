@@ -401,7 +401,8 @@ private:
             "    The tooltip of an element or a table cell of an open plugin view, through the "
             "same path as a hover: its source (static, cache or plugin), the tooltip and the "
             "latency.\n"
-            "  get_plugin_menus --location <plugins|menubar|tab|pane|log|element> [--plugin-id "
+            "  get_plugin_menus --location <plugins|menubar|tab|pane|log|element|toolbar|status> "
+            "[--plugin-id "
             "<id>] "
             "[--lines <ranges>] [--view-id <view> --element-id <element> [--row-id <row>]] "
             "[tab selector]\n"
@@ -482,6 +483,14 @@ private:
             "127.0.0.1 (default ports and the configured address) with the models they serve, and "
             "recommends models for this PC. The first call starts a detection; repeat until state "
             "is done. refresh true starts a new one.\n"
+            "  list_formats [--analysis-json <json> | --json-file <request.json>]\n"
+            "    Format profiles (latest revision of each): id, revision, name, parser, source.\n"
+            "  get_format [--analysis-json <json> | --json-file <request.json>]  (id, revision?)\n"
+            "  validate_format [--analysis-json <json> | --json-file <request.json>]  (format: a "
+            "profile; checks it and its sample lines without storing it)\n"
+            "  put_format [--analysis-json <json> | --json-file <request.json>]  (format, "
+            "expectedRevision? to update; a new revision is stored, a stale one is "
+            "revision_conflict)\n"
             "  start_comm [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  play_comm  [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  pause_comm [--tab-id <id> | --window-index <n> --tab-index <n>] [--wait "
@@ -1709,7 +1718,8 @@ private:
         // get_plugin_menus and trigger_plugin_menu (E17b).
         const QCommandLineOption menuLocationOption(
             QStringLiteral( "location" ),
-            QStringLiteral( "Plugin menu location: plugins, menubar, tab, pane or log." ),
+            QStringLiteral( "Plugin menu location: plugins, menubar, tab, pane, log, element, "
+                            "toolbar or status." ),
             QStringLiteral( "location" ) );
         const QCommandLineOption menuIdOption( QStringLiteral( "menu-id" ),
                                                QStringLiteral( "Plugin menu id." ),
@@ -2447,9 +2457,15 @@ private:
         case CommanderAction::AiHistory:
         case CommanderAction::AiCancel:
         case CommanderAction::AiDetectLocal:
-        case CommanderAction::AiSearch: {
-            // ai_history takes no JSON for the whole list, ai_detect_local none for a first run.
-            if ( ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal )
+        case CommanderAction::AiSearch:
+        case CommanderAction::ListFormats:
+        case CommanderAction::GetFormat:
+        case CommanderAction::ValidateFormat:
+        case CommanderAction::PutFormat: {
+            // ai_history and list_formats take no JSON for the whole list, ai_detect_local none for
+            // a first run.
+            if ( ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal
+                   || *action == CommanderAction::ListFormats )
                  && !parser.isSet( "analysis-json" )
                  && !parser.isSet( jsonFileOption ) ) {
                 break;

@@ -29,13 +29,18 @@ from cilogg_plugin import (
     png_icon,
     radio_group, replace_nodes, replace_rows, row, select_nodes, select_rows, separator,
     set_props, spacer, sparkline, splitter, status_ref, svg_icon, tab, table, table_column,
-    table_row, tabs, text_view, tooltip_content, tree, tree_node, update_nodes, update_rows,
+    table_row, tabs, text_view, toolbar_set, tooltip_content, tree, tree_node, update_nodes,
+    update_rows,
 )
 
 plugin = Plugin()
 VIEW = "gallery"
 MENU = "main"  # The plugin's submenu of the Plugins menu (plugin.json "menus").
 BOARD_MENU = "board_actions"  # The context menu of the boards table (location "element").
+TOOLBAR = "gallery"  # The plugin's toolbar (plugin.json "toolbars").
+TOOLBAR_MENU = f"toolbar/{TOOLBAR}"  # Its commands' menu_id.
+STATUS_MENU = "status/items"  # The menu_id of status-bar item commands.
+FLEET_ITEM = "fleet"  # The status-bar item (plugin.json "status_items").
 TABLE = "boards"
 CHIP_ICON = "chip"
 # A monochrome chip (mask: the host recolours it with the theme's text colour).
@@ -488,10 +493,11 @@ def complete_board(query: CompleteQuery) -> List[CompletionItem]:
 
 
 def fleet_changed(offline: int) -> None:
-    """The summary tooltip and the Boards entry of the Plugins menu follow the board data (a
-    CILogg without tooltips or menus gets nothing)."""
+    """The summary tooltip, the Boards entry of the Plugins menu and the status-bar item follow
+    the board data (a CILogg without tooltips, menus or status items gets nothing)."""
     plugin.invalidate_tooltips(VIEW, "summary")
     plugin.update_menu(MENU, [menu_set("boards", title=f"Boards ({offline} offline)")])
+    plugin.update_status(FLEET_ITEM, text=f"{offline} offline", tone="warn" if offline else "ok")
 
 
 @plugin.on_view_event
@@ -648,13 +654,30 @@ def boards_menu(_query: MenuQuery) -> MenuPopulateResult:
 
 
 @plugin.on_command(MENU, "highlight_offline")
+@plugin.on_command(TOOLBAR_MENU, "highlight")
 def highlight(command: UiCommand) -> None:
-    """A checkable entry: the command carries its new state."""
+    """A checkable menu entry and toolbar button: the command carries the new state, and the
+    plugin checks the other one to match (E17g toolbar/update, menu/update)."""
     global highlight_offline, last_command
     with state_lock:
         highlight_offline = command.checked is True
         last_command = "Offline boards highlighted." if highlight_offline else "Highlighting is off."
+    if command.origin == "toolbar":
+        plugin.update_menu(MENU, [menu_set("highlight_offline", checked=highlight_offline)])
+    else:
+        plugin.update_toolbar(TOOLBAR, [toolbar_set("highlight", checked=highlight_offline)])
     show_changes(rows=True)
+
+
+@plugin.on_command(STATUS_MENU, FLEET_ITEM)
+def fleet_clicked(_command: UiCommand) -> None:
+    """The status-bar item (E17g): a click counts the offline boards."""
+    global last_command
+    with state_lock:
+        offline = offline_count()
+        last_command = f"{offline} of {len(boards)} boards offline."
+    plugin.update_status(FLEET_ITEM, text=f"{offline} offline", tone="warn" if offline else "ok")
+    show_changes()
 
 
 @plugin.on_command(MENU, "sort_name")

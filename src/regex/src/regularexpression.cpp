@@ -90,45 +90,6 @@ klogg::vector<QString> splitTopLevelOr( const QString& pattern )
     return parts;
 }
 
-QString normalizeExtendedBooleanOps( QString expression )
-{
-    // Convert xor/nand/nor/xnor into combinations of &, | and ! so they can be
-    // passed to Hyperscan combination expressions.
-    // The regex matches simple binary forms (token OP token) where token is
-    // either p_<n>, a number, or a parenthesized subexpression.
-    const QRegularExpression binaryOpRe(
-        R"((\([^()]+\)|p_\d+|\d+)\s*(xor|nand|nor|xnor)\s*(\([^()]+\)|p_\d+|\d+))" );
-
-    bool replaced = true;
-    while ( replaced ) {
-        replaced = false;
-        QRegularExpressionMatch match = binaryOpRe.match( expression );
-        if ( match.hasMatch() ) {
-            const auto a = match.captured( 1 );
-            const auto op = match.captured( 2 );
-            const auto b = match.captured( 3 );
-            QString replacement;
-            if ( op == "xor" ) {
-                replacement = QStringLiteral( "((%1)|(%2))&!((%1)&(%2))" ).arg( a, b );
-            }
-            else if ( op == "nand" ) {
-                replacement = QStringLiteral( "!( (%1)&(%2) )" ).arg( a, b );
-            }
-            else if ( op == "nor" ) {
-                replacement = QStringLiteral( "!( (%1)|(%2) )" ).arg( a, b );
-            }
-            else if ( op == "xnor" ) {
-                replacement = QStringLiteral( "!(((%1)|(%2))&!((%1)&(%2)))" ).arg( a, b );
-            }
-
-            expression.replace( match.capturedStart(), match.capturedLength(), replacement );
-            replaced = true;
-        }
-    }
-
-    return expression;
-}
-
 bool canUseDirectHsCombinationBit( const QString& expression )
 {
     // HS combination callbacks are safe for monotonic boolean logic only.
@@ -174,43 +135,21 @@ RegularExpression::RegularExpression( const RegularExpressionPattern& pattern )
         std::string hsCombination;
         const bool combinationEligible = isBooleanCombination_ && subPatterns_.size() >= 2;
         if ( combinationEligible ) {
-            // Try to build a Hyperscan combination expression for boolean logic.
-            QString combination = expression_;
-            combination.replace( "and", "&" );
-            combination.replace( "or", "|" );
-            combination.replace( "not", "!" );
-            combination.replace( " ", "" );
-            combination = normalizeExtendedBooleanOps( combination );
-
-            if ( combination.contains( '&' ) || combination.contains( '|' ) ) {
-
-                // Map p_<n> tokens to positional indices.
-                std::unordered_map<QString, size_t> idToIndex;
-                for ( size_t i = 0; i < subPatterns_.size(); ++i ) {
-                    idToIndex.emplace( QString::fromStdString( subPatterns_[ i ].id() ), i );
-                }
-
-                static const QRegularExpression tokenRe( "p_\\d+" );
-                auto it = tokenRe.globalMatch( combination );
-                while ( it.hasNext() ) {
-                    const auto m = it.next();
-                    const auto token = m.captured();
-                    if ( const auto found = idToIndex.find( token ); found != idToIndex.end() ) {
-                        combination.replace( token, QString::number( found->second ) );
-                    }
-                }
-
-                hsCombination = combination.toStdString();
-                hasHsCombination_ = !hsCombination.empty();
-                combinationIndex_ = subPatterns_.size(); // last entry
-            }
+            // A Hyperscan combination lets Hyperscan match the leaves (the matcher falls back
+            // to Qt for all of them without one). It is parsed word by word: blanket text
+            // replaces turned nand, nor, xor and xnor into n&, n|, x| and xn| (#350).
+            hsCombination = booleanExpressionForHsCombination( expression_, subPatterns_ );
+            hasHsCombination_ = !hsCombination.empty();
+            combinationIndex_ = subPatterns_.size(); // last entry
         }
 
         hsExpression_ = HsRegularExpression( subPatterns_, hsCombination );
         isValid_ = hsExpression_.isValid();
         errorString_ = hsExpression_.errorString();
 
-        if ( hasHsCombination_ && !hsExpression_.isValid() ) {
+        // A combination Hyperscan rejects leaves the expression valid but with no Hyperscan
+        // database, so check that: hasHsCombination_ must mean the combination compiled.
+        if ( hasHsCombination_ && !hsExpression_.isHsValid() ) {
             hasHsCombination_ = false;
             combinationIndex_ = 0;
             hsExpression_ = HsRegularExpression( subPatterns_ );
@@ -245,6 +184,11 @@ bool RegularExpression::isValid() const
 QString RegularExpression::errorString() const
 {
     return errorString_;
+}
+
+bool RegularExpression::hasHsCombination() const
+{
+    return hasHsCombination_;
 }
 
 std::unique_ptr<PatternMatcher> RegularExpression::createMatcher() const

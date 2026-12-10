@@ -1787,7 +1787,9 @@
         {
           "id": "F02a",
           "status": "implemented_pending_gates",
-          "integrationState": "local",
+          "integrationState": "merged",
+          "commit": "a7f7c9c1414e749026659c96855bb9d08907f325",
+          "pullRequest": "https://github.com/dm17ryk/klogg/pull/338",
           "base": "50b20d121e2d748c72546221457122de3ae16638",
           "branch": "AgentK/f02",
           "scope": "New klogg_logformat library: LogFormatDefinition with strict version-1 JSON codec, LogFormatRegistry of immutable revisions with compare-and-swap puts, and bounded explainable recognize() over a sample of decoded lines",
@@ -1803,6 +1805,28 @@
           "limitations": [
             "No public operation, GUI, persistence or profile source loading yet (F02b to F02e).",
             "Regex and F03 parser kinds are not evaluated by detection in this slice."
+          ]
+        },
+        {
+          "id": "F02b1",
+          "status": "implemented_pending_gates",
+          "integrationState": "local",
+          "base": "a7f7c9c1414e749026659c96855bb9d08907f325",
+          "branch": "AgentK/f02b",
+          "scope": "list_formats, get_format, validate_format and put_format through Commander, the CLI, the native MCP and the Python client; the application profile registry stored in format_profiles.json next to the settings file with revisions kept across restarts; schemas/cilogg-formats-v1.schema.json checked against the codec; CLI/MCP parity in the G03 analysis run",
+          "rulings": [
+            "The four commands use the analysis JSON transport: the request is the analysis arguments, failures are {reason, fieldId?, message?} with codec paths under format, and list_formats also runs without JSON.",
+            "validate_format answers an invalid profile with valid=false and its error rather than a failed request, and never publishes. Sample assertions are judged the way detection judges a line; regex and parser-less kinds are not_evaluated. put_format refuses a profile whose evaluated sample assertion does not hold (sample_assertion_failed).",
+            "put_format publishes through LogFormatRegistry::put (compare-and-swap on expectedRevision, revision_conflict at expectedRevision); unchanged content is not republished or stored.",
+            "The store holds the latest revision of every user or imported profile (put_format refuses builtin and plugin sources) and is written atomically after every successful put, unchanged ones included, so persisted always reflects the disk; a failed save leaves the publication.",
+            "Nothing is lost silently: a store not fully understood at load (unreadable, a newer version, skipped entries) is copied to a timestamped .bak before the first save replaces it; saving holds a lock file and, when another process changed the file, merges its new profiles and refuses (store_conflict) a profile both changed.",
+            "Bounds: the store is at most 64 MiB (well within Qt's JSON parser) and written compact; older registry revisions share a 64 MiB history budget, oldest dropped first.",
+            "The schema documents the codec, which stays the authority; a test checks encoded profiles and a saved store against it, its enum names against the codec's, and malformed profiles rejected by both. The test validator moved to tests/unit/jsonschemasubset.h, shared with the F01f schema test."
+          ],
+          "localVerification": "Scratch clang build of the logformat sources and the F02 and wire-schema tests: 23 cases, 32431 assertions pass; clang warning checks clean on the new sources, cli.h, commander.cpp, mcp/runtime.cpp, mainwindowformats.cpp and commander_test.cpp (two dangling-else cases under LOG macros fixed); GCC 13.2 clean on the new logformat sources and tests. Python route tests pass. One independent local review round (4 high: a later save wiping a store that loaded incompletely, builtin/plugin profiles published but never stored, persisted reported without a write, two instances losing each other's profiles; 2 medium: unbounded retained revisions, a store cap above Qt's JSON limit; 2 low) all fixed with tests before the first push. MSVC build, the commander/data tests and the G03 parity run pending a build slot.",
+          "limitations": [
+            "detect_format, set_source_format and get_source_format (per-source choice) are F02b2; the GUI dock is F02d; builtin, plugin and imported sources are F02e.",
+            "Duplicate JSON members are not detected (Qt's parser keeps the last one)."
           ]
         }
       ]
@@ -2561,6 +2585,7 @@
         "2026-11-25: the Codex review bot reviewed head 7367c3c5 and found no major issues; every review thread on PR #158 is resolved.",
         "2026-11-25: master 52e21ee7 (MD03b, #163) is merged into E17f (commit 78fa97fe): the host feature list keeps master's python_decoders after file_tree, then the E17f features. The gate on 78fa97fe passed: the MSVC /W4 /WX build of klogg, klogg_portable, cilogg_tests and cilogg_itests; clang-cl with the GCC/Clang warning set clean on the conflict-resolved C++ files; the unit suite (526 cases, a clean full run; two earlier full runs under load each had one different timing failure); every E17 UI case one by one (75) and in one process; the UI suite (268 cases); the Python SDK and plugin tests (472, 48 skipped); mypy --strict; the MCP tests (128, 1 skipped); the workbench parity harness for E17 (6 cases) and the isolated host integration (passed). Timing failures seen while other sessions loaded the machine, each passing on its own, are issues #171, #172 and #174.",
         "2026-11-25: master fca40970 (E16c2, #169) is merged into E17f (commit f1e14206; only PACKAGE_SHA256.json conflicted and is rehashed). The gate on f1e14206 passed: the MSVC /W4 /WX build of klogg, klogg_portable, cilogg_tests and cilogg_itests; the unit suite (531 cases); every E17 UI case one by one (75) and in one process; the UI suite (268 cases); the Python SDK and plugin tests (472, 48 skipped); mypy --strict; the MCP tests (128, 1 skipped); the workbench parity harness for E17 (6 cases) and the isolated host integration (passed).",
+        "2026-12-09: the E17g1 gate (PR https://github.com/dm17ryk/klogg/pull/355, head 4fb213a1) passed: the MSVC RelWithDebInfo build (fresh configure) of klogg, cilogg_tests and cilogg_itests; the unit suite (939 cases); the E17 UI cases in one process, offscreen as CTest runs them (82); the UI suite offscreen (295 cases; on the native windows platform the E17e file-tree link case fails at workbench_e17e_test.cpp:1521 from builds of other branches too, issue https://github.com/dm17ryk/klogg/issues/354); the Python SDK and plugin tests (537, 54 skipped); mypy --strict; the MCP tests (144) with the e17_window parity case. On head 79df415c (after the master merge and the Codex fixes) the gate ran again: the unit suite (942 cases), the E17 UI cases offscreen (83) and the UI suite offscreen (298) passed. The next head drops an unused lambda capture that clang -Werror rejected on Mac and Windows arm64; a clang -Wall -Wextra -Wunused-lambda-capture -Wshadow-all -Werror syntax pass over every C++ file the PR changes is clean.",
         "2026-12-09: the E17g2 gate (branch feat/151-e17g2, master ff10fdbf merged in) passed: the MSVC RelWithDebInfo build of klogg, cilogg_tests and cilogg_itests; the unit suite (978 cases); the E17 UI cases in one process, offscreen (83); the UI suite offscreen (391 cases); the Python SDK and plugin tests (532, 54 skipped); mypy --strict. The gate found two bugs in the new notification code before review, both fixed in the PR: the test time scale divided notification timeouts instead of multiplying them, and a notification that appears under a resting pointer got an Enter event that paused its countdown for good."
       ],
       "limitations": [
@@ -2575,8 +2600,8 @@
         "E17d: rich table cells (icon, tooltip, tone, bold, progress, sort), row icons and check boxes, column align, hidden, sortable, sort_as, min_width, check and icon, header, toggle_selection, copy, export, reorderable and keep_columns, the selection patch, activated, checked and moved events, element context menus (element_menus), PR https://github.com/dm17ryk/klogg/pull/136, merged as f9363c62",
         "E17e: tree (columns, nodes with cells, icons, tones, tooltips, editors and check boxes, auto_tristate, lazy children through tree/children, node patches, selection patch, selected, activated, checked, edited, moved, expanded and collapsed, Copy, Copy All and Export CSV, element menus) and file_tree (roots over the native file model, filters, select, check boxes, value, selected and activated, Copy Path, element menus), --node-id for menus and tooltips, PR https://github.com/dm17ryk/klogg/pull/137, merged as fb385753",
         "E17f: layout containers (tabs, tab, splitter, form, grid, separator, spacer) and size hints, text_view (plain or Markdown with HTML off, append, max_lines, follow, find, link events), image, sparkline and chart (append_points, clear), button icon, style, drop-down menu, checkable, shortcut and default, busy overlay with Cancel, modified with a Discard changes? question, dialog buttons with result and inputs in view/closed, focus patches, PR https://github.com/dm17ryk/klogg/pull/158, in review",
-        "E17g1: toolbars and status-bar items, issue https://github.com/dm17ryk/klogg/issues/151, PR https://github.com/dm17ryk/klogg/pull/355, in review",
-        "E17g2: notifications (ui/notify, ui/close_notification, ui/notification_result: tone, icon, timeout, up to 3 actions, rate limit, at most 3 per window, attention and tray), clipboard (ui/clipboard), message box details, check box and input (message_extras), file dialogs (ui/file_dialog, ui/file_dialog_result), features notifications, clipboard, message_extras and file_dialogs, issue https://github.com/dm17ryk/klogg/issues/151, in review",
+        "E17g1: toolbars (window menus toolbar/<id>, drop-downs of toolbar menus, toolbar/update, kept placement) and status-bar items (labels, align, tone, status/update, advanced status tooltips), features toolbars and status_items, issue https://github.com/dm17ryk/klogg/issues/151, PR https://github.com/dm17ryk/klogg/pull/355, merged as 520220c4",
+        "E17g2: notifications (ui/notify, ui/close_notification, ui/notification_result: tone, icon, timeout, up to 3 actions, rate limit, at most 3 per window, attention and tray), clipboard (ui/clipboard), message box details, check box and input (message_extras), file dialogs (ui/file_dialog, ui/file_dialog_result), features notifications, clipboard, message_extras and file_dialogs, issue https://github.com/dm17ryk/klogg/issues/151, PR https://github.com/dm17ryk/klogg/pull/360, in review",
         "E17g3: drag and drop between elements, files and panes, view state and session restore, planned",
         "E17g4: theme in initialize and ui/theme_changed, settings pages in Options, opt-in host events, planned",
         "E17h: JSON Schemas, validator, protocol log, developer mode, C++ view example, planned",

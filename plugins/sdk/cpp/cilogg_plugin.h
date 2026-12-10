@@ -223,6 +223,27 @@ public:
         notify( "ui/file_dialog", request );
         return true;
     }
+    // E17g toolbar/update: changes the items of a declared toolbar ([{id, set: {text, icon,
+    // tooltip, enabled, visible, checked}}]) in every window. A click on a toolbar item sends
+    // ui/command with origin "toolbar", its `toolbar_id` and the item id. Does nothing on a host
+    // without the `toolbars` feature.
+    void updateToolbar( const QString& toolbarId, const QJsonArray& items )
+    {
+        if ( !supports( "toolbars" ) ) {
+            return;
+        }
+        notify( "toolbar/update", { { "toolbar_id", toolbarId }, { "items", items } } );
+    }
+    // E17g status/update: changes one declared status-bar item ({text, icon, tone, tooltip,
+    // visible}). A click sends ui/command with origin "status". Does nothing on a host without
+    // the `status_items` feature.
+    void updateStatus( const QString& itemId, const QJsonObject& set )
+    {
+        if ( !supports( "status_items" ) ) {
+            return;
+        }
+        notify( "status/update", { { "id", itemId }, { "set", set } } );
+    }
     // ui/icons: registers images ({"<id>": {"png": "<base64>"} or {"svg": "<text>"}}) for
     // `image:<id>` icon references. Does nothing on a host without the `icons` feature.
     void registerIcons( const QJsonObject& icons, const QJsonArray& remove = {} )

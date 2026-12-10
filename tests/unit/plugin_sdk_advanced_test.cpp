@@ -527,8 +527,8 @@ TEST_CASE( "E17 host features, versions and limits are announced in initialize",
                             "shortcuts", "choices", "toggles", "field_kinds", "validation",
                             "rich_tables", "element_menus", "tree", "file_tree",
                             "python_decoders", "layout", "text_view", "images", "charts",
-                            "view_dialogs", "notifications", "clipboard", "message_extras",
-                            "file_dialogs" } );
+                            "view_dialogs", "toolbars", "status_items", "notifications",
+                            "clipboard", "message_extras", "file_dialogs" } );
     REQUIRE( hostFeatureVersions().value( "views" ).toInt() == 2 );
     REQUIRE( hostLimits().value( "max_elements" ).toInt() == 512 );
     REQUIRE( hostLimits().value( "max_message_bytes" ).toInt() == MaxMessageBytes );
