@@ -401,7 +401,8 @@ private:
             "    The tooltip of an element or a table cell of an open plugin view, through the "
             "same path as a hover: its source (static, cache or plugin), the tooltip and the "
             "latency.\n"
-            "  get_plugin_menus --location <plugins|menubar|tab|pane|log|element> [--plugin-id "
+            "  get_plugin_menus --location <plugins|menubar|tab|pane|log|element|toolbar|status> "
+            "[--plugin-id "
             "<id>] "
             "[--lines <ranges>] [--view-id <view> --element-id <element> [--row-id <row>]] "
             "[tab selector]\n"
@@ -1717,7 +1718,8 @@ private:
         // get_plugin_menus and trigger_plugin_menu (E17b).
         const QCommandLineOption menuLocationOption(
             QStringLiteral( "location" ),
-            QStringLiteral( "Plugin menu location: plugins, menubar, tab, pane or log." ),
+            QStringLiteral( "Plugin menu location: plugins, menubar, tab, pane, log, element, "
+                            "toolbar or status." ),
             QStringLiteral( "location" ) );
         const QCommandLineOption menuIdOption( QStringLiteral( "menu-id" ),
                                                QStringLiteral( "Plugin menu id." ),

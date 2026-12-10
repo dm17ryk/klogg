@@ -13,6 +13,7 @@ class AnalysisSourcePicker;
 class QLabel;
 class MainWindow;
 class PluginMenus;
+class PluginWindowItems;
 struct PluginMenuContext;
 class PluginViewHost;
 class PluginUiController final : public QObject {
@@ -48,6 +49,8 @@ public:
     {
         return manager_;
     }
+    // E17g: this window's plugin toolbars and status-bar items.
+    PluginWindowItems* windowItems() const;
 
 private:
     // Runs an action from a menu entry or a shortcut on the context's tab, with its form when
@@ -99,5 +102,6 @@ private:
     AnalysisSourcePicker* sourcePicker_ = nullptr;
     QPointer<QDialog> pluginsWindow_;
     PluginMenus* menus_ = nullptr;
+    QPointer<PluginWindowItems> windowItems_;
     QList<QPointer<QMenu>> ownMenus_; // plugin submenus of Plugins and menu bar menus
 };

@@ -317,14 +317,18 @@ same path as a hover:
 
 Since E17b, plugin menus are readable and usable the same way
 ([advanced plugin SDK](plugin-sdk-advanced.md), sections 7 and 25):
-`command --action get_plugin_menus --location <plugins|menubar|tab|pane|log> [--plugin-id <id>]
+`command --action get_plugin_menus --location <plugins|menubar|tab|pane|log|element|toolbar|status>
+[--plugin-id <id>]
 [--lines 10-20,30] [tab selector]` lists the entries of a location with their state, conditions
 and shortcuts, and `command --action trigger_plugin_menu --plugin-id <id> --menu-id <menu>
 --item-id <entry> [--lines <ranges>] [--checked <true|false>] [tab selector]` picks one as a
 click does (an action runs without its form). Native MCP and Python use the same names
 (`location`, `plugin_id`, `menu_id`, `item_id`, `lines`, `checked`). Menus and their entries
 have the object names `pluginMenu_<plugin>_<menu>[_<item>]` and
-`pluginMenuItem_<plugin>_<menu>_<item>`.
+`pluginMenuItem_<plugin>_<menu>_<item>`. Since E17g, a plugin's toolbars and status-bar items are
+the menus `toolbar/<toolbar>` (location `toolbar`) and `status/items` (location `status`) for both
+commands; the widgets are `pluginToolbar_<plugin>_<toolbar>`,
+`pluginToolbarItem_<plugin>_<toolbar>_<item>` and `pluginStatusItem_<plugin>_<item>`.
 
 Since E17c, the new controls are standard Qt widgets reached the same way. Inside an element they
 are named `<element>_choice_<n>` (radio buttons and check boxes), `<element>_all` and
