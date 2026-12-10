@@ -1393,7 +1393,7 @@ TEST_CASE( "Plugins receive host features and the instance environment", "[plugi
                               "shortcuts", "choices", "toggles", "field_kinds", "validation",
                               "rich_tables", "element_menus", "tree", "file_tree",
                               "python_decoders", "layout", "text_view", "images", "charts",
-                              "view_dialogs" } );
+                              "view_dialogs", "toolbars", "status_items" } );
     REQUIRE( QFileInfo( result.value( "executable" ).toString() )
              == QFileInfo( QCoreApplication::applicationFilePath() ) );
     REQUIRE( result.value( "instance" ) == "cilogg-test-instance" );

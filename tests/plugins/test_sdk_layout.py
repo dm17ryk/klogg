@@ -700,11 +700,12 @@ class Events(LayoutCase):
 
     def test_feature_sets(self):
         testing = self.testing
-        self.assertEqual(testing.HOST_FEATURES[-5:], E17F_FEATURES)
-        self.assertEqual(testing.E17E_HOST_FEATURES, testing.HOST_FEATURES[:-5])
+        self.assertEqual(testing.E17F_HOST_FEATURES[-5:], E17F_FEATURES)
+        self.assertEqual(testing.E17E_HOST_FEATURES, testing.E17F_HOST_FEATURES[:-5])
         self.assertEqual(testing.E17E_HOST_FEATURES[-2:], ("tree", "file_tree"))
         self.assertEqual(dict(testing.E17E_HOST_FEATURE_VERSIONS),
-                         {name: version for name, version in testing.HOST_FEATURE_VERSIONS.items()
+                         {name: version
+                          for name, version in testing.E17F_HOST_FEATURE_VERSIONS.items()
                           if name not in E17F_FEATURES})
         for feature in E17F_FEATURES:
             self.assertEqual(testing.HOST_FEATURE_VERSIONS[feature], 1)

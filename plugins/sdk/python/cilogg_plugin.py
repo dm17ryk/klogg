@@ -74,6 +74,15 @@ MENU_POPULATE = "menu/populate"
 UI_COMMAND = "ui/command"
 MENU_UPDATE = "menu/update"
 MENU_LOCATIONS = ("plugins", "menubar", "tab", "pane", "log", "element", "toolbar")
+# Toolbars and status-bar items (host features toolbars and status_items; section 13.1, 13.2).
+TOOLBAR_UPDATE = "toolbar/update"
+STATUS_UPDATE = "status/update"
+STATUS_MENU_ID = "status/items"  # The menu_id of status-bar item commands.
+MAX_TOOLBARS = 2
+MAX_TOOLBAR_ITEMS = 16
+MAX_STATUS_ITEMS = 4
+MAX_STATUS_TEXT = 64
+STATUS_ALIGNS = ("left", "right")
 COMMAND_ORIGINS = ("menu", "shortcut", "toolbar", "status")
 MAX_MENU_CACHE_MS = 60000
 
@@ -433,6 +442,7 @@ class _UiCommandParamsRequired(TypedDict):
 
 class UiCommandParams(_UiCommandParamsRequired, total=False):
     location: str
+    toolbar_id: str
     window_id: str
     checked: bool
     context: JsonObject
@@ -2297,6 +2307,109 @@ def menu_set(item_id: str, *, title: Optional[str] = None, icon: Optional[IconRe
     return {"id": item_id, "set": cast(MenuItemChanges, changes)}
 
 
+def _window_item(kind: str, id: str, text: Optional[str], icon: Optional[IconRef],
+                 targets: Sequence[Tuple[str, Any]], optional_target: bool) -> List[str]:
+    """The checks toolbar and status items share; returns the names of the targets set."""
+    if not id or "/" in id:
+        raise ValueError(f"A {kind} needs an id without '/': {id!r}")
+    if not text and icon is None:
+        raise ValueError(f"A {kind} needs a text or an icon: {id}")
+    named = [name for name, value in targets if value is not None and value is not False]
+    if len(named) > 1 or (not named and not optional_target):
+        need = "at most one" if optional_target else "exactly one"
+        raise ValueError(f"A {kind} needs {need} of action, view, event and menu: {id}")
+    return named
+
+
+def toolbar_item(id: str, *, text: Optional[str] = None, icon: Optional[IconRef] = None,
+                 tooltip: Optional[str] = None, enabled: Optional[bool] = None,
+                 visible: Optional[bool] = None, checkable: Optional[bool] = None,
+                 checked: Optional[bool] = None, group: Optional[str] = None,
+                 event: Optional[bool] = None, action: Optional[str] = None,
+                 arguments: Optional[Mapping[str, Any]] = None, view: Optional[str] = None,
+                 menu: Optional[str] = None,
+                 shortcut: Union[str, Sequence[str], None] = None) -> JsonObject:
+    """A toolbar button (section 13.1): a text, an icon or both, and exactly one of `action`
+    (with `arguments`), `view`, `event=True` (the host sends ui/command with origin "toolbar")
+    or `menu`, a drop-down that opens the plugin's `toolbar` menu of that id (no check mark or
+    shortcut). Raises ValueError for an item the host would refuse for its shape."""
+    _window_item("toolbar item", id, text, icon,
+                 (("action", action), ("view", view), ("event", event), ("menu", menu)), False)
+    if arguments is not None and action is None:
+        raise ValueError("Toolbar item arguments need an action")
+    if (group is not None or checked) and not checkable:
+        raise ValueError(f"A checked or grouped toolbar item is checkable: {id}")
+    if menu is not None and (checkable or shortcut is not None):
+        raise ValueError(f"A drop-down has no check mark or shortcut: {id}")
+    item: JsonObject = {"id": id}
+    for key, value in (
+            ("text", text), ("icon", icon), ("tooltip", tooltip),
+            ("shortcut", _shortcut_keys(shortcut)), ("enabled", enabled), ("visible", visible),
+            ("checkable", checkable), ("checked", checked), ("group", group), ("action", action),
+            ("arguments", None if arguments is None else dict(arguments)), ("view", view),
+            ("event", event or None), ("menu", menu)):
+        if value is not None:
+            item[key] = value
+    return item
+
+
+def toolbar(id: str, items: Sequence[Mapping[str, Any]], title: Optional[str] = None
+            ) -> JsonObject:
+    """A plugin.json `toolbars` entry: a toolbar the user can move and hide (at most 2 per
+    plugin, 16 items each). menu_separator() separates items."""
+    if not id or "/" in id:
+        raise ValueError(f"A toolbar needs an id without '/': {id!r}")
+    if len(items) > MAX_TOOLBAR_ITEMS:
+        raise ValueError(f"A toolbar has at most {MAX_TOOLBAR_ITEMS} items: {id}")
+    result: JsonObject = {"id": id, "items": [dict(item) for item in items]}
+    if title is not None:
+        result["title"] = title
+    return result
+
+
+def status_item(id: str, *, text: Optional[str] = None, icon: Optional[IconRef] = None,
+                tooltip: Optional[str] = None, tooltip_provider: Optional[bool] = None,
+                align: Optional[str] = None, tone: Optional[str] = None,
+                visible: Optional[bool] = None, event: Optional[bool] = None,
+                action: Optional[str] = None, arguments: Optional[Mapping[str, Any]] = None,
+                view: Optional[str] = None, menu: Optional[str] = None) -> JsonObject:
+    """A plugin.json `status_items` entry (section 13.2): a short text (64 characters) with an
+    icon, left or right in the status bar. A click runs at most one of `action`, `view`,
+    `event=True` (ui/command with origin "status") or `menu` (a `toolbar` menu); without one
+    it is a label. With `tooltip_provider` the host asks tooltip/resolve with
+    `status_item_id`."""
+    _window_item("status item", id, text, icon,
+                 (("action", action), ("view", view), ("event", event), ("menu", menu)), True)
+    if text is not None and len(text) > MAX_STATUS_TEXT:
+        raise ValueError(f"A status item text has at most {MAX_STATUS_TEXT} characters: {id}")
+    if arguments is not None and action is None:
+        raise ValueError("Status item arguments need an action")
+    _check_one_of("align", align, STATUS_ALIGNS)
+    _check_one_of("tone", tone, TOOLTIP_TONES)
+    item: JsonObject = {"id": id}
+    for key, value in (
+            ("text", text), ("icon", icon), ("tooltip", tooltip),
+            ("tooltip_provider", tooltip_provider), ("align", align), ("tone", tone),
+            ("visible", visible), ("action", action),
+            ("arguments", None if arguments is None else dict(arguments)), ("view", view),
+            ("event", event or None), ("menu", menu)):
+        if value is not None:
+            item[key] = value
+    return item
+
+
+def toolbar_set(item_id: str, *, text: Optional[str] = None, icon: Optional[IconRef] = None,
+                tooltip: Optional[str] = None, enabled: Optional[bool] = None,
+                visible: Optional[bool] = None, checked: Optional[bool] = None) -> JsonObject:
+    """A Plugin.update_toolbar() entry: the new state of one declared toolbar item."""
+    if not item_id:
+        raise ValueError("A toolbar update needs the item id")
+    changes: JsonObject = {key: value for key, value in (
+        ("text", text), ("icon", icon), ("tooltip", tooltip), ("enabled", enabled),
+        ("visible", visible), ("checked", checked)) if value is not None}
+    return {"id": item_id, "set": changes}
+
+
 def _without_shortcuts(entry: Any) -> Any:
     """A menu/populate entry without `shortcut` keys (also in its submenu), copied only when
     something changes."""
@@ -2669,6 +2782,11 @@ class TooltipQuery(Query):
     def tooltip_key(self) -> Optional[str]:
         return _optional_text(self.params.get("tooltip_key"))
 
+    @property
+    def status_item_id(self) -> Optional[str]:
+        """The status-bar item of a status tooltip (E17g; no view_id then), else None."""
+        return _optional_text(self.params.get("status_item_id"))
+
 
 def _is_line(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
@@ -2827,8 +2945,10 @@ class TreeChildrenQuery(Query):
 
 
 class UiCommand(_MenuContext):
-    """A ui/command: the user picked an `event` menu entry (origin "menu") or pressed its
-    shortcut ("shortcut"); toolbars and status items come later ("toolbar", "status"). An
+    """A ui/command: the user picked an `event` menu entry (origin "menu"), pressed its
+    shortcut ("shortcut"), clicked an `event` toolbar item ("toolbar": menu_id
+    "toolbar/<toolbar id>", toolbar_id) or an `event` status-bar item ("status": menu_id
+    "status/items"). An
     entry of an element menu (location "element") also has view_id, element_id, row_id and
     column_id (a table) or node_id (a tree's node, a file tree's path), selected_ids and
     selected_count."""
@@ -2854,6 +2974,11 @@ class UiCommand(_MenuContext):
     @property
     def location(self) -> Optional[str]:
         return _optional_text(self.params.get("location"))
+
+    @property
+    def toolbar_id(self) -> Optional[str]:
+        """The toolbar of a toolbar item's command (origin "toolbar"), else None."""
+        return _optional_text(self.params.get("toolbar_id"))
 
     @property
     def window_id(self) -> Optional[str]:
@@ -3441,6 +3566,20 @@ class Plugin:
             return handler
         return register
 
+    def status_tooltip(self, item_id: Optional[str] = None
+                       ) -> Callable[[TooltipHandler], TooltipHandler]:
+        """Register handler(TooltipQuery) for the advanced tooltip of a status-bar item that sets
+        `tooltip_provider` (E17g), or of every such item when item_id is None. The query has
+        `status_item_id` and `window_id` (no view); the handler answers as for tooltip()."""
+        if item_id == "":
+            raise ValueError("A status tooltip handler's item id is None or non-empty")
+
+        def register(handler: TooltipHandler) -> TooltipHandler:
+            # "status/items" is never a view id (view ids have no "/").
+            self.tooltip_handlers[(STATUS_MENU_ID, item_id)] = handler
+            return handler
+        return register
+
     # Menus and commands (docs/plugin-sdk-advanced.md, section 7).
     def menu_populate(self, menu_id: str, item_id: Optional[str] = None
                       ) -> Callable[[MenuPopulateHandler], MenuPopulateHandler]:
@@ -3501,6 +3640,51 @@ class Plugin:
         if not self.supports("menus"):
             return False
         self.notify(MENU_UPDATE, params)
+        return True
+
+    # Toolbars and status-bar items (docs/plugin-sdk-advanced.md, sections 13.1 and 13.2).
+    def update_toolbar(self, toolbar_id: str,
+                       items: Union[Sequence[Mapping[str, Any]], Mapping[str, Mapping[str, Any]]]
+                       ) -> bool:
+        """Change declared items of a toolbar in every window: a list of toolbar_set(item_id,
+        text=, icon=, tooltip=, enabled=, visible=, checked=) entries, or a dict
+        {item_id: {"text": ..., ...}}. Returns False (and sends nothing) on a host without the
+        toolbars feature."""
+        if not toolbar_id:
+            raise ValueError("A toolbar update needs the toolbar id")
+        pairs: List[Tuple[Any, Any]] = (
+            list(items.items()) if isinstance(items, collections.abc.Mapping)
+            else [(item.get("id"), item.get("set")) if isinstance(item, collections.abc.Mapping)
+                  else (None, None) for item in items])
+        entries: List[JsonObject] = []
+        for item_id, changes in pairs:
+            if not isinstance(item_id, str) or not item_id:
+                raise ValueError("Every toolbar update names an item id")
+            if not isinstance(changes, collections.abc.Mapping):
+                raise ValueError(f"The changes of toolbar item {item_id} are not a dict")
+            entries.append({"id": item_id, "set": dict(changes)})
+        if not self.supports("toolbars"):
+            return False
+        self.notify(TOOLBAR_UPDATE, {"toolbar_id": toolbar_id, "items": entries})
+        return True
+
+    def update_status(self, item_id: str, *, text: Optional[str] = None,
+                      icon: Optional[IconRef] = None, tone: Optional[str] = None,
+                      tooltip: Optional[str] = None, visible: Optional[bool] = None) -> bool:
+        """Change one declared status-bar item in every window (text at most 64 characters; an
+        empty text leaves the icon). A new tooltip also drops the cached advanced tooltip.
+        Returns False (and sends nothing) on a host without the status_items feature."""
+        if not item_id:
+            raise ValueError("A status update needs the item id")
+        _check_one_of("tone", tone, TOOLTIP_TONES)
+        changes: JsonObject = {key: value for key, value in (
+            ("text", text), ("icon", icon), ("tone", tone), ("tooltip", tooltip),
+            ("visible", visible)) if value is not None}
+        if not changes:
+            raise ValueError(f"A status update changes something: {item_id}")
+        if not self.supports("status_items"):
+            return False
+        self.notify(STATUS_UPDATE, {"id": item_id, "set": changes})
         return True
 
     # Field completion (docs/plugin-sdk-advanced.md, section 8.2).
@@ -3908,10 +4092,13 @@ class Plugin:
             self._lane_remove(query)
 
     def _tooltip_handler(self, query: TooltipQuery) -> Optional[Callable[[TooltipQuery], object]]:
-        specific = self.tooltip_handlers.get((query.view_id, query.element_id))
+        status_item = query.status_item_id
+        view_id = STATUS_MENU_ID if status_item else query.view_id
+        element_id = status_item or query.element_id
+        specific = self.tooltip_handlers.get((view_id, element_id))
         if specific is not None:
             return specific
-        general = self.tooltip_handlers.get((query.view_id, None))
+        general = self.tooltip_handlers.get((view_id, None))
         if general is not None:
             return general
         return self.query_handlers.get(TOOLTIP_RESOLVE)

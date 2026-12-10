@@ -3,6 +3,7 @@
 #include "pluginmenuspec.h"
 
 #include "pluginfeatures.h"
+#include "pluginwindowspec.h"
 #include <QKeySequence>
 #include <QRegularExpression>
 #include <algorithm>
@@ -253,14 +254,17 @@ QStringList declaredIds( const QJsonValue& list )
 const QStringList& menuLocations()
 {
     static const QStringList locations{ "plugins", "menubar", "tab",    "pane",
-                                        "log",     "element", "toolbar" };
+                                        "log",     "element", "toolbar", "status" };
     return locations;
 }
 
 const QStringList& renderedMenuLocations()
 {
     // E17d: `element` menus show in the context menus of view elements with `context_menu`.
-    static const QStringList locations{ "plugins", "menubar", "tab", "pane", "log", "element" };
+    // E17g: `toolbar` holds the plugin's toolbars and the drop-down menus of their buttons and of
+    // status items; `status` its status-bar items (pluginwindowspec.h).
+    static const QStringList locations{ "plugins", "menubar", "tab",     "pane",
+                                        "log",     "element", "toolbar", "status" };
     return locations;
 }
 
@@ -407,7 +411,15 @@ QJsonObject findMenu( const QJsonObject& manifest, const QString& menuId )
 {
     for ( const auto& value : manifest.value( "menus" ).toArray() ) {
         if ( value.toObject().value( "id" ).toString() == menuId ) {
-            return value.toObject();
+            return isHostOwnedMenu( value.toObject() ) ? QJsonObject{} : value.toObject();
+        }
+    }
+    // E17g: a toolbar's or the status items' window menu (ids with `/`, never declared).
+    if ( menuId.contains( QLatin1Char( '/' ) ) ) {
+        for ( const auto& value : windowMenus( manifest ) ) {
+            if ( value.toObject().value( "id" ).toString() == menuId ) {
+                return value.toObject();
+            }
         }
     }
     return {};
@@ -436,7 +448,8 @@ QString menuEntryKind( const QJsonObject& entry )
     if ( entry.contains( "view" ) ) {
         return QStringLiteral( "view" );
     }
-    return QStringLiteral( "event" );
+    // A declared menu entry always has a target; E17g: a status item without one is a label.
+    return entry.value( "event" ).toBool() ? QStringLiteral( "event" ) : QStringLiteral( "label" );
 }
 
 QJsonObject sanitizeMenuPopulate( const QJsonValue& answer, const QStringList& actions,
@@ -476,7 +489,9 @@ QJsonObject sanitizeMenuPopulate( const QJsonValue& answer, const QStringList& a
 QJsonArray sanitizeMenuUpdate( const QJsonObject& manifest, const QJsonObject& params,
                                QString* error )
 {
-    const auto menu = findMenu( manifest, params.value( "menu_id" ).toString() );
+    // E17g: toolbars and status items change through toolbar/update and status/update.
+    const auto menuId = params.value( "menu_id" ).toString();
+    const auto menu = menuId.contains( QLatin1Char( '/' ) ) ? QJsonObject{} : findMenu( manifest, menuId );
     if ( menu.isEmpty() ) {
         *error = QStringLiteral( "menu/update names an undeclared menu." );
         return {};
@@ -597,12 +612,14 @@ std::vector<PluginShortcut> manifestShortcuts( const QString& pluginId, const QS
     PluginShortcut base;
     base.pluginId = pluginId;
     base.pluginName = pluginName;
-    for ( const auto& value : manifest.value( "menus" ).toArray() ) {
+    // E17g: toolbar items take shortcuts too (`plugin/<plugin>/toolbar/<toolbar>/<item>`).
+    const auto menus = allMenus( manifest );
+    for ( const auto& value : menus ) {
         const auto menu = value.toObject();
         // A menu this host does not show gets no shortcuts: its entries expect a context this
-        // host never builds (a toolbar). E17d: an `element` entry acts on the row it was opened
-        // on; with no table to act on, a window shortcut has nothing to do, so `element` menus
-        // get no shortcuts either.
+        // host never builds. E17d: an `element` entry acts on the row it was opened on; with no
+        // table to act on, a window shortcut has nothing to do, so `element` menus get no
+        // shortcuts either.
         const auto location = menu.value( "location" ).toString();
         if ( !renderedMenuLocations().contains( location ) || location == QLatin1String( "element" ) ) {
             continue;
