@@ -22,4 +22,10 @@ std::string booleanExpressionForEvaluator( const std::string& expression );
 // written with &, | and ! because Hyperscan has no other operators (#350).
 std::string booleanExpressionForHsCombination(
     const QString& expression, const klogg::vector<RegularExpressionPattern>& leaves );
+
+// The parsed expression with only `and`, `or` and exprtk's `not(...)`, with the same grouping,
+// or an empty string when it does not parse. Our exprtk build registers no nand, nor, xor or
+// xnor for nodes it synthesizes from variables, so "a" xor "b" xor "c" and "a" and "b" xor "c"
+// failed to compile (#356); written with and, or and not they compile.
+std::string booleanExpressionWithAndOrNot( const std::string& expression );
 #endif

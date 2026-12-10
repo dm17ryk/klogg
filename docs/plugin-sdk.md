@@ -431,6 +431,27 @@ the entries and handles the two host-to-plugin methods:
   `menu_set(item_id, title=, icon=, tooltip=, enabled=, visible=, checked=)` entries (or a dict
   `{item_id: {"title": ...}}`); open menus change in place. On a host without `menus` it sends
   nothing and returns False.
+- **Toolbars and status-bar items (E17g).** `toolbar(id, items, title=None)` (at most
+  `MAX_TOOLBARS` = 2 per plugin, `MAX_TOOLBAR_ITEMS` = 16 items) of
+  `toolbar_item(id, *, text=None, icon=None, tooltip=None, enabled=None, visible=None,
+  checkable=None, checked=None, group=None, event=None, action=None, arguments=None, view=None,
+  menu=None, shortcut=None)` and `menu_separator()` builds a `plugin.json` `toolbars` entry;
+  `status_item(id, *, text=None, icon=None, tooltip=None, tooltip_provider=None, align=None,
+  tone=None, visible=None, event=None, action=None, arguments=None, view=None, menu=None)` (at
+  most `MAX_STATUS_ITEMS` = 4, text at most `MAX_STATUS_TEXT` = 64 characters, `align` one of
+  `STATUS_ALIGNS`, `tone` one of `TOOLTIP_TONES`) builds a `status_items` entry. A toolbar item
+  does exactly one of `action`, `view`, `event=True` or `menu` (a drop-down of the plugin's
+  `toolbar` menu of that id, without check mark or shortcut); a status item does at most one (none:
+  a label). `plugin.update_toolbar(toolbar_id, items)` sends `toolbar/update` with
+  `toolbar_set(item_id, text=, icon=, tooltip=, enabled=, visible=, checked=)` entries (or a
+  dict); `plugin.update_status(item_id, text=, icon=, tone=, tooltip=, visible=)` sends
+  `status/update`. Both return False and send nothing on a host without `toolbars` /
+  `status_items`. A click on an `event` item reaches `@plugin.on_command("toolbar/<toolbar
+  id>")` (`origin` `toolbar`, `UiCommand.toolbar_id`) or `@plugin.on_command("status/items")`
+  (`origin` `status`). `@plugin.status_tooltip(item_id=None)` answers the advanced tooltip of a
+  `tooltip_provider` status item (`TooltipQuery.status_item_id`, no view). FakeHost plays them
+  with `click_toolbar(toolbar_id, item_id, checked=None)`, `click_status(item_id)` and
+  `resolve_status_tooltip(item_id)`. See plugin-sdk-advanced.md, sections 13.1, 13.2 and 30.
 - **`features` and `handles`.** The initialize result lists `menu/populate` (and `query/cancel`)
   when a populate handler is registered and `ui/command` when a command handler is;
   `plugin.json` must list them in `handles`, or the SDK warns at start. The messages have
@@ -909,7 +930,9 @@ with FakeHost.start_package("path/to/my-plugin") as host:   # its plugin.json, e
   host_limits=…)` sends the current host's keys by default (`HOST_FEATURES`, with `menus`,
   `shortcuts`, `choices`, `toggles`, `field_kinds`, `validation`, `rich_tables`,
   `element_menus`, `tree`, `file_tree`, `layout`, `text_view`, `images`, `charts` and
-  `view_dialogs`); pass None to leave one out, `E17E_HOST_FEATURES` and
+  `view_dialogs`, `toolbars` and `status_items`); pass None to leave one out,
+  `E17F_HOST_FEATURES` and `E17F_HOST_FEATURE_VERSIONS` to play a CILogg without the E17g
+  toolbars and status-bar items, `E17E_HOST_FEATURES` and
   `E17E_HOST_FEATURE_VERSIONS` to play a CILogg without the E17f layout, content and dialog
   features, `E17D_HOST_FEATURES` and `E17D_HOST_FEATURE_VERSIONS` to play one without trees,
   `E17C_HOST_FEATURES` and

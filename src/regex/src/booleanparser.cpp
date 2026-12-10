@@ -2,31 +2,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "booleanparser.h"
 #include "log.h"
+#include <QStringList>
 #include <algorithm>
+#include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 #include <type_safe/narrow_cast.hpp>
 
 namespace {
 
 // xor and xnor repeat both operands, so a long chain of them doubles the text each time.
-// Past this length the expression gets no combination and the evaluator answers alone.
+// Past its target's length an expression is not rewritten: it gets no Hyperscan combination,
+// and the evaluator compiles it as typed (and reports what it cannot compile).
 constexpr qsizetype MaxHsCombinationLength = 4096;
+constexpr qsizetype MaxEvaluatorExpressionLength = 65536;
+
+// The writer recurses once per group and per negation, and stops there: deeper input is left
+// as typed. exprtk applies its own stack-depth limit (400) to what it compiles, and reports a
+// search past it as invalid; deeply nested negated groups can reach it before this one.
+constexpr int MaxNestingDepth = 100;
+
+// How one target writes a leaf, a negation, `and` and `or`. Every other operator is written
+// with these, so no target needs nand, nor, xor or xnor of its own: Hyperscan has none, and
+// the exprtk build fails to compile them next to a variable-op-variable node (#356).
+struct BooleanSyntax {
+    std::function<std::optional<QString>( const QString& )> leaf;
+    QString negation; // %1 is the operand, already delimited
+    QString andSeparator;
+    QString orSeparator;
+    qsizetype maxLength;
+};
+
+bool isBooleanKeyword( const QString& token )
+{
+    static const QStringList keywords{ "and", "or", "not", "nand", "nor", "xor", "xnor" };
+    return keywords.contains( token );
+}
+
+// One written subexpression. A run of one operator stays flat ("a and b and c") and gets its
+// parentheses only as an operand of something else: one pair per operand made a chain of 200
+// terms nest past exprtk's stack-depth limit.
+struct Written {
+    enum class Kind { Atom, And, Or };
+    QString text;
+    Kind kind = Kind::Atom;
+};
+
+QString delimited( const Written& written )
+{
+    return written.kind == Written::Kind::Atom ? written.text
+                                               : QStringLiteral( "(" ) + written.text + ")";
+}
 
 // Recursive descent over the parsed expression with exprtk's precedence: or, |, nor, xor and
-// xnor bind loosest, then and, & and nand, then the negations ! and not. Every binary result
-// is wrapped in parentheses, so Hyperscan's own precedence never decides the grouping.
-class HsCombinationBuilder {
+// xnor bind loosest, then and, & and nand, then the negations ! and not. Every operand that is
+// not a leaf, a negation or a run of the same operator is parenthesized, so the target's own
+// precedence never decides the grouping.
+class BooleanExpressionWriter {
   public:
-    HsCombinationBuilder( const QString& expression,
-                          const klogg::vector<RegularExpressionPattern>& leaves )
+    BooleanExpressionWriter( const QString& expression, BooleanSyntax syntax )
+        : syntax_( std::move( syntax ) )
     {
-        for ( size_t index = 0; index < leaves.size(); ++index ) {
-            leafIndex_.emplace( QString::fromStdString( leaves[ index ].id() ), index );
-        }
-
         const auto isWordChar
             = []( QChar ch ) { return ch.isLetterOrNumber() || ch == QChar( '_' ); };
         for ( qsizetype pos = 0; pos < expression.size(); ) {
@@ -48,17 +88,34 @@ class HsCombinationBuilder {
         }
     }
 
-    std::string build()
+    // The whole expression in the target's syntax, or an empty string if it does not parse.
+    std::string write()
     {
-        const auto combination = orLevel();
-        if ( !combination || position_ != tokens_.size() ) {
+        const auto written = orLevel();
+        if ( !written || position_ != tokens_.size() ) {
             return {};
         }
-        return combination->toStdString();
+        return delimited( *written ).toStdString();
     }
 
   private:
-    using Part = std::optional<QString>;
+    using Part = std::optional<Written>;
+
+    struct Nesting {
+        explicit Nesting( int& depth )
+            : depth_( depth )
+        {
+            ++depth_;
+        }
+        ~Nesting()
+        {
+            --depth_;
+        }
+        Nesting( const Nesting& ) = delete;
+        Nesting& operator=( const Nesting& ) = delete;
+
+        int& depth_;
+    };
 
     bool nextIs( std::initializer_list<const char*> operators ) const
     {
@@ -92,12 +149,18 @@ class HsCombinationBuilder {
         return left;
     }
 
+    // Every recursion (a group or a negation) passes through here.
     Part unary()
     {
+        const Nesting nesting( depth_ );
+        if ( depth_ > MaxNestingDepth ) {
+            return {};
+        }
+
         if ( nextIs( { "!", "not" } ) ) {
             ++position_;
             const auto operand = unary();
-            return operand ? limited( negated( *operand ) ) : Part{};
+            return operand ? negation( *operand ) : Part{};
         }
         return primary();
     }
@@ -118,54 +181,71 @@ class HsCombinationBuilder {
             return inner;
         }
 
-        const auto leaf = leafIndex_.find( token );
-        if ( leaf == leafIndex_.end() ) {
-            return {};
-        }
-        return QString::number( leaf->second );
+        const auto leaf = syntax_.leaf( token );
+        return leaf ? Part{ Written{ *leaf, Written::Kind::Atom } } : Part{};
     }
 
-    static Part combine( const QString& op, const QString& a, const QString& b )
+    Part combine( const QString& op, const Written& a, const Written& b ) const
     {
-        const auto both = QStringLiteral( "(%1&%2)" ).arg( a, b );
-        const auto either = QStringLiteral( "(%1|%2)" ).arg( a, b );
-
         if ( op == QLatin1String( "and" ) || op == QLatin1String( "&" ) ) {
-            return limited( both );
+            return conjunction( a, b );
         }
         if ( op == QLatin1String( "or" ) || op == QLatin1String( "|" ) ) {
-            return limited( either );
+            return disjunction( a, b );
         }
         if ( op == QLatin1String( "nand" ) ) {
-            return limited( negated( both ) );
+            const auto both = conjunction( a, b );
+            return both ? negation( *both ) : Part{};
         }
         if ( op == QLatin1String( "nor" ) ) {
-            return limited( negated( either ) );
+            const auto either = disjunction( a, b );
+            return either ? negation( *either ) : Part{};
         }
 
-        const auto exactlyOne = QStringLiteral( "(%1&%2)" ).arg( either, negated( both ) );
-        if ( op == QLatin1String( "xor" ) ) {
-            return limited( exactlyOne );
+        // xor and xnor: either one, but not both.
+        const auto either = disjunction( a, b );
+        const auto both = conjunction( a, b );
+        const auto notBoth = both ? negation( *both ) : Part{};
+        const auto exactlyOne = either && notBoth ? conjunction( *either, *notBoth ) : Part{};
+        if ( !exactlyOne || op == QLatin1String( "xor" ) ) {
+            return exactlyOne;
         }
-        return limited( negated( exactlyOne ) ); // xnor
+        return negation( *exactlyOne ); // xnor
     }
 
-    // Hyperscan gives two ! in a row the same priority and pops the first before its operand
-    // is read, so `!!0` is rejected and `0&!!1` compiles as `!0&!1`. A negation in its own
-    // parentheses is never followed by another !.
-    static QString negated( const QString& operand )
+    Part conjunction( const Written& a, const Written& b ) const
     {
-        return QStringLiteral( "(!%1)" ).arg( operand );
+        return joined( a, b, Written::Kind::And, syntax_.andSeparator );
     }
 
-    static Part limited( const QString& part )
+    Part disjunction( const Written& a, const Written& b ) const
     {
-        return part.size() <= MaxHsCombinationLength ? Part{ part } : Part{};
+        return joined( a, b, Written::Kind::Or, syntax_.orSeparator );
     }
 
-    std::unordered_map<QString, size_t> leafIndex_;
+    // A left operand that is already a run of this operator is extended, not nested.
+    Part joined( const Written& a, const Written& b, Written::Kind kind,
+                 const QString& separator ) const
+    {
+        const auto left = a.kind == kind ? a.text : delimited( a );
+        return limited( Written{ left + separator + delimited( b ), kind } );
+    }
+
+    Part negation( const Written& operand ) const
+    {
+        return limited( Written{ syntax_.negation.arg( delimited( operand ) ),
+                                 Written::Kind::Atom } );
+    }
+
+    Part limited( Written written ) const
+    {
+        return written.text.size() <= syntax_.maxLength ? Part{ std::move( written ) } : Part{};
+    }
+
+    BooleanSyntax syntax_;
     klogg::vector<QString> tokens_;
     size_t position_ = 0;
+    int depth_ = 0;
 };
 
 } // namespace
@@ -173,7 +253,48 @@ class HsCombinationBuilder {
 std::string booleanExpressionForHsCombination(
     const QString& expression, const klogg::vector<RegularExpressionPattern>& leaves )
 {
-    return HsCombinationBuilder{ expression, leaves }.build();
+    auto leafIndex = std::make_shared<std::unordered_map<QString, size_t>>();
+    for ( size_t index = 0; index < leaves.size(); ++index ) {
+        leafIndex->emplace( QString::fromStdString( leaves[ index ].id() ), index );
+    }
+
+    // Hyperscan gives two ! in a row the same priority and pops the first before its operand
+    // is read, so `!!0` is rejected and `0&!!1` compiles as `!0&!1`. A negation in its own
+    // parentheses is never followed by another !.
+    BooleanSyntax syntax{
+        [ leafIndex ]( const QString& token ) -> std::optional<QString> {
+            const auto leaf = leafIndex->find( token );
+            if ( leaf == leafIndex->end() ) {
+                return std::nullopt;
+            }
+            return QString::number( leaf->second );
+        },
+        QStringLiteral( "(!%1)" ),
+        QStringLiteral( "&" ),
+        QStringLiteral( "|" ),
+        MaxHsCombinationLength,
+    };
+    return BooleanExpressionWriter{ expression, std::move( syntax ) }.write();
+}
+
+std::string booleanExpressionWithAndOrNot( const std::string& expression )
+{
+    BooleanSyntax syntax{
+        []( const QString& token ) -> std::optional<QString> {
+            const auto isWord = !token.isEmpty()
+                                && ( token[ 0 ].isLetterOrNumber() || token[ 0 ] == QChar( '_' ) );
+            if ( !isWord || isBooleanKeyword( token ) ) {
+                return std::nullopt;
+            }
+            return token; // a leaf variable; exprtk reports one it does not know
+        },
+        QStringLiteral( "not(%1)" ),
+        QStringLiteral( " and " ),
+        QStringLiteral( " or " ),
+        MaxEvaluatorExpressionLength,
+    };
+    return BooleanExpressionWriter{ QString::fromStdString( expression ), std::move( syntax ) }
+        .write();
 }
 
 klogg::vector<RegularExpressionPattern> parseBooleanExpressions( QString& pattern,

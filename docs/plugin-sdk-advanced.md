@@ -812,6 +812,8 @@ E17d introduces this per-view state store; E17g extends it (section 13.6).
   file model: loading is lazy and changes on disk appear by themselves.
 - `filters` (name globs), `hide_filtered` (hide or grey out non-matching files), `show_files`
   (default true), `show_hidden` (default false), `columns` (`name`, `size`, `type`, `modified`).
+  The name column fills what the other columns leave, but keeps room for about 12 characters past
+  the indentation of the deepest shown row; a narrower view scrolls sideways.
 - `selection`: `none`, `single` or `multi` (Shift and Ctrl), and `toggle_selection`; `select`:
   `files`, `dirs` or `both` (what can be selected); `checkboxes` for a pick list.
 - `value`: the selected paths, in `inputs` and in `selected` events (at most 1,000 paths, with the
@@ -1920,3 +1922,63 @@ follows.
   `ValueError` for what the host would refuse or cut, such as more than 1,024 sparkline values,
   10,000 points in a series or 1 MiB of text, so a plugin learns of it where it builds the view;
   the host's own trimming covers the dicts a plugin writes itself. The C++ SDK needs nothing new.
+
+## 30. E17g1 as built
+
+E17g is split into four slices: g1 toolbars and status-bar items (sections 13.1 and 13.2); g2
+notifications, the clipboard, the message box extras and file dialogs (13.3, 13.4, 13.9); g3 drag
+and drop and view state and restore (13.5, 13.6); g4 the theme, Options pages and host events
+(13.7, 13.8, 13.10). E17g1 implements sections 13.1 and 13.2. Where the design left a choice
+open, E17g1 decided as follows.
+
+- **Feature versions.** `toolbars` and `status_items` are version 1.
+- **Window menus.** CILogg turns each toolbar into a menu of the plugin with the id
+  `toolbar/<toolbar id>`, location `toolbar` and `toolbar_id`, and the status-bar items into one
+  menu `status/items`, location `status`. An item's menu title is its `text`, else its `tooltip`,
+  else its id. So toolbar and status items share the menu machinery of section 25: their state,
+  `ui/command`, shortcuts, `get_plugin_menus --location toolbar|status` and
+  `trigger_plugin_menu`. Because of this, a plugin's own menu ids may not contain `/`
+  (`menu/update` refuses them), and toolbar and item ids may not either. The `status` location
+  belongs to the status items: a menu a plugin declares there still loads (an older host ignored
+  the unknown location) but is never shown, triggered or given shortcuts.
+- **Items.** A toolbar item takes `text` (at most 128 characters), `icon` (at least one of the
+  two), `tooltip` (plain text, at most 4,096 characters as for menu entries), `enabled`, `visible`, `checkable`, `checked`, `group` and
+  `shortcut`, and exactly one of `action` (with `arguments`), `view`, `event` and `menu`. `menu`
+  names a menu of the plugin with location `toolbar` (the menu location reserved for this): the
+  button opens it as a drop-down, rebuilt each time it opens, and has no check mark or shortcut.
+  Checkable items are not grouped by Qt: `group` is kept for the plugin's own radio logic, as for
+  menu entries. A shortcut's key is `plugin/<plugin>/toolbar/<toolbar>/<item>` (location
+  `toolbar` in **Options → Shortcuts**).
+- **Status items.** `text` (at most 64 characters; may be empty when the item has an icon),
+  `icon`, `tooltip`, `tooltip_provider`, `align` (`left`, the default, or `right`), `tone` (a
+  tooltip tone) and `visible`, and at most one of `action`, `view`, `event` and `menu`. An item
+  without one is a label: clicking it does nothing, and `trigger_plugin_menu` refuses it. Items
+  are auto-raise tool buttons (`pluginStatusItem_<plugin>_<item>`); `align: right` puts them with
+  the permanent widgets. They have no check mark, and a declared `enabled` is ignored. An item
+  whose text is empty and whose icon cannot be shown shows its title instead of going blank.
+- **Run-time changes.** `toolbar/update` `{toolbar_id, items: [{id, set}]}` takes `text`
+  (non-empty), `icon`, `tooltip`, `visible`, `enabled` and `checked` (checkable items only);
+  `status/update` `{id, set}` takes `text`, `icon`, `tone`, `tooltip` and `visible`. Texts are
+  cut to their limits; unknown keys, unknown item ids and values of the wrong type are skipped,
+  and an update that changes nothing (or names an undeclared toolbar or item) is refused with a
+  warning. A changed tooltip drops the cached advanced tooltip.
+- **Advanced status tooltips.** For an item with `tooltip_provider`, CILogg asks
+  `tooltip/resolve` with `{status_item_id, window_id, context: {location: "status", window_id,
+  ...}}` (no `view_id`); one query per window at a time (section 18), cached until the item's
+  state changes or the plugin stops.
+- **Placement.** Toolbars are movable `QToolBar`s (`pluginToolbar_<plugin>_<toolbar>`, items
+  `pluginToolbarItem_<plugin>_<toolbar>_<item>`, drop-downs `..._menu`). The window's own saved
+  state predates them, so CILogg keeps each toolbar's area and visibility itself, per plugin and
+  toolbar, when the window closes, and puts it back when the toolbar is built again. The user
+  hides and shows them with a right-click on the toolbar area.
+- **Where the code is.** `src/plugins/src/pluginwindowspec.cpp` (validation, the window menus,
+  the update sanitizers), `src/ui/src/pluginwindowitems.cpp` (the toolbars, status items and
+  status tooltips of one window), and `PluginMenus::click` for clicks.
+- **Old plugins (principle 11).** Both keys are new; a plugin without them gets the same frames
+  as before. The `toolbar` menu location existed before as a reserved location; a menu there now
+  feeds drop-downs only.
+- **SDKs.** The Python SDK gains `toolbar()`, `toolbar_item()`, `status_item()`,
+  `toolbar_set()`, `Plugin.update_toolbar()`, `Plugin.update_status()`,
+  `@plugin.status_tooltip()`, `UiCommand.toolbar_id`, `TooltipQuery.status_item_id` and the
+  FakeHost helpers `click_toolbar()`, `click_status()` and `resolve_status_tooltip()`; the C++ SDK
+  gains `updateToolbar()` and `updateStatus()`. On a host without the features they send nothing.

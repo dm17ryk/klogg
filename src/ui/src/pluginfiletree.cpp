@@ -1169,7 +1169,16 @@ PluginFileTreeBehaviour::PluginFileTreeBehaviour( QTreeView* tree, Hooks hooks )
     tree->setSortingEnabled( false );
     tree->setEditTriggers( QAbstractItemView::NoEditTriggers );
     tree->header()->setStretchLastSection( false );
-    tree->header()->setSectionResizeMode( 0, QHeaderView::Stretch );
+    // fitNameColumn() sizes the name column: it fills the view, but keeps a readable width.
+    tree->header()->setSectionResizeMode( 0, QHeaderView::Fixed );
+    connect( tree->header(), &QHeaderView::sectionResized, this, [ this ]( int logical ) {
+        if ( logical != 0 ) {
+            fitNameColumn();
+        }
+    } );
+    connect( tree, &QTreeView::expanded, this, [ this ] { countDeepestShown(); } );
+    connect( tree, &QTreeView::collapsed, this, [ this ] { countDeepestShown(); } );
+    connect( roots_, &QAbstractItemModel::modelReset, this, [ this ] { countDeepestShown(); } );
     tree->viewport()->installEventFilter( this );
     tree->installEventFilter( this );
     tree->setContextMenuPolicy( Qt::CustomContextMenu );
@@ -1263,6 +1272,7 @@ void PluginFileTreeBehaviour::setOptions( const Options& options )
     }
     applyColumns();
     applySelectionMode();
+    countDeepestShown(); // new roots, columns or check boxes change the room the names need
 }
 
 void PluginFileTreeBehaviour::applyColumns()
@@ -1285,6 +1295,65 @@ void PluginFileTreeBehaviour::applyColumns()
         header->moveSection( header->visualIndex( logical ), position );
     }
     header->setVisible( wanted.size() > 1 );
+}
+
+void PluginFileTreeBehaviour::countDeepestShown()
+{
+    if ( !tree_ ) {
+        return;
+    }
+    // Visits the rows under open folders only, as the view lays them out.
+    int deepest = 0;
+    std::vector<std::pair<QModelIndex, int>> open{ { QModelIndex(), 0 } };
+    while ( !open.empty() ) {
+        const auto [ parent, depth ] = open.back();
+        open.pop_back();
+        const auto rows = roots_->rowCount( parent );
+        for ( int row = 0; row < rows; ++row ) {
+            const auto index = roots_->index( row, 0, parent );
+            if ( tree_->isExpanded( index ) ) {
+                deepest = std::max( deepest, depth + 1 );
+                open.emplace_back( index, depth + 1 );
+            }
+        }
+    }
+    deepestShown_ = deepest;
+    fitNameColumn();
+}
+
+int PluginFileTreeBehaviour::readableNameWidth() const
+{
+    constexpr int ReadableChars = 12;
+    const auto* style = tree_->style();
+    const auto levels = deepestShown_ + ( tree_->rootIsDecorated() ? 1 : 0 );
+    const auto icon = tree_->iconSize().isValid()
+                          ? tree_->iconSize().width()
+                          : style->pixelMetric( QStyle::PM_SmallIconSize, nullptr, tree_ );
+    const auto box = options_.checkboxes
+                         ? style->pixelMetric( QStyle::PM_IndicatorWidth, nullptr, tree_ )
+                         : 0;
+    // Each part of the item (box, icon, text) has a margin on both sides.
+    const auto margin = style->pixelMetric( QStyle::PM_FocusFrameHMargin, nullptr, tree_ ) + 1;
+    return levels * tree_->indentation() + box + icon + 6 * margin
+           + ReadableChars * tree_->fontMetrics().averageCharWidth();
+}
+
+void PluginFileTreeBehaviour::fitNameColumn()
+{
+    if ( !tree_ || tree_->header()->count() == 0 ) {
+        return;
+    }
+    auto* header = tree_->header();
+    int others = 0;
+    for ( int logical = 1; logical < header->count(); ++logical ) {
+        if ( !header->isSectionHidden( logical ) ) {
+            others += header->sectionSize( logical );
+        }
+    }
+    const auto width = std::max( readableNameWidth(), tree_->viewport()->width() - others );
+    if ( header->sectionSize( 0 ) != width ) {
+        header->resizeSection( 0, width );
+    }
 }
 
 void PluginFileTreeBehaviour::applySelectionMode()
@@ -1647,6 +1716,12 @@ QMenu* PluginFileTreeBehaviour::buildMenu( const QPoint& position )
 bool PluginFileTreeBehaviour::eventFilter( QObject* watched, QEvent* event )
 {
     if ( !tree_ ) {
+        return false;
+    }
+    if ( ( watched == tree_->viewport() && event->type() == QEvent::Resize )
+         || ( watched == tree_
+              && ( event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange ) ) ) {
+        fitNameColumn();
         return false;
     }
     if ( watched == tree_ && event->type() == QEvent::KeyPress ) {
