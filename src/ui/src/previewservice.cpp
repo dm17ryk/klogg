@@ -20,7 +20,6 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
-#include <QTreeWidget>
 #include <QUuid>
 #include <QtEndian>
 #include <algorithm>
@@ -1393,20 +1392,20 @@ int PreviewService::workerMain( int argc, char* argv[] )
                            { "complete", true } };
                 if ( definition != parsed.previews.cend() ) {
                     PreviewTreeBudget budget;
-                    QString decodeError;
-                    std::unique_ptr<QTreeWidgetItem> tree( createLegacyPreviewTree(
-                        text, *definition, parsed.blocks, &decodeError, &budget ) );
-                    if ( !tree ) {
+                    const auto decoded
+                        = decodeLegacyPreview( text, *definition, parsed.blocks, &budget );
+                    if ( decoded.completeness == cilogg::logformat::DecodeCompleteness::Failed ) {
                         result[ "available" ] = true;
                         result[ "reason" ] = "decode_error";
                         result[ "fields" ] = QVariantList{ QVariantMap{
-                            { "columns", QVariantList{ decodeError } }, { "depth", 0 } } };
+                            { "columns", QVariantList{ decoded.error } }, { "depth", 0 } } };
                     }
                     else {
                         QVariantList fields;
-                        QVector<QPair<QTreeWidgetItem*, int>> stack;
-                        for ( int i = tree->childCount() - 1; i >= 0; --i )
-                            stack.push_back( { tree->child( i ), 0 } );
+                        QVector<QPair<const cilogg::logformat::DecodedField*, int>> stack;
+                        for ( auto it = decoded.fields.crbegin(); it != decoded.fields.crend();
+                              ++it )
+                            stack.push_back( { &*it, 0 } );
                         bool limited = budget.limited;
                         while ( !stack.isEmpty() ) {
                             const auto current = stack.takeLast();
@@ -1415,8 +1414,8 @@ int PreviewService::workerMain( int argc, char* argv[] )
                                 break;
                             }
                             QVariantList columns;
-                            for ( int column = 0; column < 5; ++column )
-                                columns.push_back( current.first->text( column ) );
+                            for ( const auto& column : legacyPreviewColumns( *current.first ) )
+                                columns.push_back( column );
                             fields.push_back( QVariantMap{ { "columns", columns },
                                                            { "depth", current.second } } );
                             if ( QJsonDocument::fromVariant( fields )
@@ -1427,9 +1426,9 @@ int PreviewService::workerMain( int argc, char* argv[] )
                                 limited = true;
                                 break;
                             }
-                            for ( int i = current.first->childCount() - 1; i >= 0; --i )
-                                stack.push_back(
-                                    { current.first->child( i ), current.second + 1 } );
+                            const auto& children = current.first->children;
+                            for ( auto it = children.crbegin(); it != children.crend(); ++it )
+                                stack.push_back( { &*it, current.second + 1 } );
                         }
                         result[ "available" ] = true;
                         result[ "reason" ] = limited ? "result_limit" : "";

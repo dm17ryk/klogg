@@ -278,6 +278,73 @@ DecideResult parseSystemOneReply( const DecideRequest& request, const QByteArray
     result.ok = true;
     return result;
 }
+
+QJsonObject embeddingsBody( const EmbedRequest& request, const QString& model )
+{
+    QJsonObject body;
+    body[ QStringLiteral( "model" ) ] = model;
+    body[ QStringLiteral( "input" ) ] = QJsonArray::fromStringList( request.inputs );
+    body[ QStringLiteral( "encoding_format" ) ] = QStringLiteral( "float" );
+    return body;
+}
+
+EmbedResult parseEmbeddingsReply( const EmbedRequest& request, const QByteArray& body )
+{
+    EmbedResult result;
+    const auto object = parseObject( body );
+    const auto data = object.value( QStringLiteral( "data" ) );
+    if ( !data.isArray() ) {
+        result.error = QStringLiteral( "The reply is not an embeddings response." );
+        return result;
+    }
+    const auto count = request.inputs.size();
+    const auto items = data.toArray();
+    if ( items.size() != count ) {
+        result.error = QStringLiteral( "The reply has %1 embeddings for %2 inputs." )
+                           .arg( items.size() )
+                           .arg( count );
+        return result;
+    }
+    const auto fail = [ &result ]( const QString& reason ) {
+        result.error = reason;
+        result.vectors.clear();
+        return result;
+    };
+    result.vectors.resize( static_cast<size_t>( count ) );
+    std::vector<bool> seen( static_cast<size_t>( count ), false );
+    qsizetype dimension = -1;
+    for ( qsizetype position = 0; position < items.size(); ++position ) {
+        const auto item = items.at( position ).toObject();
+        // Servers order by "index"; without one, the array order is the input order.
+        const auto indexValue = item.value( QStringLiteral( "index" ) );
+        const auto index
+            = indexValue.isDouble() ? indexValue.toInt( -1 ) : static_cast<int>( position );
+        if ( index < 0 || index >= count || seen[ static_cast<size_t>( index ) ] ) {
+            return fail( QStringLiteral( "The reply has a bad embedding index." ) );
+        }
+        const auto values = item.value( QStringLiteral( "embedding" ) ).toArray();
+        if ( values.isEmpty() || ( dimension >= 0 && values.size() != dimension ) ) {
+            return fail( QStringLiteral( "The reply has embeddings of different or no length." ) );
+        }
+        dimension = values.size();
+        auto& vector = result.vectors[ static_cast<size_t>( index ) ];
+        vector.reserve( static_cast<size_t>( dimension ) );
+        for ( const auto& value : values ) {
+            if ( !value.isDouble() || !std::isfinite( value.toDouble() ) ) {
+                return fail( QStringLiteral( "The reply has an embedding that is not numbers." ) );
+            }
+            vector.push_back( static_cast<float>( value.toDouble() ) );
+        }
+        seen[ static_cast<size_t>( index ) ] = true;
+    }
+    result.model = object.value( QStringLiteral( "model" ) ).toString();
+    result.inputTokens = object.value( QStringLiteral( "usage" ) )
+                             .toObject()
+                             .value( QStringLiteral( "prompt_tokens" ) )
+                             .toInt( -1 );
+    result.ok = true;
+    return result;
+}
 } // namespace wire
 
 HttpAiProvider::HttpAiProvider( ResolvedEndpoint endpoint, QByteArray apiKey, int timeoutSeconds,
@@ -475,6 +542,24 @@ Cancel HttpAiProvider::decide( const DecideRequest& request, DecideDone done )
                      }
                      else {
                          result = wire::parseSystemOneReply( request, bytes );
+                     }
+                     done( result );
+                 } );
+}
+
+Cancel HttpAiProvider::embed( const EmbedRequest& request, EmbedDone done )
+{
+    return post( QStringLiteral( "/v1/embeddings" ), wire::embeddingsBody( request, endpoint_.model ),
+                 [ request, done ]( int status, const QByteArray& bytes, const QString& error ) {
+                     EmbedResult result;
+                     if ( !error.isEmpty() ) {
+                         result.error = error;
+                     }
+                     else if ( status < 200 || status >= 300 ) {
+                         result.error = httpError( status, bytes );
+                     }
+                     else {
+                         result = wire::parseEmbeddingsReply( request, bytes );
                      }
                      done( result );
                  } );

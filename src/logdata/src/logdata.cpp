@@ -299,6 +299,12 @@ void LogData::setPrefilter( const QString& prefilterPattern )
     }
 }
 
+QString LogData::prefilter() const
+{
+    IndexingData::ConstAccessor scopedAccessor{ indexing_data_.get() };
+    return prefilterPattern_;
+}
+
 void LogData::attachFile( const QString& fileName )
 {
     LOG_DEBUG << "LogData::attachFile " << fileName.toStdString();

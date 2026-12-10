@@ -66,11 +66,53 @@ void AiService::setKeyStore( std::unique_ptr<AiKeyStore> store )
 {
     keys_ = std::move( store );
     cached_.reset();
+    embeddingCached_.reset();
+}
+
+bool AiService::embeddingsEnabled() const
+{
+    if ( embeddingOverride_ ) {
+        return true;
+    }
+    const auto& settings = configured();
+    return settings.kind != ProviderKind::Off && !settings.embeddingModel.trimmed().isEmpty();
+}
+
+QString AiService::embeddingModel() const
+{
+    return embeddingOverride_ ? embeddingOverrideModel_ : configured().embeddingModel.trimmed();
+}
+
+QString AiService::embeddingDestination() const
+{
+    if ( embeddingOverride_ ) {
+        return QStringLiteral( "override|%1|%2" )
+            .arg( embeddingOverride_->displayName(), embeddingOverrideModel_ );
+    }
+    const auto validation = validateEmbeddings( configured() );
+    if ( !validation.endpoint ) {
+        return {};
+    }
+    return QStringLiteral( "local|%1|%2" )
+        .arg( validation.endpoint->baseUrl.toString(), validation.endpoint->model );
+}
+
+void AiService::setEmbeddingProviderOverride( std::shared_ptr<AiProvider> provider,
+                                              const QString& model )
+{
+    embeddingOverride_ = std::move( provider );
+    embeddingOverrideModel_ = model;
+}
+
+void AiService::withEmbeddingProvider( ProviderDone done )
+{
+    withProvider( std::move( done ), true );
 }
 
 void AiService::reloadSettings()
 {
     cached_.reset();
+    embeddingCached_.reset();
     ++generation_;
     if ( AiConfiguration::isInitialized() ) {
         AiConfiguration::getSynced();
@@ -97,6 +139,7 @@ void AiService::beginKeyUpdate()
 {
     ++pendingKeyWrites_;
     cached_.reset();
+    embeddingCached_.reset();
     ++generation_;
 }
 
@@ -114,26 +157,29 @@ void AiService::endKeyUpdate( const QString& slot, const QString& error )
         return;
     }
     cached_.reset();
+    embeddingCached_.reset();
     ++generation_;
     auto held = std::move( heldForKeys_ );
     heldForKeys_.clear();
-    for ( auto& done : held ) {
-        withProvider( std::move( done ) );
+    for ( auto& [ embeddings, done ] : held ) {
+        withProvider( std::move( done ), embeddings );
     }
 }
 
-void AiService::withProvider( ProviderDone done )
+void AiService::withProvider( ProviderDone done, bool embeddings )
 {
-    if ( override_ ) {
-        done( override_, {} );
+    const auto& forced = embeddings ? embeddingOverride_ : override_;
+    if ( forced ) {
+        done( forced, {} );
         return;
     }
     if ( pendingKeyWrites_ > 0 ) {
-        heldForKeys_.push_back( std::move( done ) );
+        heldForKeys_.emplace_back( embeddings, std::move( done ) );
         return;
     }
-    if ( cached_ ) {
-        done( cached_, {} );
+    const auto& cached = embeddings ? embeddingCached_ : cached_;
+    if ( cached ) {
+        done( cached, {} );
         return;
     }
     const auto settings = configured();
@@ -141,7 +187,8 @@ void AiService::withProvider( ProviderDone done )
         done( nullptr, QStringLiteral( "No AI provider is configured." ) );
         return;
     }
-    const auto slot = AiKeyStore::slotFor( settings, settings.kind );
+    const auto slot = embeddings ? AiKeyStore::embeddingSlotFor( settings )
+                                 : AiKeyStore::slotFor( settings, settings.kind );
     if ( failedKeySlots_.contains( slot ) ) {
         done( nullptr, QStringLiteral( "The new API key was not stored (%1). Enter it again in "
                                        "Preferences > AI." )
@@ -151,8 +198,8 @@ void AiService::withProvider( ProviderDone done )
     const auto generation = generation_;
     QPointer<AiService> self( this );
     keys_->read( slot,
-                 [ self, settings, generation, done ]( std::optional<QByteArray> key,
-                                                       AiKeyStore::Status status ) {
+                 [ self, settings, generation, done, embeddings ]( std::optional<QByteArray> key,
+                                                                   AiKeyStore::Status status ) {
                      if ( !self ) {
                          return;
                      }
@@ -160,7 +207,7 @@ void AiService::withProvider( ProviderDone done )
                      // rotated): the key read may be the old one, so start over; that waits for a
                      // pending key write.
                      if ( generation != self->generation_ ) {
-                         self->withProvider( done );
+                         self->withProvider( done, embeddings );
                          return;
                      }
                      // A store that failed must not turn into a request without the key.
@@ -170,10 +217,12 @@ void AiService::withProvider( ProviderDone done )
                      }
                      QString error;
                      auto bytes = key.value_or( QByteArray{} );
-                     std::shared_ptr<AiProvider> provider = makeProvider( settings, bytes, &error );
+                     std::shared_ptr<AiProvider> provider
+                         = embeddings ? makeEmbeddingProvider( settings, bytes, &error )
+                                      : makeProvider( settings, bytes, &error );
                      bytes.fill( '\0' );
                      if ( provider ) {
-                         self->cached_ = provider;
+                         ( embeddings ? self->embeddingCached_ : self->cached_ ) = provider;
                      }
                      done( provider, error );
                  } );

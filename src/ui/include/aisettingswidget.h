@@ -52,6 +52,8 @@ public:
     QString testResultText() const;
     QString localSetupText() const;
     QString machineText() const;
+    // Similar lines (#351): whether the embedding settings can be used, or why not.
+    QString embeddingStatusText() const;
 
 Q_SIGNALS:
     void testFinished( bool ok );
@@ -112,4 +114,9 @@ private:
     QComboBox* detectedModelBox_ = nullptr;
     QPushButton* useServerButton_ = nullptr;
     QLabel* machineLabel_ = nullptr;
+    QLineEdit* embeddingModelEdit_ = nullptr;
+    QLineEdit* embeddingUrlEdit_ = nullptr;
+    QLineEdit* embeddingKeyEdit_ = nullptr;
+    QLabel* embeddingStatus_ = nullptr;
+    QPushButton* deleteIndexesButton_ = nullptr;
 };
