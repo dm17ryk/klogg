@@ -224,14 +224,16 @@ TEST_CASE( "E17g2 a pointer moved onto a notification holds its countdown",
     Window fixture;
     fixture.host->setTimeScale( 0.01 );
     QCursor::setPos( fixture.window.mapToGlobal( QPoint( 5, 5 ) ) );
-    fixture.send( "ui/notify", notification( "h1", { { "timeout_ms", 1000 } } ) );
+    // 300 ms once scaled: long enough to be still shown when send() returns on a loaded machine
+    // (a 10 ms countdown could run out while send() waited for the plugin's job).
+    fixture.send( "ui/notify", notification( "h1", { { "timeout_ms", 30000 } } ) );
     REQUIRE( waitFor( [ & ] { return fixture.notification( "h1" ); } ) );
     auto* frame = fixture.notification( "h1" );
     // The user moves the pointer onto it: no answer while it stays there.
     QCursor::setPos( frame->mapToGlobal( frame->rect().center() ) );
     QEvent enter( QEvent::Enter );
     QCoreApplication::sendEvent( frame, &enter );
-    QTest::qWait( 300 ); // 30 times the scaled timeout
+    QTest::qWait( 900 ); // three times the scaled timeout
     REQUIRE( fixture.received( "ui/notification_result" ).isEmpty() );
     REQUIRE( fixture.notification( "h1" ) );
     // It leaves: the countdown goes on.
