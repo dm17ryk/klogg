@@ -2171,12 +2171,56 @@
       "slices": []
     },
     "I01": {
-      "status": "planned",
+      "status": "in_progress",
       "commit": null,
       "pullRequest": null,
+      "issue": "https://github.com/dm17ryk/klogg/issues/364",
       "evidence": [],
-      "limitations": [],
-      "slices": []
+      "limitations": [
+        "D20: the raw-line core (I01a-I01d) runs ahead of the hard dependencies F03, F07, F08 and F09; structured fields, the typed query scope and query-scoped trends wait for them in I01e."
+      ],
+      "slices": [
+        {
+          "id": "I01a",
+          "status": "in_progress",
+          "integrationState": "local",
+          "branch": "AgentK/i01a-template-core",
+          "scope": "Template-mining library src/analysis (klogg_analysis), no UI and no commands: a default masking profile (privacy rules first: secrets, values that look like keys and e-mail addresses masked and never stored; error and status codes kept and pinned; then dates and times, UUIDs, IPv6/IPv4, MAC, hex and numbers) with configurable rules; exact deduplication and similarity grouping (a fixed-depth parse tree in the style of Drain) as separate operations; stable template IDs; exact counts, share, first and last line; bounded examples and token distributions per slot; maxPatterns/minCount with explicit partial reasons; separate lists of rare and new templates; template, token and slot caps; lineage of the profile, rules and parameters",
+          "evidence": [
+            "../../src/analysis/include/patternanalysis.h",
+            "../../tests/unit/patternanalysis_test.cpp"
+          ],
+          "limitations": [
+            "Raw lines only; the caller feeds lines in order. The job, schema and public operations are I01b, the dock I01c, the profile overrides I01d.",
+            "Similarity grouping scans every template in a parse-tree leaf; the template cap bounds memory but not the scan length of one crowded leaf. Throughput on large captures is measured in I01b.",
+            "Masking uses QRegularExpression for each rule on each line.",
+            "Memory is bounded per template (examples, values per slot, tokens), not as one total: the worst case is about maxTemplates x maxTokens x maxValuesPerSlot x maxTokenChars. I01b sets a total budget for the job.",
+            "A four-part version (4.0.0.0) is masked as an IPv4 address; a longer dotted run is one number.",
+            "Privacy first: a field whose name contains a secret word is masked even when harmless (token_ttl=3600, tokens=512, pass=3, auth: ok), and a long mixed-case value with digits (or with + or / when 40+ long) counts as a key. Keys in one letter case only, and bare base64 keys with one digit and no +, are not recognized on their own (in a secret-named field they are masked)."
+          ]
+        },
+        {
+          "id": "I01b",
+          "status": "planned",
+          "scope": "Bounded cancellable job over a file's raw lines and the existing line selection; pattern-analysis-v1 schema; patterns_analyze and patterns_examples in the CLI and MCP; G03 parity cases"
+        },
+        {
+          "id": "I01c",
+          "status": "planned",
+          "scope": "Patterns dock: the template table, rare and new markers, unmatched lines, examples that jump to their lines; tests/ui/workbench_i01_test.cpp"
+        },
+        {
+          "id": "I01d",
+          "status": "planned",
+          "scope": "Split, merge, promote and ignore as versioned profile rules; patterns_profile; external mask rules checked on samples (the hook for #266 item 3)"
+        },
+        {
+          "id": "I01e",
+          "status": "planned",
+          "scope": "Structured-field sources, the typed query scope and query-scoped frequency trends through F09 buckets",
+          "startCondition": "F07, F08 and F09 completed"
+        }
+      ]
     },
     "A02": {
       "status": "planned",
@@ -3464,7 +3508,8 @@
     "D15: see ../../docs/workbench/decisions.md",
     "D16: see ../../docs/workbench/decisions.md",
     "D17: see ../../docs/workbench/decisions.md",
-    "D18: see ../../docs/workbench/decisions.md"
+    "D18: see ../../docs/workbench/decisions.md",
+    "D20: see ../../docs/workbench/decisions.md"
   ],
   "knownEvidenceLimits": [
     "G01 and G03 harness acceptance satisfied. G02/W0 remain open per2026-10-31 acceptance audit; historical slice limits retain their original evidence epochs.",
