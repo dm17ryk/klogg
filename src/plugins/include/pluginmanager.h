@@ -110,8 +110,19 @@ public:
                     const QJsonObject& extra );
     bool sendViewEvent( const QString& pluginId, const QString& viewId, const QString& windowId,
                         const QJsonObject& event );
+    // E17g2: `extra` carries `checked` and `value`; each joins the result only when the box had a
+    // check box or an input.
     void finishMessage( const QString& pluginId, const QString& messageId, const QString& button,
-                        bool timedOut );
+                        bool timedOut, const QJsonObject& extra = {} );
+    // E17g2 (docs/plugin-sdk-advanced.md sections 13.3 and 13.9): the window's answer to a
+    // notification (an action id, "closed" or "timed_out") and to a file dialog. Each request is
+    // answered once; later answers and unknown ids are ignored.
+    void finishNotification( const QString& pluginId, const QString& notificationId,
+                             const QString& action );
+    void finishFileDialog( const QString& pluginId, const QString& requestId,
+                           const QStringList& paths, bool cancelled );
+    // At most `count` new notifications per plugin within `windowMs` (default 5 per 10 s).
+    void setNotificationRateLimit( int count, int windowMs );
     void noteActiveWindow( const QString& windowId );
     QVariantMap viewState( const QString& pluginId, const QString& viewId ) const;
     void setViewState( const QString& pluginId, const QString& viewId, const QVariantMap& state );
@@ -281,6 +292,15 @@ private:
         QString pluginId;
         QString messageId;
         QString windowId;
+        bool checkbox = false; // E17g2: the result carries `checked`
+        bool input = false;    // E17g2: the result carries `value`
+    };
+    // E17g2: a shown notification or an open file dialog, answered once.
+    struct OpenNotice {
+        bool dialog = false; // a file dialog; otherwise a notification
+        QString pluginId;
+        QString id;
+        QString windowId;
     };
     // One `catalog` or update-check job: every repository it fetches, at most
     // MaxParallelCatalogs at a time.
@@ -402,6 +422,14 @@ private:
     bool deliverCommand( const QString& pluginId, const QJsonObject& params );
     Result cancelJob( const QString& id, bool grace );
     void rejectMessage( const QString& pluginId, const QString& messageId, const QString& error );
+    // E17g2: ui/notify, ui/close_notification, ui/clipboard and ui/file_dialog.
+    void handleNotice( const QString& pluginId, const QString& method, const QJsonObject& params );
+    void showNotification( const QString& pluginId, const QJsonObject& params );
+    void openFileDialog( const QString& pluginId, const QJsonObject& params );
+    void rejectNotice( const QString& pluginId, bool dialog, const QString& id,
+                       const QString& error );
+    std::vector<OpenNotice>::iterator findNotice( const QString& pluginId, bool dialog,
+                                                  const QString& id );
     void sendViewOpened( PluginProcess* process, const OpenView& view );
     void revokeViews( const QString& pluginId );
     QString resolveWindow( const QString& requested ) const;
@@ -587,6 +615,10 @@ private:
     QElapsedTimer clock_;
     int messageRateCount_ = 10;
     int messageRateWindowMs_ = 5000;
+    std::vector<OpenNotice> notices_;
+    std::map<QString, std::deque<qint64>> notificationTimes_;
+    int notificationRateCount_ = 5;
+    int notificationRateWindowMs_ = 10000;
     // Usable entries of each repository's last successful fetch, by repository ID.
     std::map<QString, QJsonArray> catalogs_;
     QString catalogJobId_;

@@ -101,6 +101,8 @@ add_library(
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginwindowitems.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginviewhost.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginviewhost.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/pluginwindownotices.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/pluginwindownotices.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/mainwindowplugins.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/include/uiautomation.h
   ${CMAKE_CURRENT_SOURCE_DIR}/include/mainwindowtext.h

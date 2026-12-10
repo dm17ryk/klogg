@@ -31,6 +31,7 @@ add_executable(cilogg_tests
     plugins_test.cpp
     plugin_sdk_advanced_test.cpp
     plugin_menus_test.cpp
+    plugin_notices_test.cpp
     plugin_window_test.cpp
     plugin_choices_test.cpp
     plugin_tables_test.cpp

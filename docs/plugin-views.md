@@ -100,8 +100,8 @@ Today's panels (`src/ui/src/pluginuicontroller.cpp:644-735`) have these limits:
 | plugin → host | `view/update` | `view_id`, `window_id` (optional), and either `root` (a full element tree) or `patch` (a list of `{id, set: {...}}`, plus table row operations) |
 | plugin → host | `view/show` | `view_id`, `window_id` (optional; default is the most recently active CILogg window), and optional overrides `area`, `floating`, `title`, `focus`, `source` (section 2.2.1) |
 | plugin → host | `view/hide` | `view_id`, `window_id` (optional; default is every window) |
-| plugin → host | `ui/message` | `message_id`, `window_id` (optional), `title`, `text`, `icon` (`info`, `warning`, `error`, `question`), `buttons` (from `ok`, `cancel`, `yes`, `no`, `retry`, `abort`, `ignore`, `close`), `default`, `timeout_ms` (optional), `modal` (default true) |
-| host → plugin | `ui/message_result` | `message_id`, `button`, `timed_out` |
+| plugin → host | `ui/message` | `message_id`, `window_id` (optional), `title`, `text`, `icon` (`info`, `warning`, `error`, `question`), `buttons` (from `ok`, `cancel`, `yes`, `no`, `retry`, `abort`, `ignore`, `close`), `default`, `timeout_ms` (optional), `modal` (default true); with host feature `message_extras`, also `details`, `checkbox` and `input` (section 2.4) |
+| host → plugin | `ui/message_result` | `message_id`, `button`, `timed_out`; `checked` and `value` for a box with a check box or an input |
 | plugin → host | `ui/close_message` | `message_id`. It closes an open box; the result reports `button: "closed"`. |
 
 #### 2.2.1 The tab a view follows
@@ -209,10 +209,17 @@ that set the value never echo back, as for other fields.
   pressed button in `ui/message_result`.
 - **Timeout.** With `timeout_ms`, the default button counts down in its label (`OK (5)`). At zero
   the box closes with the default button, and the result reports `timed_out: true`. Any user input
-  on the box (a key press or a click) stops the countdown.
+  on the box (a key press or a click anywhere on it, including **Show Details…** and the details
+  text) stops the countdown.
 - `modal: false` shows a non-blocking box. A plugin may have up to 8 boxes open at once.
 - Boxes still open when the plugin stops are closed without a result.
 - Text is plain text, at most 4,096 characters.
+- With host feature `message_extras` (E17g2), a box can also carry `details` (behind **Show
+  Details...**), a check box (`checkbox` `{text, checked}`; the result's `checked`) and an input
+  (`input` `{kind: text|secret|choice|multiline, value, placeholder, choices}`; the result's
+  `value`). Notifications, the clipboard and file dialogs are separate requests (`ui/notify`,
+  `ui/clipboard`, `ui/file_dialog`). See
+  [plugin-sdk-advanced.md section 31](plugin-sdk-advanced.md#31-e17g2-as-built).
 
 ### 2.5 Editable cells
 

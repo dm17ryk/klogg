@@ -5,6 +5,7 @@
 #include "log.h"
 #include "pluginfeatures.h"
 #include "pluginmenuspec.h"
+#include "pluginnotices.h"
 #include "pluginwindowspec.h"
 #include "pythonruntime.h"
 #include <QCoreApplication>
@@ -975,6 +976,11 @@ void PluginManager::processStopped( const QString& id )
         std::remove_if( messages_.begin(), messages_.end(),
                         [ &id ]( const OpenMessage& message ) { return message.pluginId == id; } ),
         messages_.end() );
+    // E17g2: so do its notifications and file dialogs.
+    notices_.erase(
+        std::remove_if( notices_.begin(), notices_.end(),
+                        [ &id ]( const OpenNotice& notice ) { return notice.pluginId == id; } ),
+        notices_.end() );
     Q_EMIT pluginStopped( id );
     // An automatic update waits for its plugin to stop (design 3.7); install it now. Later, so
     // the process that just stopped has finished its own signal handling. Between the two the
@@ -1077,6 +1083,20 @@ void PluginManager::closeWindow( const QString& windowId )
     }
     for ( const auto& message : boxes ) {
         finishMessage( message.pluginId, message.messageId, "closed", false );
+    }
+    QList<OpenNotice> notices;
+    for ( const auto& notice : notices_ ) {
+        if ( notice.windowId == windowId ) {
+            notices.append( notice );
+        }
+    }
+    for ( const auto& notice : notices ) {
+        if ( notice.dialog ) {
+            finishFileDialog( notice.pluginId, notice.id, {}, true );
+        }
+        else {
+            finishNotification( notice.pluginId, notice.id, "closed" );
+        }
     }
     activeWindows_.removeAll( windowId );
 }
@@ -1255,6 +1275,11 @@ void PluginManager::handleMessage( const QString& pluginId, const QJsonObject& f
                    || method == "ui/message" || method == "ui/close_message"
                    || method == "tooltip/invalidate" || method == "ui/icons" ) ) {
         handleUiMessage( pluginId, method, params );
+    }
+    else if ( !frame.contains( "id" )
+              && ( method == "ui/notify" || method == "ui/close_notification"
+                   || method == "ui/clipboard" || method == "ui/file_dialog" ) ) {
+        handleNotice( pluginId, method, params );
     }
     else if ( !frame.contains( "id" )
               && ( method == "menu/update" || method == "toolbar/update"
@@ -2057,7 +2082,7 @@ void PluginManager::rejectMessage( const QString& pluginId, const QString& messa
 }
 
 void PluginManager::finishMessage( const QString& pluginId, const QString& messageId,
-                                   const QString& button, bool timedOut )
+                                   const QString& button, bool timedOut, const QJsonObject& extra )
 {
     const auto open
         = std::find_if( messages_.begin(), messages_.end(), [ & ]( const OpenMessage& message ) {
@@ -2066,6 +2091,13 @@ void PluginManager::finishMessage( const QString& pluginId, const QString& messa
     if ( open == messages_.end() ) {
         return;
     }
+    QJsonObject result{ { "message_id", messageId }, { "button", button }, { "timed_out", timedOut } };
+    if ( open->checkbox ) {
+        result.insert( "checked", extra.value( "checked" ).toBool( false ) );
+    }
+    if ( open->input ) {
+        result.insert( "value", extra.value( "value" ).toString().left( MaxMessageInputChars ) );
+    }
     messages_.erase( open );
     LOG_DEBUG << "Plugin message finished plugin=" << pluginId.toStdString()
               << " message=" << messageId.toStdString() << " button=" << button.toStdString()
@@ -2073,10 +2105,294 @@ void PluginManager::finishMessage( const QString& pluginId, const QString& messa
     const auto entry = entries_.find( pluginId );
     if ( entry != entries_.end() && entry->second->process
          && entry->second->process->state() == "ready" ) {
-        entry->second->process->notify(
-            "ui/message_result",
-            { { "message_id", messageId }, { "button", button }, { "timed_out", timedOut } } );
+        entry->second->process->notify( "ui/message_result", result );
     }
+}
+
+std::vector<PluginManager::OpenNotice>::iterator
+PluginManager::findNotice( const QString& pluginId, bool dialog, const QString& id )
+{
+    return std::find_if( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+        return notice.dialog == dialog && notice.pluginId == pluginId && notice.id == id;
+    } );
+}
+
+void PluginManager::rejectNotice( const QString& pluginId, bool dialog, const QString& id,
+                                  const QString& error )
+{
+    LOG_WARNING << "Plugin " << ( dialog ? "file dialog" : "notification" )
+                << " rejected plugin=" << pluginId.toStdString()
+                << " id=" << id.left( MaxNoticeIdChars ).toStdString()
+                << " reason=" << error.toStdString();
+    const auto entry = entries_.find( pluginId );
+    if ( entry == entries_.end() || !entry->second->process ) {
+        return;
+    }
+    if ( dialog ) {
+        entry->second->process->notify( "ui/file_dialog_result", { { "request_id", id },
+                                                                   { "paths", QJsonArray{} },
+                                                                   { "cancelled", true },
+                                                                   { "error", error } } );
+    }
+    else {
+        entry->second->process->notify(
+            "ui/notification_result",
+            { { "notification_id", id }, { "action", "" }, { "error", error } } );
+    }
+}
+
+void PluginManager::finishNotification( const QString& pluginId, const QString& notificationId,
+                                        const QString& action )
+{
+    const auto open = findNotice( pluginId, false, notificationId );
+    if ( open == notices_.end() ) {
+        return;
+    }
+    notices_.erase( open );
+    LOG_DEBUG << "Plugin notification finished plugin=" << pluginId.toStdString()
+              << " notification=" << notificationId.toStdString()
+              << " action=" << action.toStdString();
+    const auto entry = entries_.find( pluginId );
+    if ( entry != entries_.end() && entry->second->process
+         && entry->second->process->state() == "ready" ) {
+        entry->second->process->notify(
+            "ui/notification_result",
+            { { "notification_id", notificationId }, { "action", action } } );
+    }
+}
+
+void PluginManager::finishFileDialog( const QString& pluginId, const QString& requestId,
+                                      const QStringList& paths, bool cancelled )
+{
+    const auto open = findNotice( pluginId, true, requestId );
+    if ( open == notices_.end() ) {
+        return;
+    }
+    notices_.erase( open );
+    QJsonArray chosen;
+    if ( !cancelled ) {
+        for ( const auto& path : paths ) {
+            chosen.append( QDir::fromNativeSeparators( path ) );
+        }
+    }
+    QJsonObject result{ { "request_id", requestId },
+                        { "paths", chosen },
+                        { "cancelled", cancelled } };
+    // A huge selection would go over the frame limit and stop the plugin: answer it as an error.
+    if ( QJsonDocument( chosen ).toJson( QJsonDocument::Compact ).size()
+         > MaxFileDialogResultBytes ) {
+        LOG_WARNING << "Plugin file dialog selection too large plugin=" << pluginId.toStdString()
+                    << " request=" << requestId.toStdString() << " paths=" << chosen.size();
+        result = { { "request_id", requestId },
+                   { "paths", QJsonArray{} },
+                   { "cancelled", true },
+                   { "error", QStringLiteral( "The selection is too large (%1 files)." )
+                                  .arg( chosen.size() ) } };
+    }
+    LOG_DEBUG << "Plugin file dialog finished plugin=" << pluginId.toStdString()
+              << " request=" << requestId.toStdString() << " paths=" << chosen.size()
+              << " cancelled=" << cancelled;
+    const auto entry = entries_.find( pluginId );
+    if ( entry != entries_.end() && entry->second->process
+         && entry->second->process->state() == "ready" ) {
+        entry->second->process->notify( "ui/file_dialog_result", result );
+    }
+}
+
+void PluginManager::handleNotice( const QString& pluginId, const QString& method,
+                                  const QJsonObject& params )
+{
+    // ui/notify checks its window_id itself, so a refused replacement also ends the shown one.
+    if ( method != "ui/notify" && params.contains( "window_id" )
+         && !params.value( "window_id" ).isString() ) {
+        LOG_WARNING << "Plugin " << method.toStdString()
+                    << " with an invalid window_id plugin=" << pluginId.toStdString();
+        // A request with an id the plugin can match is answered, so its handle never waits.
+        const auto requestId = params.value( "request_id" ).toString();
+        if ( method == "ui/file_dialog" && !requestId.isEmpty() ) {
+            rejectNotice( pluginId, true, requestId, "window_id must be a string." );
+        }
+        return;
+    }
+    if ( method == "ui/clipboard" ) {
+        const auto text = params.value( "text" );
+        const auto windowId = resolveWindow( params.value( "window_id" ).toString() );
+        if ( !text.isString() || text.toString().size() > MaxClipboardChars
+             || windowId.isEmpty() ) {
+            LOG_WARNING << "Plugin ui/clipboard needs text up to 1 MiB and a window plugin="
+                        << pluginId.toStdString();
+            return;
+        }
+        LOG_DEBUG << "Plugin clipboard plugin=" << pluginId.toStdString()
+                  << " window=" << windowId.toStdString() << " chars=" << text.toString().size();
+        Q_EMIT viewRequest( pluginId, method,
+                            { { "text", text.toString() }, { "window_id", windowId } } );
+        return;
+    }
+    if ( method == "ui/close_notification" ) {
+        const auto open
+            = findNotice( pluginId, false, params.value( "notification_id" ).toString() );
+        if ( open != notices_.end() ) {
+            Q_EMIT viewRequest( pluginId, method,
+                                { { "notification_id", open->id }, { "window_id", open->windowId } } );
+        }
+        return;
+    }
+    if ( method == "ui/notify" ) {
+        showNotification( pluginId, params );
+    }
+    else {
+        openFileDialog( pluginId, params );
+    }
+}
+
+void PluginManager::showNotification( const QString& pluginId, const QJsonObject& params )
+{
+    const auto id = params.value( "notification_id" ).toString();
+    if ( id.isEmpty() ) {
+        LOG_WARNING << "Plugin notification without a valid notification_id plugin="
+                    << pluginId.toStdString();
+        return;
+    }
+    if ( id.size() > MaxNoticeIdChars ) {
+        rejectNotice( pluginId, false, id,
+                      QStringLiteral( "A notification_id is at most %1 characters." )
+                          .arg( MaxNoticeIdChars ) );
+        return;
+    }
+    // The same id replaces the shown notification in its window.
+    const auto open = findNotice( pluginId, false, id );
+    // A refused replacement also ends the shown notification: the refusal is the id's one answer,
+    // so a notification left on screen could never answer its actions.
+    const auto refuse = [ & ]( const QString& error ) {
+        if ( open != notices_.end() ) {
+            const auto shownWindow = open->windowId;
+            notices_.erase( open );
+            Q_EMIT viewRequest( pluginId, "ui/close_notification",
+                                { { "notification_id", id },
+                                  { "window_id", shownWindow },
+                                  { "silent", true } } );
+        }
+        rejectNotice( pluginId, false, id, error );
+    };
+    if ( params.contains( "window_id" ) && !params.value( "window_id" ).isString() ) {
+        LOG_WARNING << "Plugin ui/notify with an invalid window_id plugin="
+                    << pluginId.toStdString();
+        refuse( "window_id must be a string." );
+        return;
+    }
+    QJsonObject notification;
+    const auto error = checkNotification( params, &notification );
+    if ( !error.isEmpty() ) {
+        refuse( error );
+        return;
+    }
+    const auto requested = params.value( "window_id" ).toString();
+    const auto windowId = open != notices_.end() && requested.isEmpty()
+                              ? open->windowId
+                              : resolveWindow( requested );
+    if ( windowId.isEmpty() ) {
+        refuse( "No CILogg window can show the notification." );
+        return;
+    }
+    if ( !clock_.isValid() ) {
+        clock_.start();
+    }
+    auto& shown = notificationTimes_[ pluginId ];
+    const auto now = clock_.elapsed();
+    while ( !shown.empty() && now - shown.front() >= notificationRateWindowMs_ ) {
+        shown.pop_front();
+    }
+    if ( static_cast<int>( shown.size() ) >= notificationRateCount_ ) {
+        refuse( QStringLiteral( "Notification rate limit: at most %1 per %2 ms." )
+                    .arg( notificationRateCount_ )
+                    .arg( notificationRateWindowMs_ ) );
+        return;
+    }
+    shown.push_back( now );
+    if ( open != notices_.end() ) {
+        // A replacement is the newest again, as in the window, which shows it at the bottom.
+        const auto previousWindow = open->windowId;
+        notices_.erase( open );
+        if ( previousWindow != windowId ) {
+            // Moved to another window: the old one drops it without an answer (`silent`).
+            Q_EMIT viewRequest( pluginId, "ui/close_notification",
+                                { { "notification_id", id },
+                                  { "window_id", previousWindow },
+                                  { "silent", true } } );
+        }
+    }
+    // A window shows a few notifications; a new or moved one closes the oldest there.
+    const auto inWindow
+        = std::count_if( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+              return !notice.dialog && notice.windowId == windowId;
+          } );
+    if ( inWindow >= MaxShownNotifications ) {
+        const auto oldest
+            = *std::find_if( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+                  return !notice.dialog && notice.windowId == windowId;
+              } );
+        finishNotification( oldest.pluginId, oldest.id, "closed" );
+        Q_EMIT viewRequest(
+            oldest.pluginId, "ui/close_notification",
+            { { "notification_id", oldest.id }, { "window_id", windowId }, { "silent", true } } );
+    }
+    notices_.push_back( { false, pluginId, id, windowId } );
+    notification.insert( "notification_id", id );
+    notification.insert( "window_id", windowId );
+    LOG_DEBUG << "Plugin notification shown plugin=" << pluginId.toStdString()
+              << " notification=" << id.toStdString() << " window=" << windowId.toStdString();
+    Q_EMIT viewRequest( pluginId, "ui/notify", notification );
+}
+
+void PluginManager::openFileDialog( const QString& pluginId, const QJsonObject& params )
+{
+    const auto id = params.value( "request_id" ).toString();
+    if ( id.isEmpty() ) {
+        LOG_WARNING << "Plugin file dialog without a valid request_id plugin="
+                    << pluginId.toStdString();
+        return;
+    }
+    if ( id.size() > MaxNoticeIdChars ) {
+        rejectNotice( pluginId, true, id,
+                      QStringLiteral( "A request_id is at most %1 characters." )
+                          .arg( MaxNoticeIdChars ) );
+        return;
+    }
+    QJsonObject dialog;
+    const auto error = checkFileDialog( params, &dialog );
+    if ( !error.isEmpty() ) {
+        rejectNotice( pluginId, true, id, error );
+        return;
+    }
+    const auto windowId = resolveWindow( params.value( "window_id" ).toString() );
+    if ( windowId.isEmpty() ) {
+        rejectNotice( pluginId, true, id, "No CILogg window can show the file dialog." );
+        return;
+    }
+    const auto busy
+        = std::any_of( notices_.begin(), notices_.end(), [ & ]( const OpenNotice& notice ) {
+              return notice.dialog && notice.pluginId == pluginId
+                     && ( notice.windowId == windowId || notice.id == id );
+          } );
+    if ( busy ) {
+        rejectNotice( pluginId, true, id,
+                      "A file dialog of this plugin is already open in the window." );
+        return;
+    }
+    notices_.push_back( { true, pluginId, id, windowId } );
+    dialog.insert( "request_id", id );
+    dialog.insert( "window_id", windowId );
+    LOG_DEBUG << "Plugin file dialog plugin=" << pluginId.toStdString()
+              << " request=" << id.toStdString() << " window=" << windowId.toStdString()
+              << " mode=" << dialog.value( "mode" ).toString().toStdString();
+    Q_EMIT viewRequest( pluginId, "ui/file_dialog", dialog );
+}
+
+void PluginManager::setNotificationRateLimit( int count, int windowMs )
+{
+    notificationRateCount_ = qMax( 1, count );
+    notificationRateWindowMs_ = qMax( 1, windowMs );
 }
 
 void PluginManager::noteActiveWindow( const QString& windowId )
@@ -2098,7 +2414,13 @@ QString PluginManager::resolveWindow( const QString& requested ) const
 
 void PluginManager::revokeViews( const QString& pluginId )
 {
-    const auto before = openViews_.size() + messages_.size();
+    const auto before = openViews_.size() + messages_.size() + notices_.size();
+    // E17g2: notifications and file dialogs end without results (the plugin is gone).
+    notices_.erase( std::remove_if( notices_.begin(), notices_.end(),
+                                    [ &pluginId ]( const OpenNotice& notice ) {
+                                        return notice.pluginId == pluginId;
+                                    } ),
+                    notices_.end() );
     openViews_.erase( std::remove_if( openViews_.begin(), openViews_.end(),
                                       [ &pluginId ]( const OpenView& view ) {
                                           return view.pluginId == pluginId;
@@ -2110,7 +2432,7 @@ void PluginManager::revokeViews( const QString& pluginId )
                                      } ),
                      messages_.end() );
     LOG_DEBUG << "Plugin views revoked plugin=" << pluginId.toStdString()
-              << " entries=" << before - openViews_.size() - messages_.size();
+              << " entries=" << before - openViews_.size() - messages_.size() - notices_.size();
     Q_EMIT viewsRevoked( pluginId );
 }
 
@@ -2216,7 +2538,13 @@ void PluginManager::handleUiMessage( const QString& pluginId, const QString& met
         if ( timeout.isDouble() ) {
             message.insert( "timeout_ms", static_cast<qint64>( timeout.toDouble() ) );
         }
-        messages_.push_back( { pluginId, messageId, windowId } );
+        const auto extrasError = checkMessageExtras( params, &message );
+        if ( !extrasError.isEmpty() ) {
+            rejectMessage( pluginId, messageId, extrasError );
+            return;
+        }
+        messages_.push_back( { pluginId, messageId, windowId, message.contains( "checkbox" ),
+                               message.contains( "input" ) } );
         shown.push_back( now );
         LOG_DEBUG << "Plugin message shown plugin=" << pluginId.toStdString()
                   << " message=" << messageId.toStdString() << " window=" << windowId.toStdString()

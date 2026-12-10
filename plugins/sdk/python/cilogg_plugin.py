@@ -43,6 +43,10 @@ MAX_PENDING = 8 * MAX_MESSAGE
 CANCEL_FLUSH_TIMEOUT = 1.0
 VIEW_QUEUE_LIMIT = 1024
 MESSAGE_BUTTONS = ("ok", "cancel", "yes", "no", "retry", "abort", "ignore", "close")
+# E17g2 (docs/plugin-sdk-advanced.md sections 13.3, 13.4 and 13.9).
+MESSAGE_INPUT_KINDS = ("text", "secret", "choice", "multiline")
+FILE_DIALOG_MODES = ("open", "open_many", "save", "directory")
+MAX_NOTIFICATION_ACTIONS = 3
 
 # Limits of a host that does not announce host_limits (the E13/E14 limits, unchanged since).
 DEFAULT_HOST_LIMITS: Dict[str, int] = {
@@ -110,9 +114,10 @@ ORIENTATIONS = ("vertical", "horizontal")
 _CORE_HOST_METHODS = frozenset({
     "initialize", "shutdown", "invoke", "configure", "cancel", "stream/opened", "stream/ack",
     "stream/stop", "view/opened", "view/closed", "view/event", "ui/message_result", QUERY_CANCEL,
-    UI_COMMAND,
+    UI_COMMAND, "ui/notification_result", "ui/file_dialog_result",
 })
-_VIEW_NOTIFICATIONS = ("view/opened", "view/closed", "view/event", "ui/message_result")
+_VIEW_NOTIFICATIONS = ("view/opened", "view/closed", "view/event", "ui/message_result",
+                       "ui/notification_result", "ui/file_dialog_result")
 
 # Element properties a host without the feature does not know; update() and patch() remove them.
 _TOOLTIP_ELEMENT_KEYS = frozenset({"tooltip_provider", "tooltip_key"})
@@ -1530,6 +1535,16 @@ def _check_id(name: str, value: Any) -> None:
         raise ValueError(f"{name} is a non-empty string, not {value!r}")
 
 
+MAX_NOTICE_ID_CHARS = 128  # notification_id and request_id (the host's limit)
+
+
+def _check_notice_id(name: str, value: Any) -> None:
+    """Checked before sending: the host cannot answer an id it refuses to read."""
+    _check_id(name, value)
+    if len(value) > MAX_NOTICE_ID_CHARS:
+        raise ValueError(f"{name} is at most {MAX_NOTICE_ID_CHARS} characters")
+
+
 def _id_list(name: str, values: Any) -> List[str]:
     """A list of ids (or paths) from a sequence of strings."""
     if isinstance(values, (str, bytes)) or not isinstance(values, collections.abc.Iterable):
@@ -2650,7 +2665,8 @@ class Message:
         self.done = threading.Event()
 
     def wait(self, timeout: Optional[float] = None) -> Optional[JsonObject]:
-        """Block for the result: {message_id, button, timed_out}; None on timeout or shutdown."""
+        """Block for the result: {message_id, button, timed_out}, with `checked` and `value` for
+        a box with a check box or an input; None on timeout or shutdown."""
         deadline = None if timeout is None else time.monotonic() + timeout
         while not self.done.wait(0.1):
             if self.plugin.stopping.is_set():
@@ -2662,6 +2678,58 @@ class Message:
     def close(self) -> None:
         """Close the box; the result reports button "closed"."""
         self.plugin.notify("ui/close_message", {"message_id": self.id})
+
+
+def message_input(kind: str = "text", value: str = "", choices: Optional[Sequence[str]] = None,
+                  placeholder: str = "") -> JsonObject:
+    """The `input` of a message box (host feature message_extras): a line of text, a secret
+    (shown as dots), a choice from a list or several lines. The result's `value` is the text."""
+    if kind not in MESSAGE_INPUT_KINDS:
+        raise ValueError(f"A message input kind is one of {', '.join(MESSAGE_INPUT_KINDS)}")
+    if kind == "choice" and not choices:
+        raise ValueError("A choice input needs choices")
+    field: JsonObject = {"kind": kind, "value": value}
+    if choices:
+        field["choices"] = [str(choice) for choice in choices]
+    if placeholder:
+        field["placeholder"] = placeholder
+    return field
+
+
+class _Pending:
+    """A host request answered once by a result notification (wait() or a callback)."""
+
+    def __init__(self, plugin: Plugin, identifier: str,
+                 callback: Optional[ViewCallback]) -> None:
+        self.plugin = plugin
+        self.id = identifier
+        self.callback = callback
+        self.result: Optional[JsonObject] = None
+        self.done = threading.Event()
+
+    def wait(self, timeout: Optional[float] = None) -> Optional[JsonObject]:
+        """Block for the result; None on timeout or shutdown."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.done.wait(0.1):
+            if self.plugin.stopping.is_set():
+                return None
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
+        return self.result
+
+
+class Notification(_Pending):
+    """A shown notification. Its result is {notification_id, action}: an action id, "closed" or
+    "timed_out"; a refused notification has action "" and an `error`."""
+
+    def close(self) -> None:
+        """Close it; the result reports "closed"."""
+        self.plugin.notify("ui/close_notification", {"notification_id": self.id})
+
+
+class FileDialog(_Pending):
+    """An open file dialog. Its result is {request_id, paths, cancelled} with absolute paths in
+    forward slashes; a refused dialog is cancelled with an `error`."""
 
 
 class View:
@@ -3506,6 +3574,8 @@ class Plugin:
         self.view_callbacks: Dict[str, List[ViewCallback]] = {
             "view/opened": [], "view/closed": [], "view/event": []}
         self.messages: Dict[str, Message] = {}
+        self.notifications: Dict[str, Notification] = {}
+        self.file_dialogs: Dict[str, FileDialog] = {}
         self.view_queue: queue.Queue[Optional[Tuple[List[ViewCallback], JsonObject]]] = (
             queue.Queue(maxsize=VIEW_QUEUE_LIMIT))
         self.view_worker: Optional[threading.Thread] = None
@@ -3933,11 +4003,20 @@ class Plugin:
                 buttons: Sequence[str] = ("ok",), default: Optional[str] = None,
                 timeout_ms: Optional[int] = None, modal: bool = True,
                 window_id: Optional[str] = None, callback: Optional[ViewCallback] = None,
-                message_id: Optional[str] = None) -> Message:
-        """Show a host message box. Use the returned Message.wait() or a result callback."""
+                message_id: Optional[str] = None, details: Optional[str] = None,
+                checkbox: Optional[str] = None, checked: bool = False,
+                input_field: Optional[Mapping[str, Any]] = None) -> Message:
+        """Show a host message box. Use the returned Message.wait() or a result callback.
+
+        With host feature message_extras the box can carry `details` (behind a "Show
+        Details..." button), a `checkbox` with this text (the result's `checked`) and an
+        `input_field` from message_input() (the result's `value`). An older host shows the box
+        without them and its result has neither key: check supports("message_extras")."""
         unknown = [name for name in buttons if name not in MESSAGE_BUTTONS]
         if unknown or not buttons:
             raise ValueError(f"Unsupported message buttons: {unknown or 'none'}")
+        if input_field is not None and input_field.get("kind", "text") not in MESSAGE_INPUT_KINDS:
+            raise ValueError("input_field comes from message_input()")
         identifier = message_id or str(uuid.uuid4())
         handle = Message(self, identifier, callback)
         with self.lock:
@@ -3946,6 +4025,13 @@ class Plugin:
                           icon=icon, buttons=list(buttons), default=default,
                           timeout_ms=timeout_ms, modal=modal, window_id=window_id or None)
         del params["type"]
+        if self.supports("message_extras"):
+            if details:
+                params["details"] = details
+            if checkbox:
+                params["checkbox"] = {"text": checkbox, "checked": bool(checked)}
+            if input_field is not None:
+                params["input"] = dict(input_field)
         try:
             self.notify("ui/message", params)
         except BaseException:
@@ -3979,7 +4065,110 @@ class Plugin:
                 except Exception as error:  # A callback failure never stops the protocol.
                     print(f"Plugin view callback failed: {error}", file=sys.stderr, flush=True)
 
+    # Notifications, clipboard text and file dialogs (docs/plugin-sdk-advanced.md 13.3, 13.9).
+    def show_notification(self, title: str = "", text: str = "", tone: str = "normal",
+                          icon: Optional[Any] = None, timeout_ms: Optional[int] = None,
+                          actions: Optional[Sequence[Tuple[str, str]]] = None,
+                          window_id: Optional[str] = None,
+                          callback: Optional[ViewCallback] = None,
+                          notification_id: Optional[str] = None) -> Optional[Notification]:
+        """Show a notification in the corner of a CILogg window (host feature notifications):
+        a title and/or text, a tone, an icon, up to three (id, label) action buttons and a
+        timeout (8 s by default; 0 keeps it until closed). The same notification_id replaces a
+        shown one and returns the same handle, still pending (the host answers a notification
+        once, whatever replaced it); a new `callback` takes the old one's place. Returns None on
+        a host without notifications."""
+        if not title and not text:
+            raise ValueError("A notification needs a title or a text")
+        entries = list(actions or [])
+        if len(entries) > MAX_NOTIFICATION_ACTIONS:
+            raise ValueError(f"A notification has at most {MAX_NOTIFICATION_ACTIONS} actions")
+        if not self.supports("notifications"):
+            return None
+        identifier = notification_id or str(uuid.uuid4())
+        _check_notice_id("A notification_id", identifier)
+        with self.lock:
+            pending = self.notifications.get(identifier)
+            replaced = pending is not None and not pending.done.is_set()
+            if pending is not None and replaced:
+                handle = pending
+                if callback is not None:
+                    handle.callback = callback
+            else:
+                handle = Notification(self, identifier, callback)
+                self.notifications[identifier] = handle
+        params = _element("notification", None, notification_id=identifier, title=title or None,
+                          text=text or None, tone=tone, icon=icon, timeout_ms=timeout_ms,
+                          window_id=window_id or None)
+        del params["type"]
+        if entries:
+            params["actions"] = [{"id": action_id, "label": label} for action_id, label in entries]
+        try:
+            self.notify("ui/notify", params)
+        except BaseException:
+            if not replaced:  # the shown notification still answers its handle
+                with self.lock:
+                    self.notifications.pop(identifier, None)
+            raise
+        return handle
+
+    def copy_to_clipboard(self, text: str, window_id: Optional[str] = None) -> bool:
+        """Put text on the system clipboard (host feature clipboard); False on an older host."""
+        if not self.supports("clipboard"):
+            return False
+        params: JsonObject = {"text": text}
+        if window_id:
+            params["window_id"] = window_id
+        self.notify("ui/clipboard", params)
+        return True
+
+    def file_dialog(self, mode: str = "open", title: str = "", filter: str = "",
+                    directory: str = "", suggested_name: str = "",
+                    window_id: Optional[str] = None, callback: Optional[ViewCallback] = None,
+                    request_id: Optional[str] = None) -> Optional[FileDialog]:
+        """Ask the user for files (host feature file_dialogs): mode open, open_many, save or
+        directory; `filter` like "Logs (*.log);;All files (*)"; `directory` absolute. The dialog
+        does not block CILogg; wait() on the result or pass a callback. Returns None on a host
+        without file dialogs. A request_id that is still waiting for its answer raises
+        ValueError: the host would refuse it, and the open dialog keeps its own handle."""
+        if mode not in FILE_DIALOG_MODES:
+            raise ValueError(f"A file dialog mode is one of {', '.join(FILE_DIALOG_MODES)}")
+        if not self.supports("file_dialogs"):
+            return None
+        identifier = request_id or str(uuid.uuid4())
+        _check_notice_id("A request_id", identifier)
+        handle = FileDialog(self, identifier, callback)
+        with self.lock:
+            pending = self.file_dialogs.get(identifier)
+            if pending is not None and not pending.done.is_set():
+                raise ValueError(f"The file dialog {identifier!r} is still open")
+            self.file_dialogs[identifier] = handle
+        params = _element("file_dialog", None, request_id=identifier, mode=mode,
+                          title=title or None, filter=filter or None,
+                          directory=directory or None, suggested_name=suggested_name or None,
+                          window_id=window_id or None)
+        del params["type"]
+        try:
+            self.notify("ui/file_dialog", params)
+        except BaseException:
+            with self.lock:
+                self.file_dialogs.pop(identifier, None)
+            raise
+        return handle
+
     def _view_notification(self, method: str, params: JsonObject) -> None:
+        if method in ("ui/notification_result", "ui/file_dialog_result"):
+            pending: Dict[str, Any] = (self.notifications if method == "ui/notification_result"
+                                       else self.file_dialogs)
+            key = "notification_id" if method == "ui/notification_result" else "request_id"
+            with self.lock:
+                answered = pending.pop(str(params.get(key)), None)
+            if answered:
+                answered.result = params
+                answered.done.set()
+                if answered.callback:
+                    self._queue_view_callback([answered.callback], params)
+            return
         if method == "ui/message_result":
             with self.lock:
                 handle = self.messages.pop(str(params.get("message_id")), None)

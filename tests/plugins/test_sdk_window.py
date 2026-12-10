@@ -43,8 +43,9 @@ class WindowCase(unittest.TestCase):
 class FeatureSets(WindowCase):
     def test_e17g1_features(self):
         testing = self.testing
-        self.assertEqual(testing.HOST_FEATURES[-2:], ("toolbars", "status_items"))
-        self.assertEqual(testing.E17F_HOST_FEATURES, testing.HOST_FEATURES[:-2])
+        # E17g2's four features follow E17g1's two.
+        self.assertEqual(testing.HOST_FEATURES[-6:-4], ("toolbars", "status_items"))
+        self.assertEqual(testing.E17F_HOST_FEATURES, testing.HOST_FEATURES[:-6])
         self.assertEqual(testing.E17F_HOST_FEATURES[-1], "view_dialogs")
         for feature in ("toolbars", "status_items"):
             self.assertEqual(testing.HOST_FEATURE_VERSIONS[feature], 1)

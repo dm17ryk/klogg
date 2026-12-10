@@ -8,6 +8,7 @@ add_library(klogg_plugins STATIC
   include/plugincatalog.h src/plugincatalog.cpp
   include/pluginfeatures.h src/pluginfeatures.cpp
   include/pluginmenuspec.h src/pluginmenuspec.cpp
+  include/pluginnotices.h src/pluginnotices.cpp
   include/pluginwindowspec.h src/pluginwindowspec.cpp
   include/pluginprocess.h src/pluginprocess.cpp
   include/pluginqueries.h src/pluginqueries.cpp

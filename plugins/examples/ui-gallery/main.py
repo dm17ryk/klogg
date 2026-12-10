@@ -7,7 +7,8 @@ explorer view: a lazy tree with check boxes, dragging and a context menu, and a 
 the gallery's own folder (E17e); and the layout window: tabs, a form, a grid, a splitter, a
 text view, Markdown notes, a chart, a sparkline, a registered picture, button styles, a menu
 button, a checkable button, a busy overlay, unsaved changes, focus and a dialog with buttons
-(E17f)."""
+(E17f); and in the layout window a notification, the clipboard, a message box with details, a
+check box and an input, and a file dialog (E17g2)."""
 from __future__ import annotations
 
 import collections
@@ -24,7 +25,8 @@ from cilogg_plugin import (
     TooltipQuery, TreeChildrenQuery, TreeNode, UiCommand, append_points, append_text,
     builtin_ref, button, cell, chart, chart_series, check_group, checkbox, choice,
     choice_section, choice_separator, collapse_nodes, column, completion_item, field, file_tree,
-    focus_element, form, grid, group, image, image_ref, label, menu_item, menu_set, png_icon,
+    focus_element, form, grid, group, image, image_ref, label, menu_item, menu_set, message_input,
+    png_icon,
     radio_group, replace_nodes, replace_rows, row, select_nodes, select_rows, separator,
     set_props, spacer, sparkline, splitter, status_ref, svg_icon, tab, table, table_column,
     table_row, tabs, text_view, toolbar_set, tooltip_content, tree, tree_node, update_nodes,
@@ -140,6 +142,10 @@ pinned = False
 modified = False
 picture_registered = False
 busy_run: Optional[threading.Event] = None  # Set while "Simulate work" runs; set() ends it.
+# The notices row of the layout window (E17g2): shown only when CILogg has all four features.
+NOTICE_FEATURES = ("notifications", "clipboard", "message_extras", "file_dialogs")
+LOG_FILTER = "Logs (*.log *.txt);;All files (*)"
+board_label = "Board 1"  # What Rename... last set (the message box's input).
 
 
 def rx_value(x: int) -> int:
@@ -1118,15 +1124,83 @@ def layout_view() -> JsonObject:
                   id="tab_log", icon=builtin_ref("file"), badge=str(log_count))
     notes_tab = tab("Notes", text_view("notes", NOTES, format="markdown", stretch=1),
                     id="tab_notes", icon=builtin_ref("info"))
+    notices = ([notice_buttons()] if all(plugin.supports(feature) for feature in NOTICE_FEATURES)
+               else [])
     return column(
         label("layout_note", note),
         tabs("layout_tabs", form_tab(), log_tab, notes_tab, charts, current=first_tab,
              stretch=1),
         buttons,
+        *notices,
         label("layout_status", status),
         id=LAYOUT_BODY, modified=changed,
         close_confirm="The layout window has unsaved changes. Discard them?",
         **({"busy": True, "busy_text": "Simulating work...", "busy_cancel": True} if busy else {}))
+
+
+def notice_buttons() -> JsonObject:
+    """The E17g2 row: a notification, the clipboard, a message box with extras, a file dialog."""
+    return row(
+        button("notify_button", "Notify", event=True, icon=builtin_ref("info"),
+               tooltip="Shows a notification with two actions in the corner of the window."),
+        button("copy_button", "Copy status", event=True,
+               tooltip="Puts the status text on the clipboard."),
+        button("rename_button", "Rename...", event=True,
+               tooltip="A message box with details, a check box and a text input."),
+        button("open_button", "Open logs...", event=True, icon=builtin_ref("file"),
+               tooltip="A file dialog for one or more log files."),
+        id="notice_buttons")
+
+
+def notified(result: JsonObject) -> None:
+    """The notification's answer: an action id, closed or timed_out (refused: an error)."""
+    show_layout(f"notification {result.get('action') or 'refused'}")
+
+
+def renamed(result: JsonObject) -> None:
+    """Rename...: OK takes the typed name; the check box comes back as `checked`."""
+    global board_label
+    value, checked = result.get("value"), result.get("checked") is True
+    if result.get("button") == "ok" and isinstance(value, str) and value.strip():
+        with state_lock:
+            board_label = value.strip()
+        show_layout(f"renamed {board_label} remember {'true' if checked else 'false'}")
+    else:
+        show_layout("rename cancelled")
+
+
+def files_picked(result: JsonObject) -> None:
+    paths = result.get("paths")
+    if result.get("cancelled") or not isinstance(paths, list):
+        show_layout("open cancelled")
+    else:
+        show_layout(f"opened {plural(len(paths), 'file')}: "
+                    + ", ".join(str(path).rsplit("/", 1)[-1] for path in paths))
+
+
+def notice_clicked(element_id: str, window_id: Optional[str]) -> None:
+    """The notices row (E17g2). The results come back on the plugin's worker thread."""
+    if element_id == "notify_button":
+        plugin.show_notification("UI Gallery", "Pick an action, or let it time out.",
+                                 tone="accent", icon=builtin_ref("info"),
+                                 actions=[("show_log", "Show log"), ("dismiss", "Dismiss")],
+                                 window_id=window_id, callback=notified)
+    elif element_id == "copy_button":
+        with state_lock:
+            text = last_layout_event if last_layout_event is not None else LAYOUT_HINT
+        copied = plugin.copy_to_clipboard(text, window_id)
+        show_layout("copied" if copied else "no clipboard")
+    elif element_id == "rename_button":
+        with state_lock:
+            current = board_label
+        plugin.message("Rename the board?", title="Rename", icon="question",
+                       buttons=("ok", "cancel"), default="ok", window_id=window_id,
+                       callback=renamed, details="The name shows in the status label only.",
+                       checkbox="Remember my choice",
+                       input_field=message_input("text", current, placeholder="Board name"))
+    elif element_id == "open_button":
+        plugin.file_dialog("open_many", "Open logs", LOG_FILTER, window_id=window_id,
+                           callback=files_picked)
 
 
 def ask_view() -> JsonObject:
@@ -1240,6 +1314,8 @@ def layout_clicked(element_id: object, window_id: Optional[str]) -> None:
         show_layout("dialog opened")
     elif element_id == "apply_button":
         show_layout("applied")
+    elif element_id in ("notify_button", "copy_button", "rename_button", "open_button"):
+        notice_clicked(str(element_id), window_id)
     elif isinstance(element_id, str) and element_id.startswith("grid_"):
         show_layout(f"clicked {element_id}")
 

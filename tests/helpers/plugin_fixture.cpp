@@ -604,6 +604,23 @@ int main( int argc, char** argv )
             }
         }
     } );
+    // E17g2: sends the plugin-to-host notifications a test names ({frames: [{method, params}]}).
+    plugin.action( "send", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& args ) {
+        for ( const auto& value : args.value( "frames" ).toArray() ) {
+            const auto frame = value.toObject();
+            plugin.notify( frame.value( "method" ).toString(), frame.value( "params" ).toObject() );
+        }
+        return QJsonObject{};
+    } );
+    // E17g2: the C++ SDK's helpers; the result says which ones the host took.
+    plugin.action( "helpers", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& ) {
+        return QJsonObject{
+            { "notify", plugin.showNotification( { { "notification_id", "sdk" },
+                                                    { "title", "From the SDK" } } ) },
+            { "close", plugin.closeNotification( "sdk" ) },
+            { "clipboard", plugin.copyToClipboard( "sdk text", "w2" ) },
+            { "dialog", plugin.openFileDialog( { { "request_id", "sdk" }, { "mode", "save" } } ) } };
+    } );
     plugin.action( "env", [ &plugin ]( cilogg_plugin::Job&, const QJsonObject& ) {
         return QJsonObject{ { "executable", qEnvironmentVariable( "CILOGG_EXECUTABLE" ) },
                             { "instance", qEnvironmentVariable( "CILOGG_INSTANCE_ID" ) },

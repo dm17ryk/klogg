@@ -16,6 +16,7 @@ class QLabel;
 class QMainWindow;
 class QMenu;
 class QMessageBox;
+class PluginWindowNotices;
 struct PluginMenuContext;
 namespace cilogg::plugins {
 class PluginManager;
@@ -60,11 +61,12 @@ public:
     // Applies queued view/update messages now (normally coalesced to at most 10 renders/s).
     void flush();
     void setRenderIntervalMs( int milliseconds );
-    // Message-box countdowns run `scale` times faster in tests (1.0 = real seconds).
-    void setTimeScale( double scale )
-    {
-        timeScale_ = scale;
-    }
+    // Message-box and notification countdowns run `scale` times faster in tests (1.0 = real
+    // seconds).
+    void setTimeScale( double scale );
+    // E17g2: the window's notifications, clipboard text and file dialogs.
+    // Out of line: QPointer needs the complete type to convert.
+    PluginWindowNotices* notices() const;
     void setDialogs( PluginViewDialogs dialogs );
     void windowClosing();
 
@@ -124,6 +126,7 @@ private:
     ElementMenuFiller elementMenuFiller_;
     std::map<QString, std::unique_ptr<Open>> open_;
     std::map<QString, std::unique_ptr<Message>> messages_;
+    QPointer<PluginWindowNotices> notices_;
     QTimer renderTimer_;
     double timeScale_ = 1.0;
     bool closing_ = false;
