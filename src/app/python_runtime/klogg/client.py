@@ -877,8 +877,8 @@ _PLUGIN_JSON_ACTIONS = frozenset({"invoke_plugin", "plugin_manage"})
 _ANALYSIS_JSON_ACTIONS = frozenset({
     "preview_message", "set_preview_decoder", "regex_evaluate", "value_counts",
     "get_value_count", "export_value_counts", "apply_value_count", "open_value_count",
-    "ai_ask", "ai_history", "ai_cancel", "ai_detect_local", "ai_search",
-    "list_formats", "get_format", "validate_format", "put_format",
+    "ai_ask", "ai_history", "ai_cancel", "ai_detect_local", "ai_search", "ai_index",
+    "ai_similar", "list_formats", "get_format", "validate_format", "put_format",
 })
 _ANALYSIS_JOB_ACTIONS = frozenset({
     "get_analysis_job", "get_analysis_results", "cancel_analysis_job", "release_analysis_job",

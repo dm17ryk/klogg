@@ -1,6 +1,8 @@
 #include "aifakeprovider.h"
 
 #include <QCoreApplication>
+#include <QHash>
+#include <QRegularExpression>
 #include <QTimer>
 
 namespace cilogg::ai {
@@ -85,6 +87,41 @@ Cancel FakeAiProvider::decide( const DecideRequest& request, DecideDone done )
         }
     }
     return answer( result, std::move( done ) );
+}
+
+std::vector<float> FakeAiProvider::bagOfWords( const QString& text )
+{
+    // Each word adds 1 to a dimension picked by its hash: texts that share words point the same way.
+    std::vector<float> vector( FakeEmbeddingDimension, 0.0f );
+    const auto words = text.toLower().split( QRegularExpression( QStringLiteral( "[^a-z]+" ) ),
+                                             Qt::SkipEmptyParts );
+    for ( const auto& word : words ) {
+        vector[ qHash( word, 0 ) % FakeEmbeddingDimension ] += 1.0f;
+    }
+    return vector;
+}
+
+Cancel FakeAiProvider::embed( const EmbedRequest& request, EmbedDone done )
+{
+    embedRequests_.push_back( request );
+    EmbedResult result;
+    if ( !embedScript_.empty() ) {
+        result = embedScript_.front();
+        embedScript_.pop_front();
+    }
+    else {
+        result.ok = true;
+        result.model = QStringLiteral( "fake-embed" );
+        for ( const auto& input : request.inputs ) {
+            result.vectors.push_back( bagOfWords( input ) );
+        }
+    }
+    return answer( result, std::move( done ) );
+}
+
+void FakeAiProvider::queueEmbed( EmbedResult result )
+{
+    embedScript_.push_back( std::move( result ) );
 }
 
 void FakeAiProvider::queueChat( ChatResult result )

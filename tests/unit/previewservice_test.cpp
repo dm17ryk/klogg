@@ -7,7 +7,6 @@
 #include <QPointer>
 #include <QProcess>
 #include <QTimer>
-#include <QTreeWidgetItem>
 #include <catch2/catch.hpp>
 #include <memory>
 
@@ -150,10 +149,8 @@ TEST_CASE( "Worker node budgets stop allocation before parsing another field", "
     definition.fields << field;
     PreviewTreeBudget budget;
     budget.remaining = 0;
-    QString error;
-    std::unique_ptr<QTreeWidgetItem> tree(
-        createLegacyPreviewTree( "X", definition, {}, &error, &budget ) );
-    REQUIRE( tree );
-    CHECK( tree->childCount() == 0 );
+    const auto decoded = decodeLegacyPreview( "X", definition, {}, &budget );
+    CHECK( decoded.completeness == cilogg::logformat::DecodeCompleteness::Truncated );
+    CHECK( decoded.fields.empty() );
     CHECK( budget.limited );
 }

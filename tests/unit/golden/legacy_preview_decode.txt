@@ -1,0 +1,160 @@
+== Text | plain text line | budget 512
+limited: false
+text | plain text line | plain text line | 0 | 15 | tip: 
+== Text |  | budget 512
+limited: false
+text |  |  | 0 | 0 | tip: 
+== Hex frame | HEX:CAFE03010203FF | budget 512
+limited: false
+magic | 0xcafe | \uFFFD\uFFFD | 4 | 2 | tip: 
+len | 3 | \u0003 | 6 | 1 | tip: 
+body | 3 bytes | \u0001\u0002\u0003 | 7 | 3 | tip: 
+  a | 1 | \u0001 | 7 | 1 | tip: 
+  b | 10 | \u0002 | 8 | 1 | tip: 
+  rest | \u0003 | \u0003 | 9 | 1 | tip: 
+tail | 0xff | \uFFFD | 10 | 1 | tip: 
+== Hex frame | HEX:CAFE09AA | budget 512
+limited: false
+magic | 0xcafe | \uFFFD\uFFFD | 4 | 2 | tip: 
+len | 9 | \u0009 | 6 | 1 | tip: 
+body | Decode error: Width exceeds remaining buffer (1 bytes). |  |  |  | tip: Preview: Hex frame\nField: body\nSource: bufferCapture p\nOffset: 7\nWidth: 9\nReason: Width exceeds remaining buffer (1 bytes).
+tail | 0xaa | \uFFFD | 7 | 1 | tip: 
+== Hex frame | HEX:CAF | budget 512
+limited: false
+magic | 0xcaf | \u000C\uFFFD | 4 | 2 | tip: 
+len | Decode error: Width exceeds remaining buffer (0 bytes). |  |  |  | tip: Preview: Hex frame\nField: len\nSource: bufferCapture p\nOffset: 6\nWidth: 1\nReason: Width exceeds remaining buffer (0 bytes).
+body | Skipped: missing len |  |  |  | tip: Preview: Hex frame\nField: body\nSource: bufferCapture p\nOffset: 6\nReason: Missing variable len.
+tail | Decode error: Failed to parse bytes. |  | 6 | 0 | tip: Preview: Hex frame\nField: tail\nSource: bufferCapture p\nOffset: 6\nWidth: 0\nReason: Failed to parse bytes.
+== Hex frame | HEX: | budget 512
+error: Decode error: Hex string is empty.
+== Hex frame | HEX:zz | budget 512
+error: No match for selected preview.
+== Little endian | LE:0102030405 | budget 512
+limited: false
+big | 258 | \u0001\u0002 | 3 | 2 | tip: 
+little | 1027 | \u0003\u0004 | 5 | 2 | tip: 
+dec | 5 | \u0005 | 7 | 1 | tip: 
+== Captures | F 1 V=5 | budget 512
+limited: false
+index | 49 | 1 | 2 | 1 | tip: 
+kind | FIVE | 5 | 6 | 1 | tip: 
+perms | READ, EXEC | 5 | 6 | 1 | tip: 
+bits | 5 | 5 | 6 | 1 | tip: 
+  high | 0x0 |  |  |  | tip: 
+  low | 5 |  |  |  | tip: 
+by_index | 1 | 1 | 2 | 1 | tip: 
+word_kind | unknown/reserved (5, numeric 5) | 5 | 6 | 1 | tip: 
+== Captures | F 2 V=9 opt=yes | budget 512
+limited: false
+index | 50 | 2 | 2 | 1 | tip: 
+kind | unknown/reserved (9, numeric 9) | 9 | 6 | 1 | tip: 
+perms | READ | 9 | 6 | 1 | tip: 
+bits | 9 | 9 | 6 | 1 | tip: 
+  high | 0x0 |  |  |  | tip: 
+  low | 9 |  |  |  | tip: 
+optional | yes | yes | 12 | 3 | tip: 
+by_index | 2 | 2 | 2 | 1 | tip: 
+word_kind | unknown/reserved (9, numeric 9) | 9 | 6 | 1 | tip: 
+== Captures | F 3 V=7 | budget 512
+limited: false
+index | 51 | 3 | 2 | 1 | tip: 
+kind | unknown/reserved (7, numeric 7) | 7 | 6 | 1 | tip: 
+perms | READ, WRITE, EXEC | 7 | 6 | 1 | tip: 
+bits | 7 | 7 | 6 | 1 | tip: 
+  high | 0x0 |  |  |  | tip: 
+  low | 7 |  |  |  | tip: 
+by_index | 3 | 3 | 2 | 1 | tip: 
+word_kind | SEVEN | 7 | 6 | 1 | tip: 
+== Wrapped | W:504B5430336162635859 | budget 512
+limited: false
+inner | 10 chars | 504B5430336162635859 | 2 | 10 | tip: 
+  hdr | PKT | PKT | 0 | 3 | tip: 
+  size | 3 | 03 | 3 | 2 | tip: 
+  data | abc | abc | 5 | 3 | tip: 
+  after | XY | XY | 8 | 2 | tip: 
+== Wrapped | W:414243 | budget 512
+limited: false
+inner | Match failed: Regex did not match: ^(?<hdr>PKT)(?<size>[0-9A-F]{2})(?<rest>.*)$ | 414243 | 2 | 6 | tip: Preview: Wrapped\nField: inner\nSource: capture hex\nOffset: 2\nWidth: 6\nRaw: ABC\nReason: Regex did not match: ^(?<hdr>PKT)(?<size>[0-9A-F]{2})(?<rest>.*)$
+== Wrapped | W:5G | budget 512
+limited: false
+inner | Match failed: Match decode failed: Invalid hex digit 'G' at position 2. | 5G | 2 | 2 | tip: Preview: Wrapped\nField: inner\nSource: capture hex\nOffset: 2\nWidth: 2\nRaw: 5G\nReason: Match decode failed: Invalid hex digit 'G' at position 2.
+== Wrapped | W:504B54 | budget 512
+limited: false
+inner | Match failed: Regex did not match: ^(?<hdr>PKT)(?<size>[0-9A-F]{2})(?<rest>.*)$ | 504B54 | 2 | 6 | tip: Preview: Wrapped\nField: inner\nSource: capture hex\nOffset: 2\nWidth: 6\nRaw: PKT\nReason: Regex did not match: ^(?<hdr>PKT)(?<size>[0-9A-F]{2})(?<rest>.*)$
+== Buffer match | M:xxabc=42 | budget 512
+limited: false
+skip | xx | xx | 2 | 2 | tip: 
+stage | 6 chars | abc=42 | 4 | 6 | tip: 
+  key | abc | abc | 0 | 3 | tip: 
+  number | 0x3432 | 42 | 4 | 2 | tip: 
+== Buffer match | M:xxABC | budget 512
+limited: false
+skip | xx | xx | 2 | 2 | tip: 
+stage | Match failed: Regex did not match: ^(?<key>[a-z]+)=(?<number>\\d+)$ | ABC |  |  | tip: Preview: Buffer match\nField: stage\nSource: bufferCapture p\nOffset: 4\nWidth: 3\nRaw: ABC\nReason: Regex did not match: ^(?<key>[a-z]+)=(?<number>\\d+)$
+== Blocks | A01HELLO | budget 512
+limited: false
+type | A | A | 0 | 1 | tip: 
+command | 01 | 01 | 1 | 2 | tip: 
+payload | 5 bytes | HELLO | 3 | 5 | tip: 
+  word | HEL | HEL | 3 | 3 | tip: 
+unknown |  |  |  |  | tip: 
+  Error | Missing block: body_{missing} (missing values: missing) |  |  |  | tip: 
+loop |  |  |  |  | tip: 
+  Error | Block cycle detected: loop_block -> loop_block |  |  |  | tip: 
+== Blocks | B02 | budget 512
+limited: false
+type | B | B | 0 | 1 | tip: 
+command | 02 | 02 | 1 | 2 | tip: 
+payload |  |  |  |  | tip: 
+  Error | Missing block: body_B_02 |  |  |  | tip: 
+unknown |  |  |  |  | tip: 
+  Error | Missing block: body_{missing} (missing values: missing) |  |  |  | tip: 
+loop |  |  |  |  | tip: 
+  Error | Block cycle detected: loop_block -> loop_block |  |  |  | tip: 
+== Capture block | ARGS 12,34 | budget 512
+limited: false
+details | 5 chars | 12,34 | 5 | 5 | tip: 
+  left | 12594 | 12 | 0 | 2 | tip: 
+  right | 0x3334 | 34 | 3 | 2 | tip: 
+== Capture block | ARGS nothing | budget 512
+limited: false
+details | Match failed: Regex did not match: ^(?<left>\\d+),(?<right>\\d+)$ | nothing | 5 | 7 | tip: Preview: Capture block\nField: details\nSource: capture args\nOffset: 5\nWidth: 7\nRaw: nothing\nReason: Regex did not match: ^(?<left>\\d+),(?<right>\\d+)$
+== Expressions | E:020102030405 | budget 512
+limited: false
+skip_count | 2 | \u0002 | 2 | 1 | tip: 
+after_skip | 0x3 | \u0003 | 5 | 1 | tip: 
+back | Decode error: Offset is negative. |  |  |  | tip: Preview: Expressions\nField: back\nSource: bufferCapture p\nReason: Offset is negative.
+needs_missing | Skipped: missing nowhere |  |  |  | tip: Preview: Expressions\nField: needs_missing\nSource: bufferCapture p\nOffset: 6\nReason: Missing variable nowhere.
+negative_width | Decode error: Width is negative. |  |  |  | tip: Preview: Expressions\nField: negative_width\nSource: bufferCapture p\nOffset: 4\nReason: Width is negative.
+too_wide | Decode error: Width exceeds remaining buffer (2 bytes). |  |  |  | tip: Preview: Expressions\nField: too_wide\nSource: bufferCapture p\nOffset: 6\nWidth: 64\nReason: Width exceeds remaining buffer (2 bytes).
+past_end | Decode error: Offset exceeds buffer size. |  |  |  | tip: Preview: Expressions\nField: past_end\nSource: bufferCapture p\nOffset: 70\nReason: Offset exceeds buffer size.
+== Base64 | B:08AQIDBGhp | budget 512
+limited: false
+size | 8 | 08 | 2 | 2 | tip: 
+value | 6 bytes | AQIDBGhp | 4 | 8 | tip: 
+  low | 513 | \u0001\u0002 | 4 | 2 | tip: 
+  text | \u0003\u0004hi | \u0003\u0004hi | 6 | 4 | tip: 
+== Base64 | B:04!!!! | budget 512
+limited: false
+size | 4 | 04 | 2 | 2 | tip: 
+value | Decode error: Failed to decode base64 data. | !!!! | 4 | 4 | tip: Preview: Base64\nField: value\nSource: bufferCapture p\nOffset: 4\nWidth: 4\nRaw: !!!!\nReason: Failed to decode base64 data.
+== Offset carrier | O:01020304 | budget 512
+limited: false
+rest | 0x304 | \u0003\u0004 | 4 | 2 | tip: 
+== Offset carrier | O:01 | budget 512
+error: Decode error: preview offset exceeds buffer size.
+== Many | abcdef | budget 512
+limited: false
+f1 | a | a | 0 | 1 | tip: 
+f2 | b | b | 1 | 1 | tip: 
+group | 4 bytes | cdef | 2 | 4 | tip: 
+  g1 | c | c | 2 | 1 | tip: 
+  g2 | d | d | 3 | 1 | tip: 
+f3 | Decode error: Width exceeds remaining buffer (0 bytes). |  |  |  | tip: Preview: Many\nField: f3\nSource: bufferCapture p\nOffset: 6\nWidth: 1\nReason: Width exceeds remaining buffer (0 bytes).
+== Many | abcdef | budget 3
+limited: true
+f1 | a | a | 0 | 1 | tip: 
+f2 | b | b | 1 | 1 | tip: 
+group | 4 bytes | cdef | 2 | 4 | tip: 
+== Many | abcdef | budget 0
+limited: true

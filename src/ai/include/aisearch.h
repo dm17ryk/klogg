@@ -20,6 +20,7 @@ namespace cilogg::ai {
 namespace kind {
 inline const QString Ask = QStringLiteral( "ask" );
 inline const QString Search = QStringLiteral( "search" );
+inline const QString Similar = QStringLiteral( "similar" ); // #351
 } // namespace kind
 
 struct SearchProposal {

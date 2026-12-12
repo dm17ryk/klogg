@@ -26,6 +26,7 @@
 
 #include "aifakeprovider.h"
 #include "aihttpprovider.h"
+#include "aiservice.h"
 #include "aisettings.h"
 #include "aisettingswidget.h"
 
@@ -1157,6 +1158,61 @@ TEST_CASE( "ai key write failing after the preferences closed is still reported"
     }
     CHECK( reported( { QStringLiteral( "access denied" ), false } )
                .contains( QStringLiteral( "was not removed" ) ) );
+}
+
+TEST_CASE( "ai settings page stores the key of a separate embeddings address", "[ai][ui]" )
+{
+    auto keys = std::make_shared<MemoryAiKeyStore>();
+    // apply() saves the settings; the shared test configuration keeps AI off for other tests.
+    auto& configuration = AiConfiguration::isInitialized() ? AiConfiguration::get()
+                                                           : AiConfiguration::getSynced();
+    struct Restore {
+        AiConfiguration& configuration;
+        ProviderSettings settings;
+        AskSettings ask;
+        ~Restore()
+        {
+            configuration.setSettings( settings );
+            configuration.setAskSettings( ask );
+            configuration.save();
+            AiService::instance().reloadSettings();
+        }
+    } restore{ configuration, configuration.settings(), configuration.askSettings() };
+    const auto stored = [ &keys ]( const QString& slot ) {
+        QByteArray value;
+        keys->read( slot, [ &value ]( auto key, auto ) { value = key.value_or( QByteArray{} ); } );
+        return value;
+    };
+
+    AiSettingsWidget page( nullptr, keys );
+    auto settings = localSettings( QStringLiteral( "http://127.0.0.1:8000" ), Protocol::OpenAi );
+    settings.embeddingModel = QStringLiteral( "nomic-embed-text" );
+    page.load( settings );
+    auto* embeddingKey = page.findChild<QLineEdit*>( QStringLiteral( "aiEmbeddingKeyEdit" ) );
+    auto* embeddingUrl = page.findChild<QLineEdit*>( QStringLiteral( "aiEmbeddingUrlEdit" ) );
+    REQUIRE( embeddingKey );
+    REQUIRE( embeddingUrl );
+    // On the local endpoint's server the local key applies: no second key to enter.
+    CHECK_FALSE( embeddingKey->isEnabled() );
+
+    embeddingUrl->setText( QStringLiteral( "http://127.0.0.1:9000" ) );
+    REQUIRE( embeddingKey->isEnabled() );
+    embeddingKey->setText( QStringLiteral( "embed-secret" ) );
+    page.findChild<QLineEdit*>( QStringLiteral( "aiLocalKeyEdit" ) )
+        ->setText( QStringLiteral( "local-secret" ) );
+    page.apply();
+    const auto current = page.current();
+    CHECK( AiKeyStore::embeddingSlotFor( current )
+           == QStringLiteral( "local http://127.0.0.1:9000" ) );
+    CHECK( stored( AiKeyStore::embeddingSlotFor( current ) ) == "embed-secret" );
+    CHECK( stored( AiKeyStore::slotFor( current, ProviderKind::LocalEndpoint ) )
+           == "local-secret" );
+    CHECK( embeddingKey->text().isEmpty() );
+
+    // A key typed for one embeddings address is not kept for another.
+    embeddingKey->setText( QStringLiteral( "typed" ) );
+    embeddingUrl->setText( QStringLiteral( "http://127.0.0.1:9100" ) );
+    CHECK( embeddingKey->text().isEmpty() );
 }
 
 TEST_CASE( "ai settings page keeps keys with their address", "[ai][ui]" )

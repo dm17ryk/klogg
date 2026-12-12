@@ -6,19 +6,26 @@ can be checked: redaction happens before anything is sent.
 
 #311 local setup help: both transports report the same detection, which finds that server (the
 configured address) with its model, and its probes send no log data.
+
+#351 similar lines: the same server answers /v1/embeddings with bag-of-words vectors; both
+transports build and read the same index, and only redacted texts reach the endpoint.
 """
 
 import json
 import logging
+import math
+import re
 import threading
 import time
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from workbench_contracts import ParityError, compare_json
 
 LOG = logging.getLogger("workbench.ai")
 OPERATIONS = ("open_file", "close_tab", "get_info", "ai_ask", "ai_history", "ai_cancel",
-              "ai_detect_local", "ai_search")
+              "ai_detect_local", "ai_search", "ai_index", "ai_similar")
+EMBEDDING_DIMENSION = 64
 ANSWER = "The connection to the server failed at [L2]; the next line [L3] is a retry."
 # #340: the answer to a search request is a proposal, as a model would write it.
 SEARCH_ANSWER = ('Here it is:\n```json\n{"pattern": "connect .* failed", "regex": true, '
@@ -30,6 +37,19 @@ class _Endpoint:
     server = None
     requests = []
     probes = []  # requests other than a chat completion (the local setup detection)
+    embeddings = []  # bodies of /v1/embeddings requests
+
+
+def _bag_of_words(text):
+    """A deterministic embedding: each word adds 1 to a hashed dimension, normalised."""
+    vector = [0.0] * EMBEDDING_DIMENSION
+    for word in re.findall(r"[a-z]+", text.lower()):
+        vector[zlib.crc32(word.encode("ascii")) % EMBEDDING_DIMENSION] += 1.0
+    norm = math.sqrt(sum(value * value for value in vector))
+    if norm == 0:
+        vector[0] = 1.0
+        return vector
+    return [value / norm for value in vector]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -52,6 +72,16 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802 - http.server API
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path == "/v1/embeddings":
+            _Endpoint.embeddings.append(body)
+            inputs = body.get("input", [])
+            self._reply(200, {
+                "object": "list", "model": body.get("model", ""),
+                "data": [{"object": "embedding", "index": i, "embedding": _bag_of_words(text)}
+                         for i, text in enumerate(inputs)],
+                "usage": {"prompt_tokens": len(inputs), "total_tokens": len(inputs)},
+            })
+            return
         if self.path != "/v1/chat/completions":
             _Endpoint.probes.append({"method": "POST", "path": self.path, "body": body})
             self._reply(404, {"error": "not found"})
@@ -83,6 +113,7 @@ def install_ai_endpoint(payload):
             "[ai]\nprovider=local\n"
             f"localBaseUrl=http://127.0.0.1:{port}/v1\n"
             "localProtocol=openai\nlocalModel=fake-model\nprivateMode=true\n"
+            "embeddingModel=fake-embed\n"
         )
     LOG.info("ai_endpoint_started port=%d", port)
 
@@ -182,11 +213,13 @@ def exercise_ai(cli, command, catalog, artifacts):
             if refused.get("reason") != "not_running":
                 raise ParityError(f"ai_cancel_refusal: {transport} {refused}")
         proposal = _exercise_search(cli, command, tab)
+        similar = _exercise_similar(cli, command, tab)
         detected = _exercise_detect_local(cli, command)
         return {"id": "ai-ask", "passed": True, "citedLines": entry["citedLines"],
                 "sentLines": through_cli["sentLines"], "bytes": through_cli["bytes"],
                 "detectedServers": len(detected["servers"]),
-                "searchMatches": proposal["sampleMatches"]}
+                "searchMatches": proposal["sampleMatches"],
+                "similarTexts": similar["texts"]}
     finally:
         command("close_tab", {"tab_id": tab})
 
@@ -238,6 +271,74 @@ def _exercise_search(cli, command, tab):
     if SECRET_IP in user or "Find: failed connections" not in user:
         raise ParityError("ai_search_request")
     return proposal
+
+
+def _wait_similar(cli, entry_id):
+    deadline = time.monotonic() + 30
+    while True:
+        entry = cli("ai_history", "--analysis-json", json.dumps({"id": entry_id}))["entry"]
+        if entry["state"] != "running":
+            return entry
+        if time.monotonic() > deadline:
+            raise ParityError("ai_similar_timeout")
+        time.sleep(0.05)
+
+
+def _exercise_similar(cli, command, tab):
+    """#351: the index of the tab's file is built through one transport and read through both;
+    a text and a line query find the failed connection first; only redacted texts are sent."""
+    status = cli("ai_index", "--tab-id", tab)
+    if not status["enabled"] or status["state"] not in ("none", "ready", "stale"):
+        raise ParityError(f"ai_index_status: {status}")
+    refused = command("ai_similar", {"analysis_json": {"text": "connect failed"}, "tab_id": tab},
+                      success=False)
+    if status["state"] == "none" and refused.get("reason") != "index_missing":
+        raise ParityError(f"ai_similar_without_index: {refused}")
+
+    started = command("ai_index", {"analysis_json": {"action": "build"}, "tab_id": tab})
+    if started["state"] not in ("building", "ready"):
+        raise ParityError(f"ai_index_build: {started}")
+    deadline = time.monotonic() + 30
+    while True:
+        status = cli("ai_index", "--analysis-json", json.dumps({"action": "status"}),
+                     "--tab-id", tab)
+        if status["state"] != "building":
+            break
+        if time.monotonic() > deadline:
+            raise ParityError("ai_index_timeout")
+        time.sleep(0.05)
+    if status["state"] != "ready":
+        raise ParityError(f"ai_index_failed: {status}")
+    compare_json(status, command("ai_index", {"tab_id": tab}), "$.index_status")
+    compare_json(3, status["totalLines"], "$.index.totalLines")
+    compare_json("fake-embed", status["indexModel"], "$.index.model")
+    for body in _Endpoint.embeddings:
+        compare_json("fake-embed", body["model"], "$.embeddings.model")
+        if any(SECRET_IP in text or "hunter2" in text for text in body["input"]):
+            raise ParityError("ai_embeddings_not_redacted")
+
+    by_text = cli("ai_similar", "--analysis-json", json.dumps({"text": "connect failed",
+                                                               "limit": 2}),
+                  "--tab-id", tab)
+    entry = _wait_similar(cli, by_text["id"])
+    if entry["state"] != "completed" or entry["kind"] != "similar":
+        raise ParityError(f"ai_similar_failed: {entry.get('error')}")
+    compare_json(entry, command("ai_history", {"analysis_json": {"id": by_text["id"]}})["entry"],
+                 "$.similar_history")
+    hits = entry["similar"]["hits"]
+    if len(hits) != 2 or hits[0]["lines"] != [2]:
+        raise ParityError(f"ai_similar_text_hits: {hits}")
+
+    by_line = command("ai_similar", {"analysis_json": {"line": 2}, "tab_id": tab})
+    entry = _wait_similar(cli, by_line["id"])
+    hits = entry["similar"]["hits"]
+    if entry["state"] != "completed" or not hits or hits[0]["lines"] != [2] \
+            or hits[0]["score"] < 0.99:
+        raise ParityError(f"ai_similar_line_hits: {entry}")
+    compare_json("line 2", entry["similar"]["origin"], "$.similar.origin")
+    if SECRET_IP in entry["question"]:
+        raise ParityError("ai_similar_query_not_redacted")
+    return status
 
 
 def _exercise_detect_local(cli, command):

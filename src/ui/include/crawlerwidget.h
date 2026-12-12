@@ -212,6 +212,7 @@ Q_SIGNALS:
     void analysisSourceClosing( const LogData* source );
     void openRegexLabRequested();
     void askAiRequested();
+    void similarLinesRequested();
     // Sent to signal the client load has progressed,
     // passing the completion percentage.
     void loadingProgressed( int progress );

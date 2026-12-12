@@ -3,3 +3,6 @@
 
 # Keep source-pin byte hashes identical in fresh Windows and Unix checkouts.
 3rdparty/libvterm/** text eol=lf
+
+# Golden text files are compared byte for byte, so their line endings must not change.
+tests/unit/golden/*.txt text eol=lf
