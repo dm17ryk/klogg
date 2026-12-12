@@ -9,8 +9,8 @@
 #include <limits>
 
 namespace cilogg::logformat {
-namespace {
-FormatCommandResult fail( const QString& reason, const QString& fieldId = {}, const QString& message = {} )
+FormatCommandResult formatCommandFailure( const QString& reason, const QString& fieldId,
+                                          const QString& message )
 {
     QVariantMap payload{ { QStringLiteral( "reason" ), reason } };
     if ( !fieldId.isEmpty() )
@@ -18,6 +18,31 @@ FormatCommandResult fail( const QString& reason, const QString& fieldId = {}, co
     if ( !message.isEmpty() )
         payload.insert( QStringLiteral( "message" ), message );
     return { false, payload };
+}
+
+std::optional<quint64> parseRevisionArgument( const QVariant& value )
+{
+    if ( value.userType() != QMetaType::QString )
+        return std::nullopt;
+    const auto text = value.toString();
+    if ( text.isEmpty() || text.size() > 20 || text.at( 0 ) == QLatin1Char( '0' ) )
+        return std::nullopt;
+    quint64 revision = 0;
+    for ( const auto unit : text ) {
+        if ( unit < QLatin1Char( '0' ) || unit > QLatin1Char( '9' ) )
+            return std::nullopt;
+        const auto digit = static_cast<quint64>( unit.unicode() - '0' );
+        if ( revision > ( std::numeric_limits<quint64>::max() - digit ) / 10 )
+            return std::nullopt;
+        revision = revision * 10 + digit;
+    }
+    return revision;
+}
+
+namespace {
+FormatCommandResult fail( const QString& reason, const QString& fieldId = {}, const QString& message = {} )
+{
+    return formatCommandFailure( reason, fieldId, message );
 }
 FormatCommandResult fail( const DataError& error )
 {
@@ -48,24 +73,9 @@ std::optional<FormatCommandResult> unknownArgument( const QVariantMap& arguments
     return std::nullopt;
 }
 
-// A positive revision as a canonical decimal string, as the profile codec writes it.
 std::optional<quint64> revisionArgument( const QVariant& value )
 {
-    if ( value.userType() != QMetaType::QString )
-        return std::nullopt;
-    const auto text = value.toString();
-    if ( text.isEmpty() || text.size() > 20 || text.at( 0 ) == QLatin1Char( '0' ) )
-        return std::nullopt;
-    quint64 revision = 0;
-    for ( const auto unit : text ) {
-        if ( unit < QLatin1Char( '0' ) || unit > QLatin1Char( '9' ) )
-            return std::nullopt;
-        const auto digit = static_cast<quint64>( unit.unicode() - '0' );
-        if ( revision > ( std::numeric_limits<quint64>::max() - digit ) / 10 )
-            return std::nullopt;
-        revision = revision * 10 + digit;
-    }
-    return revision;
+    return parseRevisionArgument( value );
 }
 
 QVariantMap profileMap( const LogFormatDefinition& definition )

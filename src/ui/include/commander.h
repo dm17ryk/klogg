@@ -82,6 +82,10 @@ enum class CommanderAction {
     GetFormat,
     ValidateFormat,
     PutFormat,
+    // F02b2: detection on one tab and the tab's chosen profile.
+    DetectFormat,
+    SetSourceFormat,
+    GetSourceFormat,
     CancelAnalysisJob,
     ReleaseAnalysisJob,
     SetAutoResponsesEnabled,

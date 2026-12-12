@@ -25,6 +25,12 @@ using PersistFormats = std::function<cilogg::DataStatus()>;
 
 bool isFormatOperation( const QString& operation );
 
+// Shared by every format command (sourceformat.h too): a failed result, and a revision argument
+// (a positive canonical decimal string, as the profile codec writes revisions).
+FormatCommandResult formatCommandFailure( const QString& reason, const QString& fieldId = {},
+                                          const QString& message = {} );
+std::optional<quint64> parseRevisionArgument( const QVariant& value );
+
 // list_formats  {}                                    -> {"formats": [summary...]}
 // get_format    {id, revision?}                       -> {"format": profile}
 // validate_format {format}                            -> {"valid", "format"?, "error"?, "samples"}

@@ -67,6 +67,12 @@ class PythonCommandRouteTests(unittest.TestCase):
                 self.assertEqual(
                     _commander_request(action, {"analysis_json": {"id": "x"}}),
                     {"analysisArguments": {"id": "x"}})
+        # F02b2: the tab-bound format commands take analysis JSON and a source.
+        for action in ("detect_format", "set_source_format", "get_source_format"):
+            with self.subTest(action=action):
+                self.assertEqual(
+                    _commander_request(action, {"analysis_json": {"id": "x"}, "source": "tab:t2"}),
+                    {"analysisArguments": {"id": "x"}, "source": "tab:t2"})
         self.assertEqual(
             _commander_request("run_script", {"script_file": "s.py", "source": "tab:t2"}),
             {"scriptFilePath": os.path.abspath("s.py"), "source": "tab:t2"})

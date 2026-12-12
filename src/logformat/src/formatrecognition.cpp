@@ -134,6 +134,8 @@ QString sampleStopName( SampleStop stop )
         return QStringLiteral( "max_lines" );
     case SampleStop::MaxDecodedBytes:
         return QStringLiteral( "max_decoded_bytes" );
+    case SampleStop::MaxReadBytes:
+        return QStringLiteral( "max_read_bytes" );
     }
     return {};
 }

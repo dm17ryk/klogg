@@ -40,7 +40,9 @@ enum class DetectionOutcome {
 };
 QString detectionOutcomeName( DetectionOutcome outcome );
 
-enum class SampleStop { None, MaxLines, MaxDecodedBytes };
+// MaxReadBytes is set only by a source reader (detect_format): the next line is longer than one
+// bounded read, whatever the decoded budget. recognize() itself never reports it.
+enum class SampleStop { None, MaxLines, MaxDecodedBytes, MaxReadBytes };
 QString sampleStopName( SampleStop stop );
 
 struct SampleCoverage {

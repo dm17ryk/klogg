@@ -393,6 +393,8 @@ class MainWindow : public QMainWindow,
     void updateAiAvailability();
     CommanderResult commanderAi( const CommanderRequest& request );
     CommanderResult commanderFormats( const CommanderRequest& request );
+    // F02b2: detect_format, set_source_format and get_source_format on one tab.
+    CommanderResult commanderSourceFormat( const CommanderRequest& request );
     // Semantic search with local embeddings (#351), mainwindowaiembed.cpp.
     CommanderResult commanderAiIndex( const CommanderRequest& request );
     CommanderResult commanderAiSimilar( const CommanderRequest& request );

@@ -499,6 +499,16 @@ private:
             "  put_format [--analysis-json <json> | --json-file <request.json>]  (format, "
             "expectedRevision? to update; a new revision is stored, a stale one is "
             "revision_conflict)\n"
+            "  detect_format [--analysis-json <json> | --json-file <request.json>] [--source <s> | "
+            "--tab-id <id>]\n"
+            "    Judges a bounded sample of one tab against the profiles (maxLines?, "
+            "maxDecodedBytes?, minMatchBasisPoints?, minWinnerMarginBasisPoints?, firstLine?) and "
+            "reports candidates, coverage and the outcome. It never changes the tab's format.\n"
+            "  set_source_format [--analysis-json <json> | --json-file <request.json>] [--source "
+            "<s> | --tab-id <id>]  (id, revision? to choose a profile for the tab; clear: true to "
+            "remove the choice)\n"
+            "  get_source_format [--source <s> | --tab-id <id>]  (the tab's chosen profile, or "
+            "null)\n"
             "  start_comm [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  play_comm  [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "  pause_comm [--tab-id <id> | --window-index <n> --tab-index <n>] [--wait "
@@ -2471,16 +2481,23 @@ private:
         case CommanderAction::ValidateFormat:
         case CommanderAction::PutFormat:
         case CommanderAction::AiIndex:
-        case CommanderAction::AiSimilar: {
+        case CommanderAction::AiSimilar:
+        case CommanderAction::DetectFormat:
+        case CommanderAction::SetSourceFormat:
+        case CommanderAction::GetSourceFormat: {
             // ai_history and list_formats take no JSON for the whole list, ai_detect_local none for
-            // a first run, ai_index none for the status (of the selected tab).
+            // a first run, ai_index none for the status (of the selected tab), detect_format none
+            // for the default bounds and get_source_format none.
             const bool noJson = !parser.isSet( "analysis-json" ) && !parser.isSet( jsonFileOption );
             if ( noJson
                  && ( *action == CommanderAction::AiHistory || *action == CommanderAction::AiDetectLocal
                       || *action == CommanderAction::ListFormats ) ) {
                 break;
             }
-            if ( noJson && *action == CommanderAction::AiIndex ) {
+            if ( noJson
+                 && ( *action == CommanderAction::AiIndex || *action == CommanderAction::DetectFormat
+                      || *action == CommanderAction::GetSourceFormat ) ) {
+                // The tab selector still applies (these name a tab).
                 if ( !validateTabSelector( commanderActionToString( *action ), false, true ) )
                     return result;
                 break;
