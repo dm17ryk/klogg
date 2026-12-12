@@ -73,6 +73,8 @@ public:
     static QString serviceName( const QString& slot );
     // The key slot of a provider kind: the kind and the origin of its address in `settings`.
     static QString slotFor( const ProviderSettings& settings, ProviderKind kind );
+    // The key slot of the embeddings endpoint (#351): the local slot of its address.
+    static QString embeddingSlotFor( const ProviderSettings& settings );
 };
 
 class MemoryAiKeyStore final : public AiKeyStore {
@@ -121,5 +123,8 @@ QString urlWithoutUserInfo( const QString& text );
 // Builds the provider the settings describe, or returns nullptr with the reason.
 std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, const QByteArray& key,
                                           QString* error );
+// Builds the embeddings provider (#351) of the settings, or returns nullptr with the reason.
+std::unique_ptr<AiProvider> makeEmbeddingProvider( const ProviderSettings& settings,
+                                                   const QByteArray& key, QString* error );
 
 } // namespace cilogg::ai

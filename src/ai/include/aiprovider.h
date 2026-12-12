@@ -57,6 +57,12 @@ struct ProviderSettings {
     bool localTools = false;  // the engine supports tool calling
     bool localDecide = false; // the engine serves /v1/systemone (colibri)
 
+    // Semantic search (#351): the embedding model (empty: the feature is off) and its endpoint, an
+    // OpenAI-compatible /v1/embeddings (empty: the local endpoint address). It uses the key slot
+    // of its address, and private mode applies to it as to every provider.
+    QString embeddingModel;
+    QString embeddingBaseUrl;
+
     int timeoutSeconds = DefaultTimeoutSeconds;
     int maxOutputTokens = DefaultMaxOutputTokens;
 
@@ -88,6 +94,13 @@ struct Validation {
     QString error;
 };
 Validation validate( const ProviderSettings& settings );
+
+// The embeddings endpoint (#351): OpenAI protocol, the embedding model, the embedding address or
+// else the local endpoint address. Fails when the provider is Off, no embedding model is set, or
+// private mode refuses the address.
+Validation validateEmbeddings( const ProviderSettings& settings );
+// The address validateEmbeddings() uses, as typed (trimmed).
+QString embeddingAddress( const ProviderSettings& settings );
 
 // True for localhost, 127.0.0.0/8 and ::1. Names are never resolved: a host name other than
 // "localhost" is not loopback.
@@ -153,8 +166,22 @@ struct DecideResult {
     std::vector<DecideAnswer> answers;
 };
 
+// Embeddings (#351): one vector per input, in input order.
+struct EmbedRequest {
+    QStringList inputs;
+};
+
+struct EmbedResult {
+    bool ok = false;
+    QString error;
+    QString model;
+    std::vector<std::vector<float>> vectors;
+    int inputTokens = -1;
+};
+
 using ChatDone = std::function<void( const ChatResult& )>;
 using DecideDone = std::function<void( const DecideResult& )>;
+using EmbedDone = std::function<void( const EmbedResult& )>;
 // Cancels a running call; its callback then reports the error "Cancelled.". Safe to call after the
 // call finished.
 using Cancel = std::function<void()>;
@@ -174,6 +201,10 @@ public:
 
     // Native when capabilities().decide, else a prompt asking for JSON through chat().
     virtual Cancel decide( const DecideRequest& request, DecideDone done );
+
+    // Embeddings (#351). The default answers, on the next event loop turn, that the provider has
+    // none.
+    virtual Cancel embed( const EmbedRequest& request, EmbedDone done );
 
 protected:
     Cancel decideByPrompt( const DecideRequest& request, DecideDone done );

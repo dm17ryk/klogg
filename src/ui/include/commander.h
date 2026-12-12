@@ -136,6 +136,9 @@ enum class CommanderAction {
     // sign-in itself needs the browser and the CILogg window. No command returns the token.
     GetGitHubAccount,
     GitHubAccountSignOut,
+    // Semantic search with local embeddings (#351).
+    AiIndex,
+    AiSimilar,
 };
 
 enum class CommanderResultCode {

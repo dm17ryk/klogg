@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QTimer>
 
 #include <algorithm>
 
@@ -54,6 +55,7 @@ bool ProviderSettings::operator==( const ProviderSettings& other ) const
            && cloudModel == other.cloudModel && localBaseUrl == other.localBaseUrl
            && localProtocol == other.localProtocol && localModel == other.localModel
            && localTools == other.localTools && localDecide == other.localDecide
+           && embeddingModel == other.embeddingModel && embeddingBaseUrl == other.embeddingBaseUrl
            && timeoutSeconds == other.timeoutSeconds && maxOutputTokens == other.maxOutputTokens
            && privateMode == other.privateMode;
 }
@@ -147,6 +149,55 @@ Validation validate( const ProviderSettings& settings )
     }
     result.endpoint = endpoint;
     return result;
+}
+
+QString embeddingAddress( const ProviderSettings& settings )
+{
+    const auto own = settings.embeddingBaseUrl.trimmed();
+    return own.isEmpty() ? settings.localBaseUrl.trimmed() : own;
+}
+
+Validation validateEmbeddings( const ProviderSettings& settings )
+{
+    Validation result;
+    if ( settings.kind == ProviderKind::Off ) {
+        result.error = QStringLiteral( "No AI provider is configured." );
+        return result;
+    }
+    ResolvedEndpoint endpoint;
+    endpoint.model = settings.embeddingModel.trimmed();
+    if ( endpoint.model.isEmpty() ) {
+        result.error = QStringLiteral( "No embedding model is set (Preferences > AI)." );
+        return result;
+    }
+    const auto url = QUrl( embeddingAddress( settings ) );
+    if ( const auto error = checkUrl( url ) ) {
+        result.error = QStringLiteral( "Embeddings address: %1" ).arg( *error );
+        return result;
+    }
+    endpoint.baseUrl = normalizedBaseUrl( url );
+    endpoint.loopback = isLoopbackUrl( endpoint.baseUrl );
+    endpoint.protocol = Protocol::OpenAi;
+    if ( settings.privateMode && !endpoint.loopback ) {
+        result.error = QStringLiteral( "Private mode is on: the embeddings address must be a "
+                                       "loopback address (localhost, 127.0.0.1, ::1)." );
+        return result;
+    }
+    result.endpoint = endpoint;
+    return result;
+}
+
+Cancel AiProvider::embed( const EmbedRequest& /*request*/, EmbedDone done )
+{
+    auto alive = std::make_shared<bool>( true );
+    QTimer::singleShot( 0, [ alive, done ] {
+        if ( *alive ) {
+            EmbedResult result;
+            result.error = QStringLiteral( "This provider does not compute embeddings." );
+            done( result );
+        }
+    } );
+    return [ alive ] { *alive = false; };
 }
 
 // --- decide() through a prompt ---------------------------------------------------------------

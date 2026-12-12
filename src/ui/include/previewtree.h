@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "decoderresult.h"
 #include "previewconfig.h"
 #include <QByteArray>
-class QTreeWidgetItem;
+#include <QStringList>
 struct PreviewPreparedBuffer {
     bool ok = false;
     QByteArray bytes;
@@ -31,8 +32,13 @@ struct PreviewTreeBudget {
         return true;
     }
 };
-// Caller owns the returned data tree. No widget or GUI application is created.
-QTreeWidgetItem* createLegacyPreviewTree( const QString& rawLine,
-                                          const PreviewDefinition& definition,
-                                          const QMap<QString, PreviewFieldSpec>& blocks,
-                                          QString* error, PreviewTreeBudget* budget = nullptr );
+// MD03c1: decodes one line with a legacy JSON preview definition, without any widget or GUI
+// application. A line the definition cannot prepare (no match, bad carrier, bad initial offset)
+// gives a Failed result with its reason and error text; a result cut off at the budget is
+// Truncated. Offsets count from the start of the preview buffer (legacy_preview_buffer).
+cilogg::logformat::DecodedMessage
+decodeLegacyPreview( const QString& rawLine, const PreviewDefinition& definition,
+                     const QMap<QString, PreviewFieldSpec>& blocks,
+                     PreviewTreeBudget* budget = nullptr );
+// The five legacy preview columns of one field: field, value, raw, offset, width.
+QStringList legacyPreviewColumns( const cilogg::logformat::DecodedField& field );

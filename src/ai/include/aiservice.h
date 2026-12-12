@@ -57,6 +57,18 @@ public:
 
     AiHistory& history();
 
+    // Embeddings (#351): their own endpoint and model, built like the chat provider (same key
+    // handling); enabled when AI is on and an embedding model is set, or with an override.
+    bool embeddingsEnabled() const;
+    QString embeddingModel() const;
+    // Where embeddings go ("local|<url>|<model>", or empty when off).
+    QString embeddingDestination() const;
+    // Tests: embed with this provider as `model` (nullptr restores the configuration).
+    void setEmbeddingProviderOverride( std::shared_ptr<AiProvider> provider,
+                                       const QString& model = QStringLiteral( "fake-embed" ) );
+    using ProviderDone = std::function<void( std::shared_ptr<AiProvider> provider, QString error )>;
+    void withEmbeddingProvider( ProviderDone done );
+
     // Local setup help (#311): what a detection found. It runs only when asked, also while AI is
     // off (it is how a local provider gets set up), and only one runs at a time.
     struct LocalSetup {
@@ -96,8 +108,7 @@ Q_SIGNALS:
 
 private:
     AiService();
-    using ProviderDone = std::function<void( std::shared_ptr<AiProvider> provider, QString error )>;
-    void withProvider( ProviderDone done );
+    void withProvider( ProviderDone done, bool embeddings = false );
     QString start( const AskPreview& preview, const QString& kind, QString* error );
     void finish( const QString& id, const ChatResult& result );
     // A search proposal's check, done off the GUI thread, is stored.
@@ -111,11 +122,14 @@ private:
 
     std::shared_ptr<AiProvider> override_;
     std::shared_ptr<AiProvider> cached_;
+    std::shared_ptr<AiProvider> embeddingOverride_;
+    QString embeddingOverrideModel_;
+    std::shared_ptr<AiProvider> embeddingCached_;
     std::shared_ptr<AiKeyStore> keys_;
     QMap<QString, Cancel> running_;
     quint64 generation_ = 0;
     int pendingKeyWrites_ = 0;
-    std::vector<ProviderDone> heldForKeys_;
+    std::vector<std::pair<bool, ProviderDone>> heldForKeys_; // embeddings?, callback
     QMap<QString, QString> failedKeySlots_; // slot -> store error
 
     std::vector<DetectTarget> localDetectTargets( const QString& localEndpoint ) const;

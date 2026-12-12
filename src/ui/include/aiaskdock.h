@@ -20,6 +20,9 @@ class QTextBrowser;
 // the same thing.
 // "Find lines" mode (#340) sends the same preview through ai_search: the model proposes a search,
 // shown with its check on the sent lines; it runs only through "Open in Regex Lab" or "Search".
+// "Similar lines" mode (#351) shows the vector index of the current tab's file (build, cancel,
+// progress) and finds the lines closest in meaning to a text or a line, through ai_index and
+// ai_similar; the hits link to their lines.
 class AiAskDock : public QDockWidget {
     Q_OBJECT
 public:
@@ -35,6 +38,9 @@ public:
 
     // Shows the dock for the given scope (e.g. "selection" from the context menu) and previews it.
     void prepare( const QString& scope );
+    // Shows the dock in "Similar lines" mode and looks for lines similar to `line` (1-based) of the
+    // current tab; 0 only shows the mode and the index state.
+    void prepareSimilar( quint64 line );
     void refreshPreview();
     void refreshHistory();
     void showEntry( const QString& id );
@@ -50,6 +56,10 @@ private:
     void send();
     void cancel();
     void modeChanged();
+    bool similarMode() const;
+    void refreshIndex();
+    void indexCommand( const QString& action );
+    void findSimilar( const QVariantMap& arguments );
     CommanderAction askAction() const;
     void entryChanged( const QString& id );
     CommanderRequest request( CommanderAction action, const QVariantMap& arguments ) const;
@@ -70,6 +80,11 @@ private:
     QPushButton* cancelButton_ = nullptr;
     QPushButton* openLabButton_ = nullptr;
     QPushButton* runSearchButton_ = nullptr;
+    QWidget* indexRow_ = nullptr;
+    QLabel* scopeLabel_ = nullptr;
+    QPushButton* buildIndexButton_ = nullptr;
+    QPushButton* cancelIndexButton_ = nullptr;
+    QPushButton* deleteIndexButton_ = nullptr;
     QTextBrowser* answer_ = nullptr;
     QListWidget* history_ = nullptr;
 
@@ -79,4 +94,5 @@ private:
     QString shownTabId_;
     QVariantMap shownProposal_; // a valid proposal of the shown search entry, else empty
     bool previewSendable_ = false;
+    QString indexState_; // of the previewed tab's file, in "Similar lines" mode
 };

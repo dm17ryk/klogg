@@ -120,6 +120,9 @@ void AiConfiguration::saveToStorage( QSettings& settings ) const
     settings.setValue( QStringLiteral( "localModel" ), settings_.localModel );
     settings.setValue( QStringLiteral( "localTools" ), settings_.localTools );
     settings.setValue( QStringLiteral( "localDecide" ), settings_.localDecide );
+    settings.setValue( QStringLiteral( "embeddingModel" ), settings_.embeddingModel );
+    settings.setValue( QStringLiteral( "embeddingBaseUrl" ),
+                       urlWithoutUserInfo( settings_.embeddingBaseUrl ) );
     settings.setValue( QStringLiteral( "timeoutSeconds" ), settings_.timeoutSeconds );
     settings.setValue( QStringLiteral( "maxOutputTokens" ), settings_.maxOutputTokens );
     settings.setValue( QStringLiteral( "privateMode" ), settings_.privateMode );
@@ -169,6 +172,11 @@ void AiConfiguration::retrieveFromStorage( QSettings& settings )
         = settings.value( QStringLiteral( "localTools" ), defaults.localTools ).toBool();
     loaded.localDecide
         = settings.value( QStringLiteral( "localDecide" ), defaults.localDecide ).toBool();
+    loaded.embeddingModel
+        = settings.value( QStringLiteral( "embeddingModel" ), defaults.embeddingModel ).toString();
+    loaded.embeddingBaseUrl
+        = settings.value( QStringLiteral( "embeddingBaseUrl" ), defaults.embeddingBaseUrl )
+              .toString();
     loaded.timeoutSeconds = std::clamp(
         settings.value( QStringLiteral( "timeoutSeconds" ), defaults.timeoutSeconds ).toInt(),
         ProviderSettings::MinTimeoutSeconds, ProviderSettings::MaxTimeoutSeconds );
@@ -474,6 +482,29 @@ std::unique_ptr<AiProvider> makeProvider( const ProviderSettings& settings, cons
     if ( validation.endpoint->cloud && key.isEmpty() ) {
         if ( error ) {
             *error = QStringLiteral( "Enter the Anthropic API key." );
+        }
+        return nullptr;
+    }
+    return std::make_unique<HttpAiProvider>( *validation.endpoint, key, settings.timeoutSeconds,
+                                             settings.maxOutputTokens );
+}
+
+QString AiKeyStore::embeddingSlotFor( const ProviderSettings& settings )
+{
+    // The local slot of the embeddings address: the same key as the local endpoint when both are
+    // the same server.
+    auto local = settings;
+    local.localBaseUrl = embeddingAddress( settings );
+    return slotFor( local, ProviderKind::LocalEndpoint );
+}
+
+std::unique_ptr<AiProvider> makeEmbeddingProvider( const ProviderSettings& settings,
+                                                   const QByteArray& key, QString* error )
+{
+    const auto validation = validateEmbeddings( settings );
+    if ( !validation.endpoint ) {
+        if ( error ) {
+            *error = validation.error;
         }
         return nullptr;
     }

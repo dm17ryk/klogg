@@ -22,6 +22,9 @@ add_library(
   # F02b2: detection on an open source and the per-source format choice.
   ${CMAKE_CURRENT_SOURCE_DIR}/include/sourceformat.h
   ${CMAKE_CURRENT_SOURCE_DIR}/src/sourceformat.cpp
+  # MD03c1: the decoded-message result contract shared by every decoder backend.
+  ${CMAKE_CURRENT_SOURCE_DIR}/include/decoderresult.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/decoderresult.cpp
 )
 
 target_include_directories(klogg_logformat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
