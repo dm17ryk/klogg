@@ -140,6 +140,37 @@ QVariantMap cellPayload( const terminal::Cell& cell )
              { QStringLiteral( "conceal" ), cell.conceal } };
 }
 
+// UT03a: the named keys of send_terminal_key (Commander validates the same names).
+struct NamedKey {
+    const char* name;
+    terminal::Key key;
+};
+constexpr NamedKey NamedKeys[] = {
+    { "enter", terminal::Key::Enter }, { "backspace", terminal::Key::Backspace },
+    { "tab", terminal::Key::Tab },     { "escape", terminal::Key::Escape },
+    { "up", terminal::Key::Up },       { "down", terminal::Key::Down },
+    { "left", terminal::Key::Left },   { "right", terminal::Key::Right },
+    { "home", terminal::Key::Home },   { "end", terminal::Key::End },
+    { "delete", terminal::Key::Delete } };
+
+std::optional<terminal::Key> keyNamed( const QString& name )
+{
+    for ( const auto& named : NamedKeys ) {
+        if ( name == QLatin1String( named.name ) )
+            return named.key;
+    }
+    return std::nullopt;
+}
+
+QString nameOfKey( terminal::Key key )
+{
+    for ( const auto& named : NamedKeys ) {
+        if ( named.key == key )
+            return QLatin1String( named.name );
+    }
+    return {};
+}
+
 constexpr int DefaultPageCells = 200;
 constexpr int MaxPageCells = terminal::TerminalEmulator::MaxPageCells;
 constexpr qsizetype MaxPageBytes = 1024 * 1024;
@@ -261,6 +292,12 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
         return commanderSuccess( {}, stateNow() );
     }
 
+    case CommanderAction::SetTerminalInput:
+    case CommanderAction::SetTerminalInputPermission:
+    case CommanderAction::SendTerminalKey:
+    case CommanderAction::PasteTerminalText:
+        return commanderTerminalInput( request, crawler, session, tabId );
+
     case CommanderAction::GetTerminalScreen: {
         const auto status = session->terminalStatus();
         if ( !status.attachment )
@@ -323,6 +360,99 @@ CommanderResult MainWindow::commanderTerminal( const CommanderRequest& request )
         return terminalFailure( CommanderResultCode::InvalidRequest,
                                 QStringLiteral( "invalid_request" ),
                                 tr( "Not a terminal action." ) );
+    }
+}
+
+// UT03a: arming, the input permission, keys and pastes. Non-GUI origins need the user's input
+// permission (checked by the session); only the GUI grants it. Typed text never reaches a log.
+CommanderResult MainWindow::commanderTerminalInput( const CommanderRequest& request,
+                                                    CrawlerWidget* crawler, StreamSession* target,
+                                                    const QString& tabId )
+{
+    const auto action = commanderActionToString( request.action );
+    const auto& fields = request.terminal;
+    const bool automated = request.origin != CommanderOriginGui;
+    // Sending drives the writer, whose observers may close the session or its tab meanwhile.
+    QPointer<StreamSession> session( target );
+    QPointer<CrawlerWidget> owner( crawler );
+    const auto stateNow = [ & ] {
+        return session ? statePayload( *session, tabId ) : QVariantMap{};
+    };
+    const auto invalid = [ & ]( const QString& message ) {
+        LOG_DEBUG << "Terminal input refused: action=" << action << " reason=invalid_request";
+        return terminalFailure( CommanderResultCode::InvalidRequest,
+                                QStringLiteral( "invalid_request" ), message, stateNow() );
+    };
+    const auto finish = [ & ]( const terminal::Result& result, bool presentation ) {
+        // The session names its input refusals (paste_limit, not_armed, ...); keep that name.
+        const auto reason = result.reason.isEmpty() ? reasonFor( result ) : result.reason;
+        // Ids, lengths and decisions only: typed text never reaches a log or a message.
+        LOG_DEBUG << "Terminal input: action=" << action << " automated=" << automated
+                  << " bytes=" << fields.text.toUtf8().size() << " reason="
+                  << ( result.status == terminal::Status::Ok ? QStringLiteral( "ok" ) : reason );
+        if ( presentation && owner && session ) {
+            updateTerminalPresentation( owner );
+        }
+        if ( result.status == terminal::Status::Ok ) {
+            return commanderSuccess( {}, stateNow() );
+        }
+        const auto code = result.status == terminal::Status::ResourceLimit
+                              ? CommanderResultCode::ExecutionFailed
+                              : CommanderResultCode::InvalidRequest;
+        return terminalFailure( code, reason, tr( "%1 was refused: %2." ).arg( action, reason ),
+                                stateNow() );
+    };
+    const bool modifiers = fields.shift || fields.control || fields.alt;
+    const bool switching = request.action == CommanderAction::SetTerminalInput
+                           || request.action == CommanderAction::SetTerminalInputPermission;
+    if ( switching && ( !request.enabled || fields.hasInput() ) ) {
+        return invalid( tr( "%1 needs enabled or disabled and no typing fields." ).arg( action ) );
+    }
+    if ( request.action == CommanderAction::SendTerminalKey
+         && ( fields.key.isEmpty() == fields.text.isEmpty() || ( !fields.text.isEmpty() && modifiers )
+              || fields.confirmMultiline ) ) {
+        return invalid( tr( "send_terminal_key needs either terminal_key (with optional "
+                            "key_modifiers) or terminal_text." ) );
+    }
+    if ( request.action == CommanderAction::PasteTerminalText
+         && ( fields.text.isEmpty() || !fields.key.isEmpty() || modifiers ) ) {
+        return invalid( tr( "paste_terminal_text needs terminal_text only." ) );
+    }
+    // Automation never grants itself the right to type, whatever identity it names.
+    if ( request.action == CommanderAction::SetTerminalInputPermission && automated ) {
+        return finish( { terminal::Status::InvalidRequest, 0, QStringLiteral( "permission_denied" ) },
+                       false );
+    }
+    if ( fields.endpointId.isEmpty() || !fields.connectionGeneration ) {
+        return invalid( tr( "%1 needs endpoint_id and connection_generation from "
+                            "get_terminal_state." )
+                            .arg( action ) );
+    }
+    // Bound to the connection the caller saw: a reconnect makes it stale, never redirected.
+    const terminal::Epoch epoch{ fields.endpointId, *fields.connectionGeneration };
+    switch ( request.action ) {
+    case CommanderAction::SetTerminalInput:
+        return finish( session->setTerminalInput( epoch, *request.enabled, automated ), true );
+    case CommanderAction::SetTerminalInputPermission:
+        return finish( session->setTerminalInputPermission( epoch, *request.enabled ), true );
+    case CommanderAction::SendTerminalKey: {
+        if ( fields.text.isEmpty() ) {
+            const auto key = keyNamed( fields.key );
+            if ( !key ) {
+                return invalid( tr( "Unknown terminal key %1." ).arg( fields.key.left( 32 ) ) );
+            }
+            return finish( session->sendTerminalKey( epoch, *key, fields.shift, fields.control,
+                                                     fields.alt, automated ),
+                           false );
+        }
+        return finish( session->sendTerminalText( epoch, fields.text, automated ), false );
+    }
+    case CommanderAction::PasteTerminalText:
+        return finish( session->pasteTerminalText( epoch, fields.text, fields.confirmMultiline,
+                                                   automated ),
+                       false );
+    default:
+        return invalid( tr( "Not a terminal input action." ) );
     }
 }
 
@@ -409,17 +539,8 @@ void MainWindow::createTerminalActions()
             "written to the capture file; the device may still echo them." ) );
     terminalInputAction_->setStatusTip( terminalInputAction_->toolTip() );
     connect( terminalInputAction_, &QAction::triggered, this, [ this ]( bool checked ) {
-        auto* session = streamSessionForCrawler( currentCrawlerWidget() );
-        if ( session != nullptr ) {
-            const auto result
-                = session->setTerminalInput( session->terminalEpoch(), checked, false );
-            // The session may be gone now: only the result is used.
-            if ( result.status != terminal::Status::Ok ) {
-                statusBar()->showMessage(
-                    tr( "Type into device was refused: %1." ).arg( reasonFor( result ) ), 5000 );
-            }
-        }
-        updateTerminalActions();
+        runTerminalGuiSwitch( CommanderAction::SetTerminalInput, checked,
+                              tr( "Type into device was refused: %1." ) );
     } );
 
     terminalInputPermissionAction_ = new QAction( tr( "Allow automation to type" ), this );
@@ -433,65 +554,63 @@ void MainWindow::createTerminalActions()
             "ends. It is never saved." ) );
     terminalInputPermissionAction_->setStatusTip( terminalInputPermissionAction_->toolTip() );
     connect( terminalInputPermissionAction_, &QAction::triggered, this, [ this ]( bool checked ) {
-        auto* session = streamSessionForCrawler( currentCrawlerWidget() );
-        if ( session != nullptr ) {
-            const auto result
-                = session->setTerminalInputPermission( session->terminalEpoch(), checked );
-            if ( result.status != terminal::Status::Ok ) {
-                statusBar()->showMessage( tr( "Allow automation to type was refused: %1." )
-                                              .arg( reasonFor( result ) ),
-                                          5000 );
-            }
-        }
-        updateTerminalActions();
+        runTerminalGuiSwitch( CommanderAction::SetTerminalInputPermission, checked,
+                              tr( "Allow automation to type was refused: %1." ) );
     } );
     updateTerminalActions();
 }
 
 namespace {
-// UT03a: typed input from the GUI viewport (never automated). Task 3 moves this onto the shared
-// Commander operations.
-CommanderResult terminalGuiInput( StreamSession* target, const QString& tabId,
-                                  const TerminalScreenView::Input& input )
+// UT03a: what the viewport typed, as the Commander request every transport uses. Bound to the
+// connection the view shows: a reconnect makes it stale, never redirected.
+CommanderRequest terminalInputRequest( const TerminalScreenView::Input& input )
 {
-    const auto tr = []( const char* text ) {
-        return QCoreApplication::translate( "MainWindow", text );
-    };
-    QPointer<StreamSession> session( target );
-    if ( session.isNull() ) {
-        return terminalFailure( CommanderResultCode::NotFound, QStringLiteral( "not_found" ),
-                                tr( "The terminal's session has ended." ) );
-    }
-    // Bound to the connection the view shows: a reconnect makes it stale, never redirected.
-    const terminal::Epoch epoch{ input.endpointId, input.connectionGeneration };
-    terminal::Result result;
+    CommanderRequest request;
+    request.terminal.endpointId = input.endpointId;
+    request.terminal.connectionGeneration = input.connectionGeneration;
     switch ( input.kind ) {
     case TerminalScreenView::Input::Kind::Key:
-        result = session->sendTerminalKey( epoch, input.key, input.shift, input.control,
-                                           input.alt, false );
+        request.action = CommanderAction::SendTerminalKey;
+        request.terminal.key = nameOfKey( input.key );
+        request.terminal.shift = input.shift;
+        request.terminal.control = input.control;
+        request.terminal.alt = input.alt;
         break;
     case TerminalScreenView::Input::Kind::Paste:
-        result = session->pasteTerminalText( epoch, input.text, input.confirmMultiline, false );
+        request.action = CommanderAction::PasteTerminalText;
+        request.terminal.text = input.text;
+        request.terminal.confirmMultiline = input.confirmMultiline;
         break;
     case TerminalScreenView::Input::Kind::Text:
-        result = session->sendTerminalText( epoch, input.text, false );
+        request.action = CommanderAction::SendTerminalKey;
+        request.terminal.text = input.text;
         break;
     }
-    if ( result.status == terminal::Status::Ok ) {
-        return commanderSuccess( {}, {} );
-    }
-    // Ids, lengths and decisions only: typed text never reaches a log or a message.
-    LOG_DEBUG << "Terminal input refused: reason=" << reasonFor( result )
-              << " bytes=" << input.text.size();
-    const auto code = result.status == terminal::Status::ResourceLimit
-                          ? CommanderResultCode::ExecutionFailed
-                          : CommanderResultCode::InvalidRequest;
-    // Sending drives the writer, whose observers may have closed the session meanwhile.
-    return terminalFailure( code, reasonFor( result ),
-                            tr( "Typing was refused: %1." ).arg( reasonFor( result ) ),
-                            session ? statePayload( *session, tabId ) : QVariantMap{} );
+    return request;
 }
 } // namespace
+
+void MainWindow::runTerminalGuiSwitch( CommanderAction action, bool checked,
+                                       const QString& refusal )
+{
+    auto* crawler = currentCrawlerWidget();
+    auto* session = streamSessionForCrawler( crawler );
+    if ( session != nullptr ) {
+        CommanderRequest request;
+        request.action = action;
+        request.enabled = checked;
+        request.terminal.endpointId = session->terminalEpoch().endpointId;
+        request.terminal.connectionGeneration = session->terminalEpoch().generation;
+        // The session may be gone afterwards: only the result is used.
+        const auto result = runTerminalGuiRequest( crawler, request );
+        if ( !result.ok() ) {
+            statusBar()->showMessage(
+                refusal.arg( result.payload.value( QStringLiteral( "reason" ) ).toString() ),
+                5000 );
+        }
+    }
+    updateTerminalActions();
+}
 
 void MainWindow::updateTerminalActions()
 {
@@ -560,12 +679,9 @@ void MainWindow::updateTerminalPresentation( CrawlerWidget* crawler )
                                             QStringLiteral( "not_found" ), tr( "Tab closed." ) );
         } );
         view->setInputSender( [ this, owner ]( const TerminalScreenView::Input& input ) {
-            auto* current = owner ? streamSessionForCrawler( owner ) : nullptr;
-            if ( current == nullptr ) {
-                return terminalFailure( CommanderResultCode::NotFound,
-                                        QStringLiteral( "not_found" ), tr( "Tab closed." ) );
-            }
-            return terminalGuiInput( current, actionsTabIdForSession( current ), input );
+            return owner ? runTerminalGuiRequest( owner, terminalInputRequest( input ) )
+                         : terminalFailure( CommanderResultCode::NotFound,
+                                            QStringLiteral( "not_found" ), tr( "Tab closed." ) );
         } );
         view->setInputAction( terminalInputAction_ );
         view->setEndpointName( session->captureSettings().portName );

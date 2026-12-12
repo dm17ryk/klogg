@@ -362,10 +362,18 @@ tab. CLI equivalents are `pause_comm` and `play_comm`; a running GUI is required
 Experimental builds with the terminal option add **View > Terminal inspection** (also on the
 toolbar): the serial tab shows a read-only terminal screen of the bytes it receives, including
 prompts without a newline, in place of its log. Switch back at any time; the log, search and
-history are unchanged. Nothing typed in the screen is sent, and the device's queries are not
-answered (the status line counts them). **Allow automation to control terminal display** lets
-CLI, MCP and Python switch or resize that screen until the connection ends. See
-[MCP coverage](MCP.md#read-only-terminal-inspection-experimental).
+history are unchanged. The device's queries are not answered (the status line counts them).
+**Allow automation to control terminal display** lets CLI, MCP and Python switch or resize that
+screen until the connection ends.
+
+To type into the device, turn on **Type into device** (on the terminal status line and in
+**View**). The screen then takes the keyboard and its status line reads "Input armed: typing goes
+to <port>"; keys, Ctrl+C, Alt+key and pastes (Ctrl+Shift+V or Shift+Insert) go to the device at
+once, and a paste of several lines asks first. Turn it off to give the keys back. While typing is
+on, Actions, response steps and scripts cannot write to that port. Typed bytes are not written to
+the capture file (the device may still echo them). **Allow automation to type** lets CLI, MCP and
+Python arm typing and type as well, until the connection ends; nothing else can grant it. See
+[MCP coverage](MCP.md#terminal-inspection-and-typing-experimental).
 
 ### Live sources and plugins
 

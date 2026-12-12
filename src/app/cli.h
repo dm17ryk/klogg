@@ -261,7 +261,15 @@ private:
             "  cilogg command --action resize_terminal --columns <n> --rows <n> --endpoint-id <id> "
             "--connection-generation <n> [tab selector]\n"
             "  cilogg command --action set_terminal_automation_permission (--enabled | --disabled) "
-            "--endpoint-id <id> --connection-generation <n> [tab selector]\n\n"
+            "--endpoint-id <id> --connection-generation <n> [tab selector]\n"
+            "  cilogg command --action set_terminal_input (--enabled | --disabled) --endpoint-id "
+            "<id> --connection-generation <n> [tab selector]\n"
+            "  cilogg command --action send_terminal_key (--terminal-key <name> [--key-modifiers "
+            "<list>] | --terminal-text <text>) --endpoint-id <id> --connection-generation <n> "
+            "[tab selector]\n"
+            "  cilogg command --action paste_terminal_text --terminal-text <text> "
+            "[--confirm-multiline] --endpoint-id <id> --connection-generation <n> [tab "
+            "selector]\n\n"
             "Automation:\n"
             "  cilogg --dump-ui-tree [--window-width <n> --window-height <n>]\n\n"
             "  cilogg --dump-state-json <path> [--window-width <n> --window-height <n>]\n\n"
@@ -586,9 +594,34 @@ private:
             "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
             "    Runtime only, never saved; ends with the connection. Allows display changes "
             "only, never typing or sending.\n"
+            "  set_terminal_input (--enabled | --disabled) --endpoint-id <id> "
+            "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "    Arms or disarms typing into the device; the state reached can still be arming. "
+            "While typing is armed, Actions, response steps and scripts cannot write to the port "
+            "(input_armed). Needs the session's input permission, which only the user grants in "
+            "the GUI (Allow automation to type).\n"
+            "  set_terminal_input_permission (--enabled | --disabled) --endpoint-id <id> "
+            "--connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index <n>]\n"
+            "    Always refused with permission_denied outside the GUI: automation never grants "
+            "itself the right to type.\n"
+            "  send_terminal_key (--terminal-key <name> [--key-modifiers <list>] | "
+            "--terminal-text <text>) --endpoint-id <id> --connection-generation <n> [--tab-id "
+            "<id> | --window-index <n> --tab-index <n>]\n"
+            "    One named key (enter, backspace, tab, escape, up, down, left, right, home, end, "
+            "delete; modifiers shift, control, alt joined by '+') or a text sent unchanged. "
+            "Needs the input permission and the armed state (not_armed). Typed bytes are not "
+            "written to the capture file or the activity journal.\n"
+            "  paste_terminal_text --terminal-text <text> [--confirm-multiline] --endpoint-id "
+            "<id> --connection-generation <n> [--tab-id <id> | --window-index <n> --tab-index "
+            "<n>]\n"
+            "    One write with CR line ends; several lines need --confirm-multiline "
+            "(multiline_confirmation_required) and a paste over the terminal's limit is refused "
+            "(paste_limit), never split.\n"
             "    Terminal failures print a payload with a stable reason (permission_denied, "
             "stale_generation, stale_revision, resource_limit, feature_disabled, not_connected, "
-            "not_attached, not_a_session, unsupported_mode, invalid_request) and the state.\n"
+            "not_attached, not_a_session, unsupported_mode, invalid_request, not_armed, "
+            "input_armed, write_refused, paste_limit, multiline_confirmation_required) and the "
+            "state.\n"
             "  search     [--source <selection> | --tab-id <id> | --window-index <n> --tab-index "
             "<n>] --text <expr> [--regex] [--case-sensitive] [--inverse] [--boolean] "
             "[--auto-refresh] [--keep-results] [--wait [--timeout-ms <ms>]]\n"
@@ -1829,6 +1862,23 @@ private:
         const QCommandLineOption rowsOption( QStringLiteral( "rows" ),
                                              QStringLiteral( "Terminal rows (1 to 500)." ),
                                              QStringLiteral( "n" ) );
+        // UT03a typing options (send_terminal_key and paste_terminal_text only).
+        const QCommandLineOption terminalKeyOption(
+            QStringLiteral( "terminal-key" ),
+            QStringLiteral( "Named key for send_terminal_key: enter, backspace, tab, escape, up, "
+                            "down, left, right, home, end or delete." ),
+            QStringLiteral( "name" ) );
+        const QCommandLineOption keyModifiersOption(
+            QStringLiteral( "key-modifiers" ),
+            QStringLiteral( "Modifiers of --terminal-key: shift, control, alt joined by '+'." ),
+            QStringLiteral( "list" ) );
+        const QCommandLineOption terminalTextOption(
+            QStringLiteral( "terminal-text" ),
+            QStringLiteral( "Text sent unchanged by send_terminal_key or paste_terminal_text." ),
+            QStringLiteral( "text" ) );
+        const QCommandLineOption confirmMultilineOption(
+            QStringLiteral( "confirm-multiline" ),
+            QStringLiteral( "Confirm a paste_terminal_text of several lines." ) );
         const QCommandLineOption enabledOption(
             QStringLiteral( "enabled" ), QStringLiteral( "Enable the requested toggle action." ) );
         const QCommandLineOption disabledOption(
@@ -1950,7 +2000,8 @@ private:
         for ( const auto* option :
               { &terminalModeOption, &endpointIdOption, &connectionGenerationOption,
                 &attachmentIdOption, &screenRevisionOption, &firstCellOption, &cellCountOption,
-                &columnsOption, &rowsOption } ) {
+                &columnsOption, &rowsOption, &terminalKeyOption, &keyModifiersOption,
+                &terminalTextOption, &confirmMultilineOption } ) {
             parser.addOption( *option );
         }
         parser.addOption( baudOption );
@@ -2332,7 +2383,9 @@ private:
             const QList<const QCommandLineOption*> terminalOptions{
                 &terminalModeOption, &endpointIdOption,  &connectionGenerationOption,
                 &attachmentIdOption, &screenRevisionOption, &firstCellOption,
-                &cellCountOption,    &columnsOption,     &rowsOption };
+                &cellCountOption,    &columnsOption,     &rowsOption,
+                &terminalKeyOption,  &keyModifiersOption, &terminalTextOption,
+                &confirmMultilineOption };
             const bool anyTerminalOption
                 = std::any_of( terminalOptions.cbegin(), terminalOptions.cend(),
                                [ &parser ]( const QCommandLineOption* option ) {
@@ -2366,6 +2419,26 @@ private:
                 put( cellCountOption, "cell_count", true );
                 put( columnsOption, "columns", true );
                 put( rowsOption, "rows", true );
+                put( terminalKeyOption, "key", false );
+                put( keyModifiersOption, "modifiers", false );
+                // Typed text is sent exactly as given: never trimmed.
+                if ( parser.isSet( terminalTextOption ) )
+                    fields.insert( QStringLiteral( "text" ), parser.value( terminalTextOption ) );
+                if ( parser.isSet( confirmMultilineOption ) )
+                    fields.insert( QStringLiteral( "confirm_multiline" ), true );
+                const bool anyInputOption = parser.isSet( terminalKeyOption )
+                                            || parser.isSet( keyModifiersOption )
+                                            || parser.isSet( terminalTextOption )
+                                            || parser.isSet( confirmMultilineOption );
+                if ( anyInputOption && *action != CommanderAction::SendTerminalKey
+                     && *action != CommanderAction::PasteTerminalText ) {
+                    result.output_message = formatParserError(
+                        parser, QStringLiteral( "Typing options are only valid for "
+                                                "send_terminal_key and paste_terminal_text, not "
+                                                "for %1." )
+                                    .arg( actionName ) );
+                    return result;
+                }
                 QString terminalError;
                 const auto parsed = commanderTerminalFieldsFromVariantMap( fields, &terminalError );
                 if ( !parsed ) {
@@ -2377,7 +2450,9 @@ private:
                     return result;
                 }
                 const bool toggle = parser.isSet( enabledOption ) || parser.isSet( disabledOption );
-                if ( *action == CommanderAction::SetTerminalAutomationPermission ) {
+                if ( *action == CommanderAction::SetTerminalAutomationPermission
+                     || *action == CommanderAction::SetTerminalInput
+                     || *action == CommanderAction::SetTerminalInputPermission ) {
                     request.enabled = parseOptionalBoolean( parser, enabledOption, disabledOption );
                     if ( !request.enabled.has_value() ) {
                         result.output_message = formatParserError(
@@ -3087,6 +3162,10 @@ private:
         case CommanderAction::SetTerminalMode:
         case CommanderAction::ResizeTerminal:
         case CommanderAction::SetTerminalAutomationPermission:
+        case CommanderAction::SetTerminalInput:
+        case CommanderAction::SetTerminalInputPermission:
+        case CommanderAction::SendTerminalKey:
+        case CommanderAction::PasteTerminalText:
             // Parsed and validated above, before this switch.
             break;
         case CommanderAction::None:

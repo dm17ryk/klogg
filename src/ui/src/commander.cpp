@@ -192,6 +192,14 @@ QString commanderActionToString( CommanderAction action )
         return QStringLiteral( "resize_terminal" );
     case CommanderAction::SetTerminalAutomationPermission:
         return QStringLiteral( "set_terminal_automation_permission" );
+    case CommanderAction::SetTerminalInput:
+        return QStringLiteral( "set_terminal_input" );
+    case CommanderAction::SetTerminalInputPermission:
+        return QStringLiteral( "set_terminal_input_permission" );
+    case CommanderAction::SendTerminalKey:
+        return QStringLiteral( "send_terminal_key" );
+    case CommanderAction::PasteTerminalText:
+        return QStringLiteral( "paste_terminal_text" );
     case CommanderAction::SetActionsEnabled:
         return QStringLiteral( "set_actions_enabled" );
     case CommanderAction::SetAutoResponsesEnabled:
@@ -304,7 +312,9 @@ std::optional<CommanderAction> commanderActionFromString( const QString& action 
     for ( const auto terminalAction :
           { CommanderAction::GetTerminalState, CommanderAction::GetTerminalScreen,
             CommanderAction::SetTerminalMode, CommanderAction::ResizeTerminal,
-            CommanderAction::SetTerminalAutomationPermission } ) {
+            CommanderAction::SetTerminalAutomationPermission, CommanderAction::SetTerminalInput,
+            CommanderAction::SetTerminalInputPermission, CommanderAction::SendTerminalKey,
+            CommanderAction::PasteTerminalText } ) {
         if ( normalized == commanderActionToString( terminalAction ) )
             return terminalAction;
     }
@@ -652,7 +662,39 @@ bool isCommanderTerminalAction( CommanderAction action )
            || action == CommanderAction::GetTerminalScreen
            || action == CommanderAction::SetTerminalMode
            || action == CommanderAction::ResizeTerminal
-           || action == CommanderAction::SetTerminalAutomationPermission;
+           || action == CommanderAction::SetTerminalAutomationPermission
+           || isCommanderTerminalInputAction( action );
+}
+
+bool isCommanderTerminalInputAction( CommanderAction action )
+{
+    return action == CommanderAction::SetTerminalInput
+           || action == CommanderAction::SetTerminalInputPermission
+           || action == CommanderAction::SendTerminalKey
+           || action == CommanderAction::PasteTerminalText;
+}
+
+QVariantMap commanderTerminalInputJournal( const CommanderRequest& request,
+                                           const CommanderResult& result )
+{
+    QVariantMap entry{ { QStringLiteral( "action" ), commanderActionToString( request.action ) },
+                       { QStringLiteral( "origin" ), request.origin },
+                       { QStringLiteral( "ok" ), result.ok() } };
+    if ( !request.tabId.isEmpty() )
+        entry.insert( QStringLiteral( "tabId" ), request.tabId );
+    if ( request.windowIndex )
+        entry.insert( QStringLiteral( "windowIndex" ), *request.windowIndex );
+    if ( request.tabIndex )
+        entry.insert( QStringLiteral( "tabIndex" ), *request.tabIndex );
+    if ( request.enabled )
+        entry.insert( QStringLiteral( "enabled" ), *request.enabled );
+    // How much was asked to be sent, never what.
+    if ( !request.terminal.text.isEmpty() )
+        entry.insert( QStringLiteral( "inputBytes" ), request.terminal.text.toUtf8().size() );
+    const auto reason = result.payload.value( QStringLiteral( "reason" ) ).toString();
+    if ( !result.ok() && !reason.isEmpty() )
+        entry.insert( QStringLiteral( "reason" ), reason );
+    return entry;
 }
 
 QVariantMap commanderTerminalFieldsToVariantMap( const CommanderTerminalFields& fields )
@@ -677,6 +719,21 @@ QVariantMap commanderTerminalFieldsToVariantMap( const CommanderTerminalFields& 
         map.insert( QStringLiteral( "columns" ), *fields.columns );
     if ( fields.rows )
         map.insert( QStringLiteral( "rows" ), *fields.rows );
+    if ( !fields.key.isEmpty() )
+        map.insert( QStringLiteral( "key" ), fields.key );
+    QStringList modifiers;
+    if ( fields.shift )
+        modifiers.append( QStringLiteral( "shift" ) );
+    if ( fields.control )
+        modifiers.append( QStringLiteral( "control" ) );
+    if ( fields.alt )
+        modifiers.append( QStringLiteral( "alt" ) );
+    if ( !modifiers.isEmpty() )
+        map.insert( QStringLiteral( "modifiers" ), modifiers.join( QLatin1Char( '+' ) ) );
+    if ( !fields.text.isEmpty() )
+        map.insert( QStringLiteral( "text" ), fields.text );
+    if ( fields.confirmMultiline )
+        map.insert( QStringLiteral( "confirm_multiline" ), true );
     return map;
 }
 
@@ -729,7 +786,9 @@ commanderTerminalFieldsFromVariantMap( const QVariantMap& map, QString* errorMes
             QStringLiteral( "connection_generation" ),
             QStringLiteral( "attachment_id" ), QStringLiteral( "revision" ),
             QStringLiteral( "first_cell" ), QStringLiteral( "cell_count" ),
-            QStringLiteral( "columns" ),    QStringLiteral( "rows" ) };
+            QStringLiteral( "columns" ),    QStringLiteral( "rows" ),
+            QStringLiteral( "key" ),        QStringLiteral( "modifiers" ),
+            QStringLiteral( "text" ),       QStringLiteral( "confirm_multiline" ) };
     const auto fail = [ errorMessage ]( const QString& message ) {
         if ( errorMessage )
             *errorMessage = message;
@@ -785,6 +844,51 @@ commanderTerminalFieldsFromVariantMap( const QVariantMap& map, QString* errorMes
             return fail( QStringLiteral( "Terminal %1 must be a whole number from 0 to %2." )
                              .arg( QLatin1String( count.key ) )
                              .arg( count.maximum ) );
+    }
+
+    // UT03a input. Named keys and modifiers are a closed set; the text is kept exactly.
+    static const QStringList keys
+        = { QStringLiteral( "enter" ), QStringLiteral( "backspace" ), QStringLiteral( "tab" ),
+            QStringLiteral( "escape" ), QStringLiteral( "up" ),       QStringLiteral( "down" ),
+            QStringLiteral( "left" ),  QStringLiteral( "right" ),    QStringLiteral( "home" ),
+            QStringLiteral( "end" ),   QStringLiteral( "delete" ) };
+    if ( !text( "key", &fields.key ) )
+        return fail( QStringLiteral( "Terminal key must be a string." ) );
+    fields.key = fields.key.toLower();
+    if ( !fields.key.isEmpty() && !keys.contains( fields.key ) )
+        return fail( QStringLiteral( "Terminal key must be one of %1." )
+                         .arg( keys.join( QStringLiteral( ", " ) ) ) );
+    QString modifiers;
+    if ( !text( "modifiers", &modifiers ) )
+        return fail( QStringLiteral( "Terminal modifiers must be a string." ) );
+    for ( const auto& part :
+          modifiers.toLower().replace( QLatin1Char( ',' ), QLatin1Char( '+' ) )
+              .split( QLatin1Char( '+' ), Qt::SkipEmptyParts ) ) {
+        const auto name = part.trimmed();
+        if ( name == QLatin1String( "shift" ) )
+            fields.shift = true;
+        else if ( name == QLatin1String( "control" ) || name == QLatin1String( "ctrl" ) )
+            fields.control = true;
+        else if ( name == QLatin1String( "alt" ) )
+            fields.alt = true;
+        else
+            return fail( QStringLiteral( "Terminal modifiers must be shift, control or alt, "
+                                         "joined by '+'." ) );
+    }
+    const auto textValue = map.value( QStringLiteral( "text" ) );
+    if ( textValue.isValid() ) {
+        if ( textValue.userType() != QMetaType::QString
+             || textValue.toString().size() > CommanderTerminalFields::MaxTextLength )
+            return fail( QStringLiteral( "Terminal text must be a string of at most %1 "
+                                         "characters." )
+                             .arg( CommanderTerminalFields::MaxTextLength ) );
+        fields.text = textValue.toString();
+    }
+    const auto confirm = map.value( QStringLiteral( "confirm_multiline" ) );
+    if ( confirm.isValid() ) {
+        if ( confirm.userType() != QMetaType::Bool )
+            return fail( QStringLiteral( "Terminal confirm_multiline must be true or false." ) );
+        fields.confirmMultiline = confirm.toBool();
     }
     return fields;
 }

@@ -378,6 +378,10 @@ class MainWindow : public QMainWindow,
     // After a tab lost its session: every tab of that file shows its log again.
     void updateTerminalPresentationsForPath( const QString& filePath );
     CommanderResult runTerminalGuiRequest( CrawlerWidget* crawler, CommanderRequest request );
+    // UT03a typing commands (terminal builds only); the GUI controls use the same route.
+    CommanderResult commanderTerminalInput( const CommanderRequest& request, CrawlerWidget* crawler,
+                                            StreamSession* session, const QString& tabId );
+    void runTerminalGuiSwitch( CommanderAction action, bool checked, const QString& refusal );
     QAction* terminalInspectAction_ = nullptr;
     QAction* terminalAutomationAction_ = nullptr;
     // UT03a: "Type into device" (arms the viewport) and "Allow automation to type".

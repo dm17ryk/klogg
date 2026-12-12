@@ -3282,7 +3282,7 @@
           "status": "in_progress",
           "integrationState": "open_pr",
           "issue": "https://github.com/dm17ryk/klogg/issues/288",
-          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan merged (#289); Task 1 (session input core) merged (#331); Task 2 (same-viewport input) in review; Task 3 (shared operations) follows.",
+          "scope": "Armed direct input in the UT02a session viewport for checked serial sessions: arming through the writer ManualArmed mode (automated writes refused while armed), Manual writes from keys and pastes, private input kept out of capture and public observers, and the shared input operations (four new commands and an extended get_terminal_state) across GUI/CLI/native MCP/Python. Plan merged (#289); Task 1 (session input core) merged (#331); Task 2 (same-viewport input) merged (#346); Task 3 (shared operations) in review.",
           "evidence": [
             "slices/UT03a-armed-direct-input.md"
           ],
@@ -3308,7 +3308,7 @@
             },
             {
               "id": "UT03a2",
-              "status": "in_review",
+              "status": "completed",
               "scope": "Same-viewport input: the checkable Type into device control (terminal status line and View menu, its own icon, no default shortcut, enabled only while the screen is attached) arms the UT02a terminal view; while arming or armed the view takes focus, frames itself, says where typing goes, maps keys (printable text, Ctrl+letter C0 controls with Ctrl+C reaching the device through ShortcutOverride, Alt+key as ESC prefix, named keys through the model), sends committed IME text once and asks before a multi-line paste. Unarmed it takes no keys. Allow automation to type grants the runtime input permission from the GUI only. get_terminal_state reports inputState, inputPermitted, lastInputRefusal and discardedInputBytes.",
               "issue": "https://github.com/dm17ryk/klogg/issues/288",
               "evidence": [
@@ -3318,6 +3318,26 @@
               "limitations": [
                 "GUI input reaches the session directly from the GUI dispatcher; the shared Commander, CLI, MCP and Python input operations and the ActivityJournal redaction are Task 3.",
                 "Offscreen and fake-port only: native IME, focus on real desktops, hardware and installed-package evidence stay pending until UT12."
+              ],
+              "pullRequest": "https://github.com/dm17ryk/klogg/pull/346",
+              "mergeCommit": "b597b1b1"
+            },
+            {
+              "id": "UT03a3",
+              "status": "in_review",
+              "scope": "Shared input operations: set_terminal_input, set_terminal_input_permission (GUI origin only; permission_denied from every other origin), send_terminal_key (a named key with shift/control/alt, or a text sent unchanged) and paste_terminal_text (confirm_multiline) through Commander, the CLI, native MCP and Python, with the structured UT02a failure envelope. The GUI arm and permission controls and the viewport's keys and pastes use the same Commander route. The ActivityJournal records a typing command after its result with action, origin, target, byte count and result only. Docs: MCP.md, DOCUMENTATION.md, docs/workbench/ut03a-terminal-input.md.",
+              "issue": "https://github.com/dm17ryk/klogg/issues/288",
+              "evidence": [
+                "../../tests/unit/terminalcommands_test.cpp",
+                "../../tests/ui/terminalscreenview_test.cpp",
+                "../../tests/mcp/workbench_terminal.py",
+                "../../tests/mcp/test_workbench_terminal.py",
+                "../../docs/workbench/ut03a-terminal-input.md"
+              ],
+              "localVerification": "MSVC v145 / Qt 6.10.1, both flags ON: the new [UT03a] GUI case failed (5 assertions) before the MainWindow change, then passed; cilogg_itests [terminal],[UT02a],[UT03a],[commander] 35 cases pass, full unit suite 1042 cases and UI suite 408 cases pass; tests/mcp workbench terminal tests 11 pass; clang-cl syntax check of the changed MainWindow and Commander sources passes with both flags OFF.",
+              "limitations": [
+                "The parity case covers discovery, failure envelopes and bounds on a file tab; typing on a live session through automation is covered by the offscreen GUI test on a fake serial port (the private host has no serial device).",
+                "Offscreen and fake-port only: no hardware, bench or installed-package evidence."
               ]
             }
           ]

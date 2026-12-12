@@ -651,6 +651,24 @@ class KloggApp : public QApplication {
 
     CommanderResult executeCommanderRequest( const CommanderRequest& request )
     {
+        if ( !isCommanderTerminalInputAction( request.action ) ) {
+            return dispatchCommanderRequest( request );
+        }
+        // UT03a: typing is journaled with its result, and never with what was typed.
+        const auto result = dispatchCommanderRequest( request );
+        const auto entry = commanderTerminalInputJournal( request, result );
+        cilogg::diagnostics::ActivityJournal::record(
+            QStringLiteral( "command" ),
+            QStringLiteral( "%1 origin=%2 %3" )
+                .arg( commanderActionToString( request.action ), request.origin,
+                      result.ok() ? QStringLiteral( "ok" )
+                                  : entry.value( QStringLiteral( "reason" ) ).toString() ),
+            entry );
+        return result;
+    }
+
+    CommanderResult dispatchCommanderRequest( const CommanderRequest& request )
+    {
         if ( !request.entityKey.isEmpty() ) {
             auto resolved = request;
             if ( const auto error = resolvePackEntity( &resolved ); !error.isEmpty() ) {
@@ -1643,6 +1661,10 @@ class KloggApp : public QApplication {
     static void journalCommanderRequest( const CommanderRequest& request )
     {
         const auto name = commanderActionToString( request.action );
+        // Typing commands are journaled after their result (executeCommanderRequest).
+        if ( isCommanderTerminalInputAction( request.action ) ) {
+            return;
+        }
         if ( name.isEmpty() || name.startsWith( QLatin1String( "get_" ) )
              || name == QLatin1String( "dump_state" ) || name == QLatin1String( "list_reports" )
              || name == QLatin1String( "wait_response" ) ) {

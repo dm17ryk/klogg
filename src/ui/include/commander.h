@@ -120,6 +120,11 @@ enum class CommanderAction {
     SetTerminalMode,
     ResizeTerminal,
     SetTerminalAutomationPermission,
+    // Typing into the device (UT03a); automation needs the user's runtime input permission.
+    SetTerminalInput,
+    SetTerminalInputPermission,
+    SendTerminalKey,
+    PasteTerminalText,
     // Ask AI (#261).
     AiAsk,
     AiHistory,
@@ -189,12 +194,27 @@ struct CommanderTerminalFields {
     std::optional<int> cellCount;
     std::optional<int> columns;
     std::optional<int> rows;
+    // UT03a input. send_terminal_key takes a named key (lower case, with `modifiers` "shift",
+    // "control", "alt" joined by '+' in request maps) or a text; paste_terminal_text a text.
+    // The text travels unchanged (never trimmed) and is never journaled or logged.
+    QString key;
+    bool shift = false;
+    bool control = false;
+    bool alt = false;
+    QString text;
+    bool confirmMultiline = false;
 
+    static constexpr int MaxTextLength = 65536;
+
+    bool hasInput() const
+    {
+        return !key.isEmpty() || shift || control || alt || !text.isEmpty() || confirmMultiline;
+    }
     bool isEmpty() const
     {
         return mode.isEmpty() && endpointId.isEmpty() && !connectionGeneration
                && attachmentId.isEmpty() && !revision && !firstCell && !cellCount && !columns
-               && !rows;
+               && !rows && !hasInput();
     }
 };
 
@@ -314,6 +334,12 @@ bool isCommanderPaneAction( CommanderAction action );
 // The UT02a terminal actions: get_terminal_state, get_terminal_screen, set_terminal_mode,
 // resize_terminal and set_terminal_automation_permission.
 bool isCommanderTerminalAction( CommanderAction action );
+// The UT03a typing commands, a subset of the terminal commands.
+bool isCommanderTerminalInputAction( CommanderAction action );
+// The activity-journal record of a typing command: action, origin, target, byte count and
+// result. Never the text or the key.
+QVariantMap commanderTerminalInputJournal( const CommanderRequest& request,
+                                           const CommanderResult& result );
 // The `terminal` object of a request map; nullopt (with a message) for malformed values.
 QVariantMap commanderTerminalFieldsToVariantMap( const CommanderTerminalFields& fields );
 std::optional<CommanderTerminalFields>

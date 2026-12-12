@@ -131,19 +131,23 @@ dialogs. GUI automation commands allow up to 30 seconds to contact the GUI while
 a cold dialog initializes. Arbitrary operating-system or other application's UI
 is outside CILogg.
 
-### Read-only terminal inspection (experimental)
+### Terminal inspection and typing (experimental)
 
 Builds configured with `KLOGG_ENABLE_TERMINAL` (and `KLOGG_SHARED_SERIAL_WRITER`) can show a
-serial session tab as a read-only terminal screen. The same five commands exist in every build;
-without the feature they fail with reason `feature_disabled`.
+serial session tab as a terminal screen and, once armed, type into the device. The same nine
+commands exist in every build; without the feature they fail with reason `feature_disabled`.
 
 | Command | Purpose |
 |---|---|
-| `get_terminal_state` | Mode (`log`/`inspect`), `endpointId`, `connectionGeneration`, `automationPermitted`, the typing state (`inputState`: `disarmed`/`arming`/`armed`/`disarming`; `inputEnabled` is true only while armed; `inputPermitted`; `lastInputRefusal`; `discardedInputBytes`, typed bytes still queued at disarm and never sent) and the attachment (lifecycle, revision, size, coverage, suppressed replies). Typing itself is a GUI control so far (**Type into device**). |
+| `get_terminal_state` | Mode (`log`/`inspect`), `endpointId`, `connectionGeneration`, `automationPermitted`, the typing state (`inputState`: `disarmed`/`arming`/`armed`/`disarming`; `inputEnabled` is true only while armed; `inputPermitted`; `lastInputRefusal`; `discardedInputBytes`, typed bytes still queued at disarm and never sent) and the attachment (lifecycle, revision, size, coverage, suppressed replies). |
 | `get_terminal_screen` | One page of cells (default 200, at most 16384, at most 1 MiB). A next page passes `first_cell`, `attachment_id`, `connection_generation` and `screen_revision` of the first; `stale_revision` means the screen changed. |
 | `set_terminal_mode` | `terminal_mode`: `log` or `inspect`. Typing modes are refused (`unsupported_mode`). |
 | `resize_terminal` | `columns` 1..1000, `rows` 1..500; values outside are refused, never clamped. |
 | `set_terminal_automation_permission` | `enabled`: allow display changes by automation until the connection ends. Runtime only, never saved; never allows typing or sending. |
+| `set_terminal_input` | `enabled` (or `disabled`): arm or disarm typing. The state reached can still be `arming`; keys and texts wait for `armed` (`not_armed`). While armed, Actions, response steps and scripts cannot write to the port (`input_armed`). |
+| `set_terminal_input_permission` | Always `permission_denied` outside the GUI: only the user grants **Allow automation to type**. It exists so every transport shares one route. |
+| `send_terminal_key` | `terminal_key` (`enter`, `backspace`, `tab`, `escape`, `up`, `down`, `left`, `right`, `home`, `end`, `delete`) with optional `key_modifiers` (`shift`, `control`, `alt` joined by `+`), or `terminal_text` sent unchanged (UTF-8; control characters such as U+0003 for Ctrl+C included). Exactly one of the two. |
+| `paste_terminal_text` | `terminal_text` as one write with CR line ends; several lines need `confirm_multiline` (`multiline_confirmation_required`), and a paste over the terminal's limit is refused (`paste_limit`), never split. |
 
 Mutations need `endpoint_id` and `connection_generation` from `get_terminal_state`
 (`stale_generation` after a reconnect). `set_terminal_mode` (to `inspect`) and
@@ -152,8 +156,17 @@ Mutations need `endpoint_id` and `connection_generation` from `get_terminal_stat
 `log`, also after the connection closed. Generations and revisions are decimal strings. A failure
 keeps the error signal and returns the Commander envelope with a stable `reason` and, when the
 tab is a serial session, its current `state` (a build without the terminal, an unknown tab and a
-file tab have no terminal state: their `reason` is the whole answer). Nothing here sends
-bytes to the device: device queries are counted as suppressed replies.
+file tab have no terminal state: their `reason` is the whole answer). Apart from the typing
+commands, nothing here sends bytes to the device: device queries are counted as suppressed
+replies.
+
+Typing from the CLI, MCP or Python (scripts run inside CILogg included) needs the session's
+**input permission**, which only the user grants with **View > Allow automation to type**; it is
+runtime only, never saved, and ends with the connection, a detach, a switch back to `log` and the
+tab. Without it every typing command is `permission_denied`, also while the user has typing armed.
+Withdrawing it disarms. Typed bytes are private: no TX line in the capture file, nothing on the
+transmit observers, and the activity journal records only the command, its origin, target, byte
+count and result. The device may still echo what was typed in its replies.
 
 Release serial ports with `pause_comm` and resume with `play_comm`. Never terminate
 the user's monitor to free a COM port. A failed/timed-out mutation may have been
