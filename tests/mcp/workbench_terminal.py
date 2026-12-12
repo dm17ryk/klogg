@@ -71,7 +71,7 @@ calls = {
     "send_terminal_key":
         lambda: app.send_terminal_key("left", modifiers=["control"], tab_id=tab, **epoch),
     "paste_terminal_text":
-        lambda: app.paste_terminal_text("one\ntwo", confirm_multiline=True, tab_id=tab, **epoch),
+        lambda: app.paste_terminal_text("one\\ntwo", confirm_multiline=True, tab_id=tab, **epoch),
 }
 report = {}
 for name, call in calls.items():

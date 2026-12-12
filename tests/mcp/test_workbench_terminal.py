@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "src/app/python_runtime"))
 
 from klogg import app  # noqa: E402
 from klogg import client  # noqa: E402
+import workbench_terminal  # noqa: E402
 from workbench_terminal import error_message  # noqa: E402
 
 
@@ -142,6 +143,14 @@ class TerminalErrorMessageTests(unittest.TestCase):
     def test_empty_text_has_no_message(self):
         self.assertEqual(error_message(""), "")
         self.assertEqual(error_message("\n\n"), "")
+
+
+class TerminalScriptTests(unittest.TestCase):
+    def test_the_global_script_compiles_and_pastes_two_lines(self):
+        # The script is written to a file and run by the native host: it must parse, and the
+        # paste must carry an escaped line break, not a raw one that ends the string literal.
+        compile(workbench_terminal.PYTHON_SCRIPT, "terminal-script.py", "exec")
+        self.assertIn('paste_terminal_text("one\\ntwo"', workbench_terminal.PYTHON_SCRIPT)
 
 
 if __name__ == "__main__":
