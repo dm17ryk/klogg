@@ -988,6 +988,10 @@ CommanderResult MainWindow::executeCommanderRequest( const CommanderRequest& req
     case CommanderAction::SetTerminalMode:
     case CommanderAction::ResizeTerminal:
     case CommanderAction::SetTerminalAutomationPermission:
+    case CommanderAction::SetTerminalInput:
+    case CommanderAction::SetTerminalInputPermission:
+    case CommanderAction::SendTerminalKey:
+    case CommanderAction::PasteTerminalText:
         return commanderTerminal( request );
     case CommanderAction::SetFollowMode:
         return commanderSetFollowMode( request );

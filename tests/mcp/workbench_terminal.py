@@ -1,11 +1,13 @@
-"""Read-only terminal commands through CLI, native MCP and the Python API (UT02a).
+"""Terminal commands through CLI, native MCP and the Python API (UT02a, UT03a input).
 
 The private host has no serial device, so the case compares what every transport can
-reach without one: discovery of the five commands and their options, the structured
+reach without one: discovery of the nine commands and their options, the structured
 failure envelope on a file tab (the same stable reason through all three transports:
 ``feature_disabled`` in a build without the terminal, ``not_a_session`` with it), and
 argument validation that refuses one-over values instead of clamping them. Live screens
-are covered by the C++ session and GUI tests on a fake serial port.
+and typing (automation refused without the user's input permission while the user has the
+session armed, then accepted with it) are covered by the C++ session and GUI tests on a fake
+serial port.
 """
 
 import json
@@ -23,7 +25,13 @@ OPERATIONS = (
     "set_terminal_mode",
     "resize_terminal",
     "set_terminal_automation_permission",
+    "set_terminal_input",
+    "set_terminal_input_permission",
+    "send_terminal_key",
+    "paste_terminal_text",
 )
+# Every command except the two reads names the connection it acts on.
+EPOCH_OPERATIONS = OPERATIONS[2:]
 OPTIONS = (
     "terminal_mode",
     "endpoint_id",
@@ -34,6 +42,10 @@ OPTIONS = (
     "cell_count",
     "columns",
     "rows",
+    "terminal_key",
+    "key_modifiers",
+    "terminal_text",
+    "confirm_multiline",
 )
 REASONS = ("feature_disabled", "not_a_session")
 EPOCH = {"endpoint_id": "no-such-endpoint", "connection_generation": "18446744073709551615"}
@@ -53,6 +65,13 @@ calls = {
     "resize_terminal": lambda: app.resize_terminal(80, 24, tab_id=tab, **epoch),
     "set_terminal_automation_permission":
         lambda: app.set_terminal_automation_permission(True, tab_id=tab, **epoch),
+    "set_terminal_input": lambda: app.set_terminal_input(True, tab_id=tab, **epoch),
+    "set_terminal_input_permission":
+        lambda: app.set_terminal_input_permission(True, tab_id=tab, **epoch),
+    "send_terminal_key":
+        lambda: app.send_terminal_key("left", modifiers=["control"], tab_id=tab, **epoch),
+    "paste_terminal_text":
+        lambda: app.paste_terminal_text("one\\ntwo", confirm_multiline=True, tab_id=tab, **epoch),
 }
 report = {}
 for name, call in calls.items():
@@ -69,28 +88,38 @@ with open(args["output"], "w", encoding="utf-8") as handle:
 
 def cli_arguments(action, tab):
     arguments = ["--tab-id", tab]
-    if action in ("set_terminal_mode", "resize_terminal", "set_terminal_automation_permission"):
+    if action in EPOCH_OPERATIONS:
         arguments += ["--endpoint-id", EPOCH["endpoint_id"],
                       "--connection-generation", EPOCH["connection_generation"]]
     if action == "set_terminal_mode":
         arguments += ["--terminal-mode", "inspect"]
     if action == "resize_terminal":
         arguments += ["--columns", "80", "--rows", "24"]
-    if action == "set_terminal_automation_permission":
+    if action in ("set_terminal_automation_permission", "set_terminal_input",
+                  "set_terminal_input_permission"):
         arguments += ["--enabled"]
+    if action == "send_terminal_key":
+        arguments += ["--terminal-key", "left", "--key-modifiers", "control"]
+    if action == "paste_terminal_text":
+        arguments += ["--terminal-text=one\ntwo", "--confirm-multiline"]
     return arguments
 
 
 def mcp_arguments(action, tab):
     arguments = {"tab_id": tab}
-    if action in ("set_terminal_mode", "resize_terminal", "set_terminal_automation_permission"):
+    if action in EPOCH_OPERATIONS:
         arguments.update(EPOCH)
     if action == "set_terminal_mode":
         arguments["terminal_mode"] = "inspect"
     if action == "resize_terminal":
         arguments.update({"columns": 80, "rows": 24})
-    if action == "set_terminal_automation_permission":
+    if action in ("set_terminal_automation_permission", "set_terminal_input",
+                  "set_terminal_input_permission"):
         arguments["enabled"] = True
+    if action == "send_terminal_key":
+        arguments.update({"terminal_key": "left", "key_modifiers": "control"})
+    if action == "paste_terminal_text":
+        arguments.update({"terminal_text": "one\ntwo", "confirm_multiline": True})
     return arguments
 
 

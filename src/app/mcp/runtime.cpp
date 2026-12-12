@@ -197,11 +197,15 @@ public:
                                    || action.endsWith( "_regex_lab" )
                                    || action == "apply_regex_lab_pattern"
                                    || action.startsWith( "ai_" );
-    // UT02a terminal failures keep MCP error signalling and the parseable Commander envelope
+    // UT02a/UT03a terminal failures keep MCP error signalling and the parseable Commander envelope
     // (stable reason and state), as analysis failures do.
     const bool terminalTransport = action == "get_terminal_state" || action == "get_terminal_screen"
                                    || action == "set_terminal_mode" || action == "resize_terminal"
-                                   || action == "set_terminal_automation_permission";
+                                   || action == "set_terminal_automation_permission"
+                                   || action == "set_terminal_input"
+                                   || action == "set_terminal_input_permission"
+                                   || action == "send_terminal_key"
+                                   || action == "paste_terminal_text";
     QTemporaryDir temporary;
         int timeout = 40000;
         for ( auto it = arguments.begin(); it != arguments.end(); ++it ) {

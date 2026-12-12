@@ -7,6 +7,9 @@
 #include "commander.h"
 #include "mcp/mcp.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
+
 #include <limits>
 
 namespace {
@@ -119,6 +122,143 @@ TEST_CASE( "Terminal command values are validated, never clamped", "[commander][
     CHECK( whole->firstCell == 40 );
     CHECK_FALSE( commanderRequestFromVariantMap(
         { { "action", "get_terminal_state" }, { "terminal", "not an object" } } ) );
+}
+
+TEST_CASE( "Terminal input commands parse, round trip and are discoverable",
+           "[commander][terminal][UT03a]" )
+{
+    const CliParameters help( { "cilogg", "command", "--help" } );
+    const auto catalog = cilogg::mcp::parseCommandHelp( help.exit_message );
+    const auto commands = catalog.value( "commands" ).toObject();
+    const auto options = catalog.value( "options" ).toObject();
+    for ( const auto* action : { "set_terminal_input", "set_terminal_input_permission",
+                                 "send_terminal_key", "paste_terminal_text" } ) {
+        CHECK( commands.contains( action ) );
+        const auto parsed = commanderActionFromString( action );
+        REQUIRE( parsed );
+        CHECK( isCommanderTerminalAction( *parsed ) );
+        CHECK( isCommanderTerminalInputAction( *parsed ) );
+        CHECK( commanderActionToString( *parsed ) == action );
+    }
+    CHECK_FALSE( isCommanderTerminalInputAction( CommanderAction::SetTerminalMode ) );
+    for ( const auto* option : { "terminal_key", "key_modifiers", "terminal_text",
+                                 "confirm_multiline" } )
+        CHECK( options.contains( option ) );
+
+    auto arm = parse( QStringList{ "--action", "set_terminal_input", "--enabled" } + epochArguments );
+    REQUIRE_FALSE( arm.parse_error );
+    CHECK( arm.commander_request->enabled == true );
+    auto grant = parse( QStringList{ "--action", "set_terminal_input_permission", "--disabled" }
+                        + epochArguments );
+    REQUIRE_FALSE( grant.parse_error );
+    CHECK( grant.commander_request->enabled == false );
+
+    auto key = parse( QStringList{ "--action", "send_terminal_key", "--terminal-key", "LEFT",
+                                   "--key-modifiers", "control+Alt" }
+                      + epochArguments );
+    REQUIRE_FALSE( key.parse_error );
+    CHECK( key.commander_request->terminal.key == "left" );
+    CHECK( key.commander_request->terminal.control );
+    CHECK( key.commander_request->terminal.alt );
+    CHECK_FALSE( key.commander_request->terminal.shift );
+
+    // Text is sent exactly as given: spaces, control characters and line ends survive the CLI,
+    // the IPC map and back.
+    const QString typed = QStringLiteral( "  ls\x03 -l\n" );
+    auto text = parse( QStringList{ "--action", "send_terminal_key", "--terminal-text", typed }
+                       + epochArguments );
+    REQUIRE_FALSE( text.parse_error );
+    CHECK( text.commander_request->terminal.text == typed );
+    const auto map = commanderRequestToVariantMap( *text.commander_request );
+    const auto restored = commanderRequestFromVariantMap( map );
+    REQUIRE( restored );
+    CHECK( restored->terminal.text == typed );
+
+    auto paste = parse( QStringList{ "--action", "paste_terminal_text", "--terminal-text",
+                                     "one\ntwo", "--confirm-multiline" }
+                        + epochArguments );
+    REQUIRE_FALSE( paste.parse_error );
+    CHECK( paste.commander_request->terminal.confirmMultiline );
+    const auto pasteBack
+        = commanderRequestFromVariantMap( commanderRequestToVariantMap( *paste.commander_request ) );
+    REQUIRE( pasteBack );
+    CHECK( pasteBack->terminal.text == "one\ntwo" );
+    CHECK( pasteBack->terminal.confirmMultiline );
+    const auto keyBack
+        = commanderRequestFromVariantMap( commanderRequestToVariantMap( *key.commander_request ) );
+    REQUIRE( keyBack );
+    CHECK( keyBack->terminal.key == "left" );
+    CHECK( keyBack->terminal.control );
+    CHECK( keyBack->terminal.alt );
+}
+
+TEST_CASE( "Terminal input values are validated", "[commander][terminal][UT03a]" )
+{
+    // Both switches need a state.
+    CHECK( parse( QStringList{ "--action", "set_terminal_input" } + epochArguments ).parse_error );
+    CHECK( parse( QStringList{ "--action", "set_terminal_input_permission" } + epochArguments )
+               .parse_error );
+    // Only named keys and the three modifiers.
+    CHECK( parse( QStringList{ "--action", "send_terminal_key", "--terminal-key", "f13" }
+                  + epochArguments )
+               .parse_error );
+    CHECK( parse( QStringList{ "--action", "send_terminal_key", "--terminal-key", "up",
+                               "--key-modifiers", "super" }
+                  + epochArguments )
+               .parse_error );
+    // Input fields belong to the input commands.
+    CHECK( parse( { "--action", "get_terminal_state", "--terminal-text", "x" } ).parse_error );
+    CHECK( parse( QStringList{ "--action", "set_terminal_mode", "--terminal-mode", "inspect",
+                               "--confirm-multiline" }
+                  + epochArguments )
+               .parse_error );
+
+    QString error;
+    CHECK_FALSE( commanderTerminalFieldsFromVariantMap( { { "key", "f13" } }, &error ) );
+    CHECK_FALSE(
+        commanderTerminalFieldsFromVariantMap( { { "modifiers", "control+meta" } }, &error ) );
+    CHECK_FALSE( commanderTerminalFieldsFromVariantMap( { { "text", 3 } }, &error ) );
+    CHECK_FALSE(
+        commanderTerminalFieldsFromVariantMap( { { "confirm_multiline", "yes" } }, &error ) );
+    // A bounded transport: longer texts are refused, never cut.
+    CHECK_FALSE( commanderTerminalFieldsFromVariantMap(
+        { { "text", QString( 65537, QLatin1Char( 'a' ) ) } }, &error ) );
+    const auto longest = commanderTerminalFieldsFromVariantMap(
+        { { "text", QString( 65536, QLatin1Char( 'a' ) ) } }, &error );
+    REQUIRE( longest );
+    CHECK( longest->text.size() == 65536 );
+}
+
+TEST_CASE( "The journal of terminal input holds no typed text", "[commander][terminal][UT03a]" )
+{
+    CommanderRequest request;
+    request.action = CommanderAction::PasteTerminalText;
+    request.origin = CommanderOriginMcp;
+    request.tabId = QStringLiteral( "t1" );
+    request.terminal.text = QStringLiteral( "secret-password\n" );
+    request.terminal.endpointId = QStringLiteral( "ep-1" );
+    request.terminal.connectionGeneration = 7;
+    auto refused = commanderFailure( CommanderResultCode::InvalidRequest, "refused" );
+    refused.payload.insert( QStringLiteral( "reason" ), QStringLiteral( "permission_denied" ) );
+    const auto entry = commanderTerminalInputJournal( request, refused );
+    CHECK( entry.value( "action" ) == "paste_terminal_text" );
+    CHECK( entry.value( "origin" ) == "mcp" );
+    CHECK( entry.value( "tabId" ) == "t1" );
+    CHECK( entry.value( "inputBytes" ).toInt() == 16 );
+    CHECK( entry.value( "ok" ) == false );
+    CHECK( entry.value( "reason" ) == "permission_denied" );
+    const auto everything = QJsonDocument( QJsonObject::fromVariantMap( entry ) ).toJson();
+    CHECK_FALSE( everything.contains( "secret" ) );
+
+    CommanderRequest key;
+    key.action = CommanderAction::SendTerminalKey;
+    key.origin = CommanderOriginPython;
+    key.terminal.key = QStringLiteral( "enter" );
+    const auto keyEntry = commanderTerminalInputJournal( key, commanderSuccess() );
+    CHECK( keyEntry.value( "ok" ) == true );
+    CHECK_FALSE( keyEntry.contains( "key" ) );
+    CHECK_FALSE(
+        QJsonDocument( QJsonObject::fromVariantMap( keyEntry ) ).toJson().contains( "enter" ) );
 }
 
 TEST_CASE( "A request map cannot claim the GUI origin", "[commander][terminal][UT02a]" )

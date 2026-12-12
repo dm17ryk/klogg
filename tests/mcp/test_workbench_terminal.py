@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "src/app/python_runtime"))
 
 from klogg import app  # noqa: E402
 from klogg import client  # noqa: E402
+import workbench_terminal  # noqa: E402
 from workbench_terminal import error_message  # noqa: E402
 
 
@@ -44,6 +45,51 @@ class PythonIdentifierTests(unittest.TestCase):
         sent = self.sent(connection_generation=1.9, revision=True)
         self.assertEqual(sent["connection_generation"], 1.9)
         self.assertIs(sent["revision"], True)
+
+
+class PythonInputTests(unittest.TestCase):
+    EPOCH = {"endpoint_id": "e", "connection_generation": 3}
+
+    def sent(self, call):
+        fake = mock.Mock()
+        with mock.patch.object(client, "_get_client", return_value=fake):
+            call()
+        fake.command.assert_called_once()
+        action, fields = fake.command.call_args
+        return action[0], fields
+
+    def test_switches_carry_their_state_and_identity(self):
+        for method, action in ((app.set_terminal_input, "set_terminal_input"),
+                               (app.set_terminal_input_permission,
+                                "set_terminal_input_permission")):
+            for enabled in (True, False):
+                name, fields = self.sent(lambda: method(enabled, tab_id="t", **self.EPOCH))
+                self.assertEqual(name, action)
+                self.assertIs(fields["enabled"], enabled)
+                self.assertEqual(fields["terminal"],
+                                 {"endpoint_id": "e", "connection_generation": "3"})
+                self.assertEqual(fields["tabId"], "t")
+
+    def test_keys_and_modifiers(self):
+        name, fields = self.sent(lambda: app.send_terminal_key(
+            "left", modifiers=["control", "alt"], **self.EPOCH))
+        self.assertEqual(name, "send_terminal_key")
+        self.assertEqual(fields["terminal"]["key"], "left")
+        self.assertEqual(fields["terminal"]["modifiers"], "control+alt")
+        self.assertNotIn("text", fields["terminal"])
+
+    def test_text_is_sent_unchanged(self):
+        typed = "  ls\x03 -l\n"
+        _, fields = self.sent(lambda: app.send_terminal_text(typed, **self.EPOCH))
+        self.assertEqual(fields["terminal"]["text"], typed)
+        self.assertNotIn("key", fields["terminal"])
+        name, fields = self.sent(lambda: app.paste_terminal_text(
+            "one\ntwo", confirm_multiline=True, **self.EPOCH))
+        self.assertEqual(name, "paste_terminal_text")
+        self.assertEqual(fields["terminal"]["text"], "one\ntwo")
+        self.assertIs(fields["terminal"]["confirm_multiline"], True)
+        _, fields = self.sent(lambda: app.paste_terminal_text("one", **self.EPOCH))
+        self.assertNotIn("confirm_multiline", fields["terminal"])
 
 
 class RpcEncodingTests(unittest.TestCase):
@@ -97,6 +143,14 @@ class TerminalErrorMessageTests(unittest.TestCase):
     def test_empty_text_has_no_message(self):
         self.assertEqual(error_message(""), "")
         self.assertEqual(error_message("\n\n"), "")
+
+
+class TerminalScriptTests(unittest.TestCase):
+    def test_the_global_script_compiles_and_pastes_two_lines(self):
+        # The script is written to a file and run by the native host: it must parse, and the
+        # paste must carry an escaped line break, not a raw one that ends the string literal.
+        compile(workbench_terminal.PYTHON_SCRIPT, "terminal-script.py", "exec")
+        self.assertIn('paste_terminal_text("one\\ntwo"', workbench_terminal.PYTHON_SCRIPT)
 
 
 if __name__ == "__main__":

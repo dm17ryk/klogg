@@ -881,6 +881,123 @@ TEST_CASE( "Multiline paste requires approval", "[ui][terminal][UT03a]" )
     CHECK( fixture.sent() == "one\rtwosingle\r" );
 }
 
+TEST_CASE( "Automation types only with the user's permission", "[ui][terminal][UT03a]" )
+{
+    InputTerminalFixture fixture;
+    const auto input = [ & ]( CommanderAction action, CommanderTerminalFields fields,
+                              std::optional<bool> enabled = {} ) {
+        auto request = fixture.epoch();
+        request.key = fields.key;
+        request.shift = fields.shift;
+        request.control = fields.control;
+        request.alt = fields.alt;
+        request.text = fields.text;
+        request.confirmMultiline = fields.confirmMultiline;
+        return fixture.run( action, request, enabled );
+    };
+    CommanderTerminalFields text;
+    text.text = QStringLiteral( "ab" );
+    CommanderTerminalFields enter;
+    enter.key = QStringLiteral( "enter" );
+
+    // The user typing does not let automation type: keys, pastes and the switch need the grant.
+    fixture.armInput();
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, text ) )
+           == QStringLiteral( "permission_denied" ) );
+    CHECK( reasonOf( input( CommanderAction::PasteTerminalText, text ) )
+           == QStringLiteral( "permission_denied" ) );
+    CHECK( reasonOf( input( CommanderAction::SetTerminalInput, {}, false ) )
+           == QStringLiteral( "permission_denied" ) );
+    // Automation can never grant itself the permission, not even with the right identity.
+    CHECK( reasonOf( input( CommanderAction::SetTerminalInputPermission, {}, true ) )
+           == QStringLiteral( "permission_denied" ) );
+    CHECK_FALSE( fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool() );
+    QTest::qWait( 100 );
+    CHECK( fixture.port->calls.load() == 0 );
+
+    // The user grants it in the GUI.
+    fixture.permission->trigger();
+    REQUIRE( waitUiState(
+        [ & ] { return fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool(); } ) );
+    CHECK( fixture.permission->isChecked() );
+
+    const auto typed = input( CommanderAction::SendTerminalKey, text );
+    REQUIRE( typed.ok() );
+    CHECK( typed.payload.value( QStringLiteral( "inputState" ) ) == QStringLiteral( "armed" ) );
+    REQUIRE( input( CommanderAction::SendTerminalKey, enter ).ok() );
+    CommanderTerminalFields left;
+    left.key = QStringLiteral( "left" );
+    REQUIRE( input( CommanderAction::SendTerminalKey, left ).ok() );
+    REQUIRE( fixture.sentBecomes( "ab\r\x1b[D" ) );
+
+    // A key and a text at once, or neither, is not one input; modifiers belong to a key.
+    auto both = text;
+    both.key = QStringLiteral( "tab" );
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, both ) )
+           == QStringLiteral( "invalid_request" ) );
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, {} ) )
+           == QStringLiteral( "invalid_request" ) );
+    auto modifiedText = text;
+    modifiedText.control = true;
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, modifiedText ) )
+           == QStringLiteral( "invalid_request" ) );
+
+    // Several lines need the explicit confirmation; then they are one write with CR line ends.
+    CommanderTerminalFields lines;
+    lines.text = QStringLiteral( "l1\nl2" );
+    CHECK( reasonOf( input( CommanderAction::PasteTerminalText, lines ) )
+           == QStringLiteral( "multiline_confirmation_required" ) );
+    const int before = fixture.port->calls.load();
+    lines.confirmMultiline = true;
+    REQUIRE( input( CommanderAction::PasteTerminalText, lines ).ok() );
+    REQUIRE( fixture.sentBecomes( "ab\r\x1b[Dl1\rl2" ) );
+    CHECK( fixture.port->calls.load() == before + 1 );
+    CommanderTerminalFields huge;
+    huge.text = QString( terminal::TerminalEmulator::MaxReplyBytes, QLatin1Char( 'x' ) );
+    CHECK( reasonOf( input( CommanderAction::PasteTerminalText, huge ) )
+           == QStringLiteral( "paste_limit" ) );
+
+    // An old identity is stale, never redirected to the current connection; none is invalid.
+    auto stale = fixture.epoch();
+    stale.connectionGeneration = *stale.connectionGeneration + 1;
+    stale.text = QStringLiteral( "zz" );
+    CHECK( reasonOf( fixture.run( CommanderAction::SendTerminalKey, stale ) )
+           == QStringLiteral( "stale_generation" ) );
+    CHECK( reasonOf( fixture.run( CommanderAction::SendTerminalKey, text ) )
+           == QStringLiteral( "invalid_request" ) );
+
+    // Automation disarms and arms with the grant; the result says which state was reached.
+    REQUIRE( input( CommanderAction::SetTerminalInput, {}, false ).ok() );
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.inputState() == QStringLiteral( "disarmed" ) && !fixture.arm->isChecked();
+    } ) );
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, text ) )
+           == QStringLiteral( "not_armed" ) );
+    const auto on = input( CommanderAction::SetTerminalInput, {}, true );
+    REQUIRE( on.ok() );
+    const auto reached = on.payload.value( QStringLiteral( "inputState" ) ).toString();
+    CHECK( ( reached == QStringLiteral( "arming" ) || reached == QStringLiteral( "armed" ) ) );
+    REQUIRE( waitUiState( [ & ] {
+        return fixture.inputState() == QStringLiteral( "armed" ) && fixture.arm->isChecked();
+    } ) );
+    CHECK( reasonOf( input( CommanderAction::SetTerminalInput, {} ) )
+           == QStringLiteral( "invalid_request" ) );
+
+    // The user withdraws the grant: automation is refused again and input is disarmed.
+    fixture.permission->trigger();
+    REQUIRE( waitUiState( [ & ] {
+        return !fixture.state().value( QStringLiteral( "inputPermitted" ) ).toBool()
+               && fixture.inputState() == QStringLiteral( "disarmed" );
+    } ) );
+    CHECK( reasonOf( input( CommanderAction::SendTerminalKey, text ) )
+           == QStringLiteral( "permission_denied" ) );
+    CHECK( fixture.sent() == "ab\r\x1b[Dl1\rl2" );
+    // Typed input is private: the capture file has no TX line for any of it.
+    QFile capture( fixture.path );
+    REQUIRE( capture.open( QIODevice::ReadOnly ) );
+    CHECK_FALSE( capture.readAll().contains( "l1" ) );
+}
+
 TEST_CASE( "A newline-free prompt is edited while logs arrive", "[ui][terminal][UT03a]" )
 {
     InputTerminalFixture fixture;

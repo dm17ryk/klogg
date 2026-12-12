@@ -1219,6 +1219,65 @@ class Application:
         request["enabled"] = bool(enabled)
         return _get_client().command("set_terminal_automation_permission", **request)
 
+    # Typing into the device (UT03a). Every call needs the session's input permission, which
+    # only the user grants in the GUI ("Allow automation to type"); without it KloggError has
+    # reason "permission_denied". Keys and texts also need the armed state ("not_armed"). Typed
+    # bytes never reach the capture file or the activity journal; the device may echo them.
+
+    def set_terminal_input(self, enabled: bool, *, endpoint_id: str,
+                           connection_generation: Union[int, str], tab_id: Optional[str] = None,
+                           window_index: Optional[int] = None,
+                           tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Arm or disarm typing. The returned state's inputState can still be "arming"."""
+        request = self._terminal_request(tab_id, window_index, tab_index, endpoint_id=endpoint_id,
+                                         connection_generation=connection_generation)
+        request["enabled"] = bool(enabled)
+        return _get_client().command("set_terminal_input", **request)
+
+    def set_terminal_input_permission(self, enabled: bool, *, endpoint_id: str,
+                                      connection_generation: Union[int, str],
+                                      tab_id: Optional[str] = None,
+                                      window_index: Optional[int] = None,
+                                      tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Always refused ("permission_denied"): only the user grants the input permission. It
+        exists so that every transport shares one route."""
+        request = self._terminal_request(tab_id, window_index, tab_index, endpoint_id=endpoint_id,
+                                         connection_generation=connection_generation)
+        request["enabled"] = bool(enabled)
+        return _get_client().command("set_terminal_input_permission", **request)
+
+    def send_terminal_key(self, key: str, *, modifiers: Optional[List[str]] = None,
+                          endpoint_id: str, connection_generation: Union[int, str],
+                          tab_id: Optional[str] = None, window_index: Optional[int] = None,
+                          tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Send one named key: enter, backspace, tab, escape, up, down, left, right, home, end or
+        delete, with optional modifiers from shift, control and alt."""
+        return _get_client().command("send_terminal_key", **self._terminal_request(
+            tab_id, window_index, tab_index, key=key,
+            modifiers="+".join(modifiers) if modifiers else None, endpoint_id=endpoint_id,
+            connection_generation=connection_generation))
+
+    def send_terminal_text(self, text: str, *, endpoint_id: str,
+                           connection_generation: Union[int, str], tab_id: Optional[str] = None,
+                           window_index: Optional[int] = None,
+                           tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Send text as typed, unchanged (UTF-8; control characters such as "\\x03" included)."""
+        return _get_client().command("send_terminal_key", **self._terminal_request(
+            tab_id, window_index, tab_index, text=text, endpoint_id=endpoint_id,
+            connection_generation=connection_generation))
+
+    def paste_terminal_text(self, text: str, *, confirm_multiline: bool = False,
+                            endpoint_id: str, connection_generation: Union[int, str],
+                            tab_id: Optional[str] = None, window_index: Optional[int] = None,
+                            tab_index: Optional[int] = None) -> Dict[str, Any]:
+        """Paste text as one write: line ends become CR. More than one line needs
+        confirm_multiline=True ("multiline_confirmation_required"); a paste longer than the
+        terminal allows is refused ("paste_limit"), never split."""
+        return _get_client().command("paste_terminal_text", **self._terminal_request(
+            tab_id, window_index, tab_index, text=text,
+            confirm_multiline=True if confirm_multiline else None, endpoint_id=endpoint_id,
+            connection_generation=connection_generation))
+
     def create_action(self, definition: Dict[str, Any]) -> Dict[str, Any]:
         return _get_client().command("create_action", definitionPayload=definition)
 
